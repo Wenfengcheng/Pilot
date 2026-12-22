@@ -103,6 +103,16 @@ keyPassword=your-key-password
 
 ---
 
+## 贡献者
+
+感谢所有为 Pilot 做出贡献的开发者！欢迎提交 Issue 与 Pull Request。
+
+<a href="https://github.com/rinceyuan/Pilot/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=rinceyuan/Pilot" alt="Contributors" />
+</a>
+
+---
+
 ## 免责声明
 
 本项目为个人开源社区作品，用于提升个人在移动端远程协作 Copilot CLI 的体验，与 GitHub 或任何公司无官方关联。使用请遵循相关服务条款与组织安全规范。

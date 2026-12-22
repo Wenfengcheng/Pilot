@@ -103,6 +103,16 @@ or pass the equivalent environment variables: `PILOT_KEYSTORE_PATH`, `PILOT_KEYS
 
 ---
 
+## Contributors
+
+Thanks to everyone who has contributed to Pilot! Issues and pull requests are always welcome.
+
+<a href="https://github.com/rinceyuan/Pilot/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=rinceyuan/Pilot" alt="Contributors" />
+</a>
+
+---
+
 ## Disclaimer
 
 This is an independent open-source community project built to improve mobile collaboration with GitHub Copilot CLI. It is not affiliated with or endorsed by GitHub or Microsoft. Please ensure your usage complies with applicable terms of service and your organization's security policies.
