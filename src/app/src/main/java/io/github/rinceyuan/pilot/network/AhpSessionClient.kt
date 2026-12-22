@@ -166,6 +166,14 @@ class AhpSessionClient(
     internal var activeHistoryBackfillJob: Job? = null
 
     @Volatile
+    internal var activeHistoryBackfillChatUri: String? = null
+
+    @Volatile
+    internal var backfilledHistoryChatUri: String? = null
+
+    internal val historyBackfillGen = AtomicLong(0L)
+
+    @Volatile
     var onOversizedChatDetected: ((String) -> Unit)? = null
 
     @Volatile
@@ -181,9 +189,14 @@ class AhpSessionClient(
         oversizedChatUris.clear()
     }
 
-    internal fun cancelHistoryBackfill() {
+    internal fun cancelHistoryBackfill(clearBackfilled: Boolean = true) {
+        historyBackfillGen.incrementAndGet()
         activeHistoryBackfillJob?.cancel()
         activeHistoryBackfillJob = null
+        activeHistoryBackfillChatUri = null
+        if (clearBackfilled) {
+            backfilledHistoryChatUri = null
+        }
     }
 
     internal fun startAhpKeepAliveTimer(keepAliveTimeoutMs: Long) {

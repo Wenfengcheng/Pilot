@@ -562,14 +562,21 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
 
         val expectedSub = Subscription(env.id, sessionUri, chatUri)
         val initialHistory = quickHistory.orEmpty()
+        if (initialHistory.isNotEmpty()) {
+            backfilledHistoryChatUri = chatUri
+        }
         val detectedModelId = initialHistory.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
         lastSubscription = expectedSub
         _state.update { s ->
-            val mergedTurns = AhpParser.mergeDeltaBypassTurns(
-                historicalTurns = initialHistory,
-                currentStateTurns = s.turns,
-                preReconnectTurnIds = preReconnectTurnIds
-            )
+            val mergedTurns = if (quickHistory == null && s.chatUri == chatUri && s.turns.isNotEmpty()) {
+                s.turns
+            } else {
+                AhpParser.mergeDeltaBypassTurns(
+                    historicalTurns = initialHistory,
+                    currentStateTurns = s.turns,
+                    preReconnectTurnIds = preReconnectTurnIds
+                )
+            }
             val modelId = detectedModelId ?: s.selectedModelId
             val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
             val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
@@ -627,7 +634,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             val recovered = AhpParser.parseReadPendingMessagesResult(pendingRes)
             if (recovered.isNotEmpty()) {
                 _state.update { s ->
-                    if (lastSubscription !== expectedSub || s.chatUri != chatUri) return@update s
+                    if (s.sessionUri != sessionUri || s.chatUri != chatUri) return@update s
                     val existingIds = s.pendingMessages.mapTo(HashSet()) { it.id }
                     s.copy(pendingMessages = recovered + s.pendingMessages.filterNot { it.id in existingIds })
                 }
@@ -637,18 +644,29 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
 
         if (quickHistory == null) {
             handedOffHistory = true
+            val gen = historyBackfillGen.incrementAndGet()
+            activeHistoryBackfillChatUri = chatUri
             activeHistoryBackfillJob = backfillScope.launch {
                 try {
                     val historicalTurns = historyDeferred.await()
-                    if (lastSubscription !== expectedSub || currentChatUri != chatUri) return@launch
+                    if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
+                    if (historicalTurns.isNotEmpty()) {
+                        backfilledHistoryChatUri = chatUri
+                    }
                     val bgModelId = historicalTurns.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
                     _state.update { s ->
-                        if (lastSubscription !== expectedSub || s.chatUri != chatUri) return@update s
-                        val merged = AhpParser.mergeDeltaBypassTurns(
-                            historicalTurns = historicalTurns,
-                            currentStateTurns = s.turns,
-                            preReconnectTurnIds = preReconnectTurnIds
-                        )
+                        if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
+                            return@update s
+                        }
+                        val merged = if (historicalTurns.isNotEmpty()) {
+                            AhpParser.mergeDeltaBypassTurns(
+                                historicalTurns = historicalTurns,
+                                currentStateTurns = s.turns,
+                                preReconnectTurnIds = preReconnectTurnIds
+                            )
+                        } else {
+                            s.turns
+                        }
                         val modelId = s.selectedModelId ?: bgModelId
                         val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
                         val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
@@ -662,10 +680,14 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     Log.i("AhpClient", "Background cloud history backfill completed: merged ${historicalTurns.size} turns")
                 } finally {
                     historyDeferred.cancel()
-                    _state.update { s ->
-                        if (lastSubscription === expectedSub && s.isLoadingOlderTurns) {
-                            s.copy(isLoadingOlderTurns = false)
-                        } else s
+                    if (historyBackfillGen.get() == gen) {
+                        activeHistoryBackfillJob = null
+                        activeHistoryBackfillChatUri = null
+                        _state.update { s ->
+                            if (s.sessionUri == sessionUri && s.chatUri == chatUri && s.isLoadingOlderTurns) {
+                                s.copy(isLoadingOlderTurns = false)
+                            } else s
+                        }
                     }
                 }
             }
@@ -823,6 +845,88 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
 }
 
 /**
+ * Ensures an oversized (>32 MiB) chat whose live connection was restored via AWPS native resume or
+ * AHP fast reconnect still has its cloud history backfilled (preserving any in-flight backfill job
+ * or launching a fresh backfill if none has succeeded yet).
+ */
+internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
+    token: String,
+    sessionUri: String,
+    chatUri: String,
+    historyTaskId: String?
+) {
+    if (chatUri !in oversizedChatUris) return
+    if (activeHistoryBackfillJob?.isActive == true && activeHistoryBackfillChatUri == chatUri) {
+        _state.update { s ->
+            if (s.sessionUri == sessionUri && s.chatUri == chatUri && !s.isLoadingOlderTurns) {
+                s.copy(isLoadingOlderTurns = true)
+            } else s
+        }
+        return
+    }
+    if (backfilledHistoryChatUri == chatUri && _state.value.turns.isNotEmpty()) return
+
+    val taskId = historyTaskId?.takeIf { it.isNotBlank() }
+        ?: sessionUri.removePrefix("ahp-session:/").trim()
+    if (taskId.isBlank()) return
+
+    cancelHistoryBackfill(clearBackfilled = false)
+    val gen = historyBackfillGen.incrementAndGet()
+    activeHistoryBackfillChatUri = chatUri
+    _state.update { s ->
+        if (s.sessionUri == sessionUri && s.chatUri == chatUri) {
+            s.copy(isLoadingOlderTurns = true)
+        } else s
+    }
+    activeHistoryBackfillJob = backfillScope.launch {
+        try {
+            val historicalTurns = runCatchingActive { api.fetchHistoricalTaskTurns(token, taskId) }
+                .onFailure { Log.w("AhpClient", "Post-reconnect cloud history backfill failed for taskId=$taskId: ${it.message}") }
+                .getOrDefault(emptyList())
+            if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
+            if (historicalTurns.isNotEmpty()) {
+                backfilledHistoryChatUri = chatUri
+            }
+            val bgModelId = historicalTurns.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
+            _state.update { s ->
+                if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
+                    return@update s
+                }
+                val merged = if (historicalTurns.isNotEmpty()) {
+                    AhpParser.mergeDeltaBypassTurns(
+                        historicalTurns = historicalTurns,
+                        currentStateTurns = s.turns,
+                        preReconnectTurnIds = emptySet()
+                    )
+                } else {
+                    s.turns
+                }
+                val modelId = s.selectedModelId ?: bgModelId
+                val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
+                val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+                s.copy(
+                    turns = merged,
+                    selectedModelId = modelId,
+                    selectedReasoningEffort = effort,
+                    isLoadingOlderTurns = false
+                )
+            }
+            Log.i("AhpClient", "Post-reconnect cloud history backfill completed: merged ${historicalTurns.size} turns")
+        } finally {
+            if (historyBackfillGen.get() == gen) {
+                activeHistoryBackfillJob = null
+                activeHistoryBackfillChatUri = null
+                _state.update { s ->
+                    if (s.sessionUri == sessionUri && s.chatUri == chatUri && s.isLoadingOlderTurns) {
+                        s.copy(isLoadingOlderTurns = false)
+                    } else s
+                }
+            }
+        }
+    }
+}
+
+/**
  * Switches the active subscription cleanly to a live session (`ahp-session:/<uuid>`).
  * When reconnecting to the same session, attempts AWPS fast reconnect first and falls back to full handshake.
  */
@@ -837,6 +941,9 @@ fun AhpSessionClient.prepareSessionTransition(
     }
     _state.update { prev ->
         val stillSame = !sessionUri.isNullOrBlank() && prev.sessionUri == sessionUri
+        val backfillInFlight = activeHistoryBackfillJob?.isActive == true &&
+            !prev.chatUri.isNullOrBlank() &&
+            activeHistoryBackfillChatUri == prev.chatUri
         if (stillSame && prev.turns.isNotEmpty()) {
             prev
         } else if (stillSame) {
@@ -844,7 +951,7 @@ fun AhpSessionClient.prepareSessionTransition(
                 phase = ConnectionPhase.CONNECTING,
                 sessionTitle = fallbackTitle,
                 connectionProgress = buildFullAttachProgress(prev.environmentName.ifBlank { "宿主机" }),
-                isLoadingOlderTurns = false,
+                isLoadingOlderTurns = backfillInFlight,
                 errorMessage = null
             )
         } else {
@@ -885,11 +992,13 @@ suspend fun AhpSessionClient.attachToSession(
         previous.sessionUri == sessionUri
     ) {
         if (tryAwpsNativeResume(env, sessionUri, previous.chatUri)) {
+            ensureOversizedHistoryBackfill(token, sessionUri, previous.chatUri, historyTaskId)
             return
         }
         if (lastSeenServerSeq.get() > 0L &&
             tryFastReconnect(token, env, sessionUri, previous.chatUri, fallbackTitle)
         ) {
+            ensureOversizedHistoryBackfill(token, sessionUri, previous.chatUri, historyTaskId)
             return
         }
     }

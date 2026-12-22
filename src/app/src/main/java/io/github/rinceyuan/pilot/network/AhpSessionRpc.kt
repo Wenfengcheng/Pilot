@@ -1408,7 +1408,8 @@ suspend fun AhpSessionClient.fetchCompletions(query: String): List<ChatCompletio
         AhpParser.parseCompletionsResult(res)
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+        Log.d("AhpClient", "completions($query) unavailable: ${t.message}")
         emptyList()
     }
 }
