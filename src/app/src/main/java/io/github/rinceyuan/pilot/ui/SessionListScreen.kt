@@ -142,6 +142,7 @@ fun SessionListScreen(
             initialHostId = state.selectedHostFilterId ?: state.onlineHosts.firstOrNull()?.id,
             initialDir = defaultDirectory,
             remoteProjects = remoteProjects,
+            recentDirectoriesForHost = state::recentDirectoriesForHost,
             directoryEntries = state.directoryEntries,
             directoryError = state.directoryError,
             isLoadingDirectory = state.isLoadingDirectory,
@@ -1020,6 +1021,7 @@ private fun CreateSessionDialog(
     initialHostId: String?,
     initialDir: String,
     remoteProjects: List<RemoteProjectInfo>,
+    recentDirectoriesForHost: (String?) -> List<String>,
     directoryEntries: List<RemoteResourceEntry>,
     directoryError: String?,
     isLoadingDirectory: Boolean,
@@ -1031,6 +1033,15 @@ private fun CreateSessionDialog(
 ) {
     var selectedHostId by remember(onlineHosts, initialHostId) {
         mutableStateOf(initialHostId ?: onlineHosts.firstOrNull()?.id)
+    }
+    val hostRecentDirs = remember(selectedHostId, recentDirectoriesForHost) {
+        recentDirectoriesForHost(selectedHostId)
+    }
+    val projectDirKeys = remember(remoteProjects) {
+        remoteProjects.map { io.github.rinceyuan.pilot.data.TokenStore.directoryDedupKey(it.path) }.toSet()
+    }
+    val historyDirs = remember(hostRecentDirs, projectDirKeys) {
+        hostRecentDirs.filterNot { io.github.rinceyuan.pilot.data.TokenStore.directoryDedupKey(it) in projectDirKeys }
     }
     var dir by remember { mutableStateOf(normalizeRemotePath(initialDir)) }
     var selectedMode by remember { mutableStateOf("autopilot") }
@@ -1099,7 +1110,40 @@ private fun CreateSessionDialog(
                                     dir = proj.path
                                     if (showBrowser) onBrowseDirectory(selectedHostId, proj.path)
                                 },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                }
+                if (historyDirs.isNotEmpty()) {
+                    Text(
+                        text = "历史会话目录",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GhColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val currentDirKey = io.github.rinceyuan.pilot.data.TokenStore.directoryDedupKey(dir)
+                        historyDirs.forEach { histDir ->
+                            val histKey = io.github.rinceyuan.pilot.data.TokenStore.directoryDedupKey(histDir)
+                            FilterChip(
+                                selected = currentDirKey.isNotEmpty() && currentDirKey == histKey,
+                                onClick = {
+                                    dir = histDir
+                                    if (showBrowser) onBrowseDirectory(selectedHostId, histDir)
+                                },
+                                label = {
+                                    Text(
+                                        text = formatCompactDirectoryLabel(histDir),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             )
                         }
                     }
@@ -1130,7 +1174,13 @@ private fun CreateSessionDialog(
                                 onClearDirectory()
                             } else {
                                 showBrowser = true
-                                val target = dir.ifBlank { initialDir.ifBlank { "C:\\" } }
+                                val target = dir.ifBlank {
+                                    initialDir.ifBlank {
+                                        hostRecentDirs.firstOrNull()
+                                            ?: remoteProjects.firstOrNull()?.path
+                                            ?: "C:\\"
+                                    }
+                                }
                                 dir = target
                                 onBrowseDirectory(selectedHostId, target)
                             }
@@ -1175,6 +1225,13 @@ private fun CreateSessionDialog(
                                     fontSize = 11.5.sp,
                                     color = GhColors.Red
                                 )
+                                if (historyDirs.isNotEmpty() || remoteProjects.isNotEmpty()) {
+                                    Text(
+                                        text = "可直接从上方「历史会话目录」或「宿主机项目」快捷选择",
+                                        fontSize = 11.sp,
+                                        color = GhColors.TextSecondary
+                                    )
+                                }
                             } else {
                                 val dirs = directoryEntries.filter { it.isDirectory }.take(20)
                                 if (dirs.isEmpty()) {
@@ -1571,5 +1628,15 @@ private fun AccountMenuRow(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+internal fun formatCompactDirectoryLabel(path: String): String {
+    val clean = path.trim().trimEnd('/', '\\')
+    if (clean.isEmpty()) return path
+    val parts = clean.split('/', '\\').filter { it.isNotEmpty() }
+    return when {
+        parts.size <= 2 -> clean
+        else -> "…/${parts[parts.size - 2]}/${parts.last()}"
     }
 }
