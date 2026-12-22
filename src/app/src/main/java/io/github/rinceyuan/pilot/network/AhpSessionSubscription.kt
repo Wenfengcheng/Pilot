@@ -819,7 +819,7 @@ fun AhpSessionClient.prepareSessionTransition(
         } else {
             prev.copy(
                 phase = ConnectionPhase.CONNECTING,
-                sessionUri = sessionUri ?: prev.sessionUri,
+                sessionUri = sessionUri,
                 chatUri = if (isSameSession) prev.chatUri else null,
                 sessionTitle = fallbackTitle,
                 turns = if (isSameSession) prev.turns else emptyList(),

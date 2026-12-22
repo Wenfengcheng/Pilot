@@ -391,7 +391,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val liveSessionId = live.sessionUri
                     ?.removePrefix("ahp-session:/")
                     ?.takeIf { it.isNotBlank() }
-                if (liveSessionId != null && !isPlaceholderSessionTitle(live.sessionTitle)) {
+                if (
+                    live.phase == ConnectionPhase.CONNECTED &&
+                    liveSessionId != null &&
+                    !isPlaceholderSessionTitle(live.sessionTitle)
+                ) {
                     val cleanTitle = live.sessionTitle.trim()
                     if (liveTitleCache[liveSessionId] != cleanTitle) {
                         liveTitleCache[liveSessionId] = cleanTitle
