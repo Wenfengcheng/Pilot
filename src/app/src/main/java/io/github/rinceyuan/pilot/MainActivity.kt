@@ -115,6 +115,10 @@ class MainActivity : ComponentActivity() {
                         onLoadRemoteProjects = vm::loadRemoteProjects,
                         onBrowseDirectory = vm::browseRemoteDirectory,
                         onClearDirectory = vm::clearDirectoryEntries,
+                        onClearLocalCache = vm::clearLocalCache,
+                        onAddQuickPhrase = vm::addQuickPhrase,
+                        onRemoveQuickPhrase = vm::removeQuickPhrase,
+                        onResetQuickPhrases = vm::resetQuickPhrases,
                         onLogout = vm::logout
                     )
 

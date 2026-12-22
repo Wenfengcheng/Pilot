@@ -225,6 +225,14 @@ class TokenStore internal constructor(
         }
     }
 
+    fun clearCacheOnly() {
+        prefs.edit {
+            remove(KEY_DASHBOARD_SNAPSHOT)
+            remove(KEY_OVERSIZED_CHAT_URIS)
+            remove("disposed_sessions")
+        }
+    }
+
     fun clear() {
         prefs.edit { clear() }
     }

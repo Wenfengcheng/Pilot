@@ -704,6 +704,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         taskFeedClient.start(viewModelScope, token)
     }
 
+    fun clearLocalCache() {
+        tokenStore.clearCacheOnly()
+        ahpClient.clearOversizedChatUris()
+        liveTitleCache.clear()
+        hydratedCloudSessionCache.clear()
+        hydratedCloudLookupAtMs.clear()
+        lastHostDiscoveryAtMs.clear()
+        _uiState.update { it.copy(toastMessage = "已清理本地缓存，正在重新同步...") }
+        refreshDashboard(forceHostDiscovery = true)
+    }
+
     fun logout() {
         authJob?.cancel()
         refreshJob?.cancel()

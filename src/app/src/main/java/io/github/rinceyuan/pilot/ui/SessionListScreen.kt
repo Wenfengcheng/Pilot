@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -38,13 +39,21 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -61,6 +70,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -70,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +90,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,6 +101,7 @@ import io.github.rinceyuan.pilot.data.RemoteProjectInfo
 import io.github.rinceyuan.pilot.data.RemoteResourceEntry
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.ui.chat.ManageQuickPhrasesDialog
 import java.time.Duration
 import java.time.Instant
 
@@ -110,9 +124,16 @@ fun SessionListScreen(
     onLoadRemoteProjects: (targetEnvId: String?) -> Unit = {},
     onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit = { _, _ -> },
     onClearDirectory: () -> Unit = {},
+    onClearLocalCache: () -> Unit = {},
+    onAddQuickPhrase: (String) -> Unit = {},
+    onRemoveQuickPhrase: (String) -> Unit = {},
+    onResetQuickPhrases: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showAccountSheet by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showQuickPhrasesDialog by remember { mutableStateOf(false) }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
 
     if (showCreateDialog) {
@@ -170,6 +191,70 @@ fun SessionListScreen(
         )
     }
 
+    if (showAccountSheet) {
+        AccountMenuBottomSheet(
+            state = state,
+            onOpenQuickPhrases = {
+                showAccountSheet = false
+                showQuickPhrasesDialog = true
+            },
+            onClearLocalCache = {
+                showAccountSheet = false
+                onClearLocalCache()
+            },
+            onForceRefresh = {
+                showAccountSheet = false
+                onRefresh()
+            },
+            onRequestLogout = {
+                showAccountSheet = false
+                showLogoutConfirm = true
+            },
+            onDismiss = { showAccountSheet = false }
+        )
+    }
+
+    if (showQuickPhrasesDialog) {
+        ManageQuickPhrasesDialog(
+            phrases = state.quickPhrases,
+            onAdd = onAddQuickPhrase,
+            onRemove = onRemoveQuickPhrase,
+            onReset = onResetQuickPhrases,
+            onDismiss = { showQuickPhrasesDialog = false }
+        )
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            containerColor = GhColors.Surface,
+            title = { Text("确认退出登录？", color = GhColors.TextPrimary) },
+            text = {
+                Text(
+                    text = "退出后将清除本机加密保存的 GitHub 登录凭据（@${state.userLogin}）并断开所有宿主机实时连接，下次需要重新授权或粘贴 Token 登录。",
+                    color = GhColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutConfirm = false
+                        onLogout()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GhColors.Red)
+                ) {
+                    Text("退出登录")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
+                    Text("取消", color = GhColors.TextSecondary)
+                }
+            }
+        )
+    }
+
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val horizontalSafeInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
     val baseSessions = remember(state.sessions, state.selectedHostFilterId) {
@@ -195,14 +280,28 @@ fun SessionListScreen(
                                 .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Pilot · 会话管理",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = GhColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showAccountSheet = true }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Pilot · 会话管理",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GhColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ExpandMore,
+                                    contentDescription = "账号与设置",
+                                    tint = GhColors.TextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                             Spacer(Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
@@ -311,7 +410,12 @@ fun SessionListScreen(
             } else {
                 TopAppBar(
                     title = {
-                        Column {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showAccountSheet = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
                             Text(
                                 text = "Pilot",
                                 style = MaterialTheme.typography.titleMedium,
@@ -320,11 +424,22 @@ fun SessionListScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (state.userLogin.isNotBlank()) {
-                                Text(
-                                    text = "@${state.userLogin}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = GhColors.TextSecondary
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "@${state.userLogin}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GhColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.ExpandMore,
+                                        contentDescription = "账号与设置",
+                                        tint = GhColors.TextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     },
@@ -1144,4 +1259,317 @@ private fun computeParentDirectory(path: String): String {
     if (idx <= 0) return if (sep == '/') "/" else normalized
     val parent = trimmed.substring(0, idx)
     return if (parent.length == 2 && parent[1] == ':') "$parent\\" else parent
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AccountMenuBottomSheet(
+    state: MainUiState,
+    onOpenQuickPhrases: () -> Unit,
+    onClearLocalCache: () -> Unit,
+    onForceRefresh: () -> Unit,
+    onRequestLogout: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val versionLabel = remember(ctx) {
+        runCatching {
+            val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            "v${info.versionName ?: "1.0"}"
+        }.getOrDefault("v1.0")
+    }
+    val liveCount = state.sessions.count {
+        it.isLiveCapable && (it.state == "in_progress" || it.state == "idle")
+    }
+    val onlineHostCount = state.onlineHosts.size
+
+    @Suppress("DEPRECATION")
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = GhColors.Surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Account & Connection Summary Card
+            Surface(
+                color = GhColors.Bg,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GhColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(GhColors.Primary.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = state.userLogin.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = GhColors.Primary
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (state.userLogin.isNotBlank()) "@${state.userLogin}" else "GitHub 账号",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = GhColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            state.isNetworkOffline -> GhColors.Red
+                                            state.taskFeedConnected -> GhColors.Green
+                                            else -> GhColors.Yellow
+                                        }
+                                    )
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    state.isNetworkOffline -> "离线 · 等待恢复网络"
+                                    state.taskFeedConnected -> "实时推送已连接 · ${onlineHostCount} 台宿主机 · 在线 $liveCount / 共 ${state.sessions.size}"
+                                    else -> "轮询同步 · ${onlineHostCount} 台宿主机 · 在线 $liveCount / 共 ${state.sessions.size}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GhColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Settings & Utilities Group
+            Surface(
+                color = GhColors.Bg,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GhColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    AccountMenuRow(
+                        icon = Icons.Default.BatteryChargingFull,
+                        iconTint = if (state.isBatteryOptimizationIgnored) GhColors.Green else GhColors.Yellow,
+                        title = "后台保活与电池优化",
+                        subtitle = if (state.isBatteryOptimizationIgnored) {
+                            "已设为无限制，锁屏保持实时连接"
+                        } else {
+                            "未开启无限制 · 点击前往系统设置"
+                        },
+                        badgeText = if (state.isBatteryOptimizationIgnored) "已开启" else "建议开启",
+                        badgeColor = if (state.isBatteryOptimizationIgnored) GhColors.Green else GhColors.Yellow,
+                        onClick = {
+                            val opened = runCatching {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.isSuccess
+                            if (!opened) {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", ctx.packageName, null)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Notifications,
+                        iconTint = GhColors.Primary,
+                        title = "通知与灵动岛权限",
+                        subtitle = "管理任务完成提醒、审批通知与锁屏展示",
+                        onClick = {
+                            val opened = runCatching {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.isSuccess
+                            if (!opened) {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", ctx.packageName, null)
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Bolt,
+                        iconTint = GhColors.Primary,
+                        title = "自定义快捷指令",
+                        subtitle = "编辑聊天底部的快捷回复短语（当前 ${state.quickPhrases.size} 条）",
+                        onClick = onOpenQuickPhrases
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.CleaningServices,
+                        iconTint = GhColors.TextSecondary,
+                        title = "清理本地缓存并重新同步",
+                        subtitle = "重置快照、超大历史标记与本地记录（保留登录态）",
+                        onClick = onClearLocalCache
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Refresh,
+                        iconTint = GhColors.TextSecondary,
+                        title = "立即全量刷新宿主机与会话",
+                        subtitle = "强制重新探测所有在线宿主机并同步列表",
+                        onClick = onForceRefresh
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Info,
+                        iconTint = GhColors.TextSecondary,
+                        title = "关于 Pilot ($versionLabel)",
+                        subtitle = "Token 已通过 Android Keystore (Tink AEAD) 加密保存",
+                        showChevron = false,
+                        onClick = null
+                    )
+                }
+            }
+
+            // Danger Zone: Logout
+            Surface(
+                color = GhColors.Red.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GhColors.Red.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onRequestLogout)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = null,
+                        tint = GhColors.Red,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "退出登录",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhColors.Red
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountMenuRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    badgeText: String? = null,
+    badgeColor: Color = GhColors.Primary,
+    showChevron: Boolean = true,
+    onClick: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(19.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = GhColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!badgeText.isNullOrBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(5.dp)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = GhColors.TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (showChevron && onClick != null) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = GhColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
 }
