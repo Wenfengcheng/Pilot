@@ -359,6 +359,7 @@ class AhpSessionClient(
         val hostGroup = lastToHostGroup ?: return@withLock false
         if (lastReconnectEnvId != env.id) return@withLock false
 
+        val wasPassive = isPassiveConnection
         var ws: WebSocket? = null
         try {
             closeSocketInternal(preserveAwpsResume = true)
@@ -433,22 +434,31 @@ class AhpSessionClient(
             connectedEnvId = env.id
             currentSessionUri = sessionUri
             currentChatUri = chatUri
+            isPassiveConnection = wasPassive
+            lastSubscription = Subscription(env.id, sessionUri, chatUri)
 
             // Verify end-to-end host liveness with a quick AHP `ping` RPC
             rpcCall("ping", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 4_000)
             startAhpKeepAliveTimer(60_000L)
+            val passiveWarning = if (wasPassive) {
+                "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
+            } else null
             _state.update {
                 it.copy(
                     phase = ConnectionPhase.CONNECTED,
                     sessionUri = sessionUri,
                     chatUri = chatUri,
+                    localClientId = lastReconnectClientId,
                     connectionProgress = ConnectionProgress(),
-                    errorMessage = null
+                    errorMessage = passiveWarning
                 )
             }
+            announceActiveClient(sessionUri)
             Log.i("AhpClient", "AWPS native reliable resume SUCCEEDED without HPKE round-trip!")
             true
         } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { ws?.close(1000, "resume cancelled") }
+            closeSocketInternal(preserveAwpsResume = true)
             throw ce
         } catch (t: Throwable) {
             Log.w("AhpClient", "AWPS native resume unavailable (${t.message}), falling back to AHP reconnect")
@@ -466,6 +476,10 @@ class AhpSessionClient(
     internal fun nextTrackedClientSeq(): Long {
         val seq = clientSeqGen.getAndIncrement()
         dispatchedSeqs.add(seq)
+        if (dispatchedSeqs.size > 512) {
+            val cutoff = seq - 500
+            dispatchedSeqs.removeIf { it < cutoff }
+        }
         return seq
     }
 
@@ -726,7 +740,9 @@ class AhpSessionClient(
             }
             "message" -> {
                 val data = frame["data"] as? JsonObject ?: return
-                handleEnvelope(data)
+                runCatching { handleEnvelope(data) }.onFailure { err ->
+                    Log.e("AhpClient", "Unhandled error processing AWPS message frame", err)
+                }
             }
             "system" -> {
                 val event = frame["event"]?.jsonPrimitive?.contentOrNull
@@ -757,6 +773,7 @@ class AhpSessionClient(
 
     private fun handleHostRelayClosed(reason: String) {
         Log.w("AhpClient", "Host relay closed: $reason")
+        stopAhpKeepAliveTimer()
         connectedEnvId = null
         failAllPending(RelayClosedException("宿主机主动断开实时通道: $reason"))
         if (_state.value.phase == ConnectionPhase.CONNECTED) {

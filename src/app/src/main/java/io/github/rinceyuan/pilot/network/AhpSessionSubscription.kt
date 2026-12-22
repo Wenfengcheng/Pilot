@@ -424,6 +424,8 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         announceActiveClient(sessionUri)
         true
     } catch (ce: kotlinx.coroutines.CancellationException) {
+        runCatching { ws?.close(1000, "fast reconnect cancelled") }
+        closeSocketInternal()
         throw ce
     } catch (t: Throwable) {
         Log.w("AhpClient", "Fast reconnect unavailable (${t.message}), falling back to full connect")
@@ -625,6 +627,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             val recovered = AhpParser.parseReadPendingMessagesResult(pendingRes)
             if (recovered.isNotEmpty()) {
                 _state.update { s ->
+                    if (lastSubscription !== expectedSub || s.chatUri != chatUri) return@update s
                     val existingIds = s.pendingMessages.mapTo(HashSet()) { it.id }
                     s.copy(pendingMessages = recovered + s.pendingMessages.filterNot { it.id in existingIds })
                 }
@@ -714,7 +717,12 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
         ?: ""
     val parsedMeta = AhpParser.parseSessionMeta(sessionState)
     val changesets = AhpParser.parseChangesetDescriptors(sessionState["changesets"] as? JsonArray)
+    val activeClients = AhpParser.parseActiveClients(sessionState["activeClients"] as? JsonArray)
     _state.update { s ->
+        val prevContentByNum = s.checkpoints.associate { it.number to it.content }
+        val mergedCheckpoints = if (parsedMeta.checkpoints.isNotEmpty()) {
+            parsedMeta.checkpoints.map { cp -> cp.copy(content = prevContentByNum[cp.number] ?: cp.content) }
+        } else s.checkpoints
         s.copy(
             sessionUri = sessionUri,
             sessionTitle = title,
@@ -723,13 +731,20 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
             approvalMode = parsedMeta.approvalMode.ifBlank { s.approvalMode },
             effectiveApprovalMode = parsedMeta.effectiveApprovalMode.ifBlank { s.effectiveApprovalMode },
             usageInfo = parsedMeta.usageInfo ?: s.usageInfo,
+            autoModeResolution = parsedMeta.autoModeResolution ?: s.autoModeResolution,
+            autoTierFailure = parsedMeta.autoTierFailure ?: s.autoTierFailure,
+            checkpoints = mergedCheckpoints,
+            githubReferences = parsedMeta.githubReferences.ifEmpty { s.githubReferences },
+            backgroundTaskHintCount = parsedMeta.backgroundTaskHintCount,
+            inputNeededAlerts = parsedMeta.inputNeeded,
             changes = parsedMeta.changes ?: s.changes,
             changesets = if (changesets.isNotEmpty()) changesets else s.changesets,
             mcpServers = parsedMeta.mcpServers.ifEmpty { s.mcpServers },
             compaction = parsedMeta.compaction,
             activityStatus = parsedMeta.activityLabel.ifBlank { s.activityStatus },
             projectionStoppedReason = parsedMeta.projectionStoppedReason,
-            modelCallFailure = parsedMeta.modelCallFailure
+            modelCallFailure = parsedMeta.modelCallFailure,
+            activeClients = if (activeClients.isNotEmpty()) activeClients else s.activeClients
         )
     }
 }
@@ -1009,6 +1024,7 @@ suspend fun AhpSessionClient.attachToSession(
                 runCatchingActive {
                     val resnap = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }).jsonObject
                     updateServerSeq((resnap["snapshot"] as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull)
+                    currentSessionUri = sessionUri
                 }
             }
         }

@@ -365,6 +365,47 @@ internal fun InputRequestCard(
                 )
             }
 
+            val url = request.url?.takeIf {
+                it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+            }
+            if (url != null) {
+                val ctx = LocalContext.current
+                Surface(
+                    color = GhColors.Bg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = url,
+                            fontSize = 11.5.sp,
+                            color = GhColors.Primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "打开链接",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = GhColors.Primary
+                        )
+                    }
+                }
+            }
+
             if (request.draftAnswers.isNotEmpty()) {
                 val preview = request.draftAnswers.entries.joinToString(" · ") { (qId, ans) ->
                     val label = request.questions.firstOrNull { it.id == qId }?.title?.ifBlank { qId } ?: qId
@@ -419,6 +460,7 @@ internal fun InputRequestCard(
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             singleSelections[q.id] = opt.id
+                                            freeformValues.remove(q.id)
                                             validationError = null
                                         }
                                 ) {
@@ -471,6 +513,7 @@ internal fun InputRequestCard(
                                     value = freeformValues[q.id].orEmpty(),
                                     onValueChange = {
                                         freeformValues[q.id] = it
+                                        if (it.isNotBlank()) singleSelections.remove(q.id)
                                         validationError = null
                                     },
                                     placeholder = { Text("或自定义输入...", fontSize = 12.sp, color = GhColors.TextSecondary) },

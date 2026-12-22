@@ -1,5 +1,6 @@
 package io.github.rinceyuan.pilot.network
 
+import android.net.Uri
 import android.util.JsonReader
 import android.util.JsonToken
 import io.github.rinceyuan.pilot.data.ChatPart
@@ -108,7 +109,7 @@ class CmcApiClient(
     }
 
     suspend fun getSession(token: String, sessionId: String): SessionSummary? {
-        val encodedId = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val encodedId = Uri.encode(sessionId)
         val raw = getJson(
             "https://api.github.com/cmc_internal/api/agents/sessions/$encodedId",
             token
@@ -118,8 +119,9 @@ class CmcApiClient(
     }
 
     suspend fun connectEnvironment(token: String, environmentId: String): ConnectResponse {
+        val encodedEnvId = Uri.encode(environmentId)
         val raw = getJson(
-            "https://api.github.com/cmc_internal/api/agents/environments/$environmentId/connect",
+            "https://api.github.com/cmc_internal/api/agents/environments/$encodedEnvId/connect",
             token
         )
         return json.decodeFromString(raw)
@@ -130,9 +132,10 @@ class CmcApiClient(
         environmentId: String,
         clientId: String
     ): ConnectResponse {
+        val encodedEnvId = Uri.encode(environmentId)
         val encodedClientId = java.net.URLEncoder.encode(clientId, "UTF-8")
         val raw = getJson(
-            "https://api.github.com/cmc_internal/api/agents/environments/$environmentId/reconnect?client_id=$encodedClientId",
+            "https://api.github.com/cmc_internal/api/agents/environments/$encodedEnvId/reconnect?client_id=$encodedClientId",
             token
         )
         return json.decodeFromString(raw)
@@ -162,8 +165,9 @@ class CmcApiClient(
     }
 
     suspend fun pinTask(token: String, taskId: String) {
+        val encodedId = Uri.encode(taskId)
         val req = Request.Builder()
-            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/pin")
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/pin")
             .githubHeaders(token)
             .put(emptyJsonBody)
             .build()
@@ -171,8 +175,9 @@ class CmcApiClient(
     }
 
     suspend fun unpinTask(token: String, taskId: String) {
+        val encodedId = Uri.encode(taskId)
         val req = Request.Builder()
-            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/pin")
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/pin")
             .githubHeaders(token)
             .delete()
             .build()
@@ -180,8 +185,9 @@ class CmcApiClient(
     }
 
     suspend fun archiveTask(token: String, taskId: String) {
+        val encodedId = Uri.encode(taskId)
         val req = Request.Builder()
-            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/archive")
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/archive")
             .githubHeaders(token)
             .post(emptyJsonBody)
             .build()
@@ -189,8 +195,9 @@ class CmcApiClient(
     }
 
     suspend fun unarchiveTask(token: String, taskId: String) {
+        val encodedId = Uri.encode(taskId)
         val req = Request.Builder()
-            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/unarchive")
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/unarchive")
             .githubHeaders(token)
             .post(emptyJsonBody)
             .build()
@@ -198,8 +205,9 @@ class CmcApiClient(
     }
 
     suspend fun deleteTask(token: String, taskId: String) {
+        val encodedId = Uri.encode(taskId)
         val req = Request.Builder()
-            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId")
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId")
             .githubHeaders(token)
             .delete()
             .build()
@@ -213,13 +221,14 @@ class CmcApiClient(
      * Automatically falls back to the legacy raw JSONL event stream when AHP events are empty or unavailable.
      */
     suspend fun fetchHistoricalTaskTurns(token: String, taskId: String): List<ChatTurn> = withContext(Dispatchers.IO) {
+        val encodedId = Uri.encode(taskId)
         val streamHttp = http.newBuilder()
             .readTimeout(90, TimeUnit.SECONDS)
             .build()
 
         val ahpTurns = runCatchingActive {
             val ahpReq = Request.Builder()
-                .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/events")
+                .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/events")
                 .githubHeaders(token, accept = "application/vnd.github.ahp+json")
                 .get()
                 .build()
@@ -235,7 +244,7 @@ class CmcApiClient(
         }
 
         val req = Request.Builder()
-            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/events")
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/events")
             .githubHeaders(token)
             .get()
             .build()
@@ -602,7 +611,8 @@ class CmcApiClient(
             jr.nextNull()
             null
         }
-        JsonToken.STRING, JsonToken.NUMBER, JsonToken.BOOLEAN -> jr.nextString()
+        JsonToken.STRING, JsonToken.NUMBER -> jr.nextString()
+        JsonToken.BOOLEAN -> jr.nextBoolean().toString()
         else -> {
             jr.skipValue()
             null

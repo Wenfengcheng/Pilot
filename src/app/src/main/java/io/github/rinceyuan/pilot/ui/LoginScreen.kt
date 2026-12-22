@@ -70,7 +70,7 @@ fun LoginScreen(
     val context = LocalContext.current
     var showTokenInput by remember { mutableStateOf(false) }
     val manualTokenState = rememberTextFieldState()
-    var copiedNotice by remember { mutableStateOf(false) }
+    var copiedNotice by remember(state.deviceCode?.userCode) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier

@@ -79,7 +79,7 @@ fun AhpParser.reducePendingMessages(
         }
         "chat/queuedMessagesReordered" -> {
             val order = (action["order"] as? JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 ?: return current
             val steering = current.filter { it.kind == "steering" }
             val queued = current.filter { it.kind != "steering" }
@@ -594,10 +594,29 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                 ?: action["message"]?.jsonPrimitive?.contentOrNull
 
             updateTurn(turns, id) { turn ->
+                val settledStatus = when {
+                    type == "chat/turnCancelled" -> ToolCallStatus.CANCELLED
+                    isErrorAction -> ToolCallStatus.FAILED
+                    else -> ToolCallStatus.COMPLETED
+                }
+                val settledParts = turn.parts.map { part ->
+                    if (part is ChatPart.ToolCall && (
+                            part.status == ToolCallStatus.RUNNING ||
+                            part.status == ToolCallStatus.PENDING_CONFIRMATION ||
+                            part.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION ||
+                            part.status == ToolCallStatus.AUTH_REQUIRED
+                        )
+                    ) {
+                        part.copy(status = settledStatus)
+                    } else part
+                }
                 val newParts = if (isErrorAction && !errMsg.isNullOrBlank()) {
-                    turn.parts + ChatPart.Markdown(id = "$id-err", content = "⚠️ 错误: $errMsg")
+                    settledParts + ChatPart.Markdown(
+                        id = "$id-err-${settledParts.size}",
+                        content = "⚠️ 错误: $errMsg"
+                    )
                 } else {
-                    turn.parts
+                    settledParts
                 }
                 turn.copy(
                     isActive = false,

@@ -97,7 +97,7 @@ object AhpParser {
             val maxCtx = m["maxContextWindow"]?.jsonPrimitive?.intOrNull
             val props = ((m["configSchema"] as? JsonObject)?.get("properties") as? JsonObject)
             val efforts = ((props?.get("reasoningEffort") as? JsonObject)?.get("enum") as? JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty()
             ModelOption(
                 id = id,
@@ -532,6 +532,7 @@ object AhpParser {
             "inputRequest" -> {
                 val reqObj = (obj["request"] as? JsonObject) ?: obj
                 val response = obj["response"]?.jsonPrimitive?.contentOrNull
+                    ?: reqObj["response"]?.jsonPrimitive?.contentOrNull
                 val parsed = parseInputRequest(reqObj, response = response) ?: return null
                 ChatPart.InputRequest(id = parsed.id, request = parsed)
             }
@@ -630,7 +631,11 @@ object AhpParser {
                         ?: "").removePrefix("file:///").removePrefix("file://")
                     val diffObj = item["diff"] as? JsonObject
                     val rawDiff = item["diff"]?.let { d ->
-                        if (d is JsonPrimitive) d.contentOrNull else d.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+                        when (d) {
+                            is JsonPrimitive -> d.contentOrNull
+                            is JsonObject -> d["text"]?.jsonPrimitive?.contentOrNull
+                            else -> null
+                        }
                     }
                     if (!rawDiff.isNullOrBlank()) {
                         diffs.add(rawDiff.take(4000))
@@ -833,13 +838,13 @@ object AhpParser {
                 "selected" -> {
                     val sel = valObj["value"]?.jsonPrimitive?.contentOrNull
                     val ff = (valObj["freeformValues"] as? JsonArray)
-                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                         ?.joinToString(", ")
                     listOfNotNull(sel, ff?.takeIf { it.isNotBlank() }).joinToString(" / ")
                 }
                 "selected-many" -> {
-                    val sels = (valObj["value"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-                    val ff = (valObj["freeformValues"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                    val sels = (valObj["value"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                    val ff = (valObj["freeformValues"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
                     (sels + ff).joinToString(", ")
                 }
                 else -> valObj["value"]?.jsonPrimitive?.contentOrNull
@@ -872,7 +877,7 @@ object AhpParser {
             val status = t["status"]?.jsonPrimitive?.contentOrNull?.ifBlank { "pending" } ?: "pending"
             val desc = t["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val inlineDeps = ((t["dependsOn"] as? JsonArray) ?: (t["depends_on"] as? JsonArray))
-                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty()
             PlanTodoItem(
                 id = id,
@@ -931,10 +936,10 @@ object AhpParser {
                 ?: obj["optionId"]?.jsonPrimitive?.contentOrNull
             "selected-many" -> {
                 val ids = (obj["optionIds"] as? JsonArray)
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     .orEmpty()
                 val free = (obj["freeform"] as? JsonArray)
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     .orEmpty()
                 (ids + free).joinToString(", ").takeIf { it.isNotBlank() }
             }
