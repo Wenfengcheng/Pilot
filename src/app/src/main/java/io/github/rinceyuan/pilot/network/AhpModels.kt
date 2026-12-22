@@ -161,6 +161,7 @@ data class LiveSessionState(
     val connectionProgress: ConnectionProgress = ConnectionProgress(),
     val turnsNextCursor: String? = null,
     val isLoadingOlderTurns: Boolean = false,
+    val isOversizedWithoutHistory: Boolean = false,
     val projectionStoppedReason: String? = null,
     val modelCallFailure: String? = null,
     val activeClients: List<ActiveClientInfo> = emptyList(),

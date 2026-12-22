@@ -455,7 +455,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
     prevSeq: Long,
     passiveWarning: String?,
     historyTaskId: String? = null,
-    reuseExistingConnection: Boolean = false
+    reuseExistingConnection: Boolean = false,
+    isConfirmedOversized: Boolean = true
 ): Boolean {
     if (prevSeq <= 0L) return false
 
@@ -561,7 +562,43 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         check(connectedEnvId == env.id) { "补齐历史期间实时连接已断开" }
 
         val expectedSub = Subscription(env.id, sessionUri, chatUri)
-        val initialHistory = quickHistory.orEmpty()
+        var initialHistory = quickHistory.orEmpty()
+        var initialNextCursor: String? = null
+        // When cloud history returned empty (e.g. HTTP 404 for host-only session), try host fetchTurns
+        // before giving up or self-healing a potentially stale oversizedChatUris cache entry.
+        if (quickHistory != null && initialHistory.isEmpty() && _state.value.turns.isEmpty()) {
+            val hostFetch = runCatchingActive {
+                val res = rpcCall(
+                    "fetchTurns",
+                    buildJsonObject {
+                        put("channel", chatUri)
+                        put("limit", 20)
+                    },
+                    timeoutMs = 8_000
+                ).jsonObject
+                val fetched = AhpParser.parseChatSnapshot(res)
+                val nextCur = res["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                    ?: res["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                fetched to nextCur
+            }.onFailure {
+                Log.d("AhpClient", "Host fetchTurns fallback unavailable for $chatUri: ${it.message}")
+            }.getOrNull()
+            if (hostFetch != null && hostFetch.first.isNotEmpty()) {
+                initialHistory = hostFetch.first
+                initialNextCursor = hostFetch.second
+                Log.i("AhpClient", "Host fetchTurns fallback recovered ${initialHistory.size} turns for $chatUri")
+            }
+        }
+        if (quickHistory != null && initialHistory.isEmpty() && _state.value.turns.isEmpty() && !isConfirmedOversized) {
+            Log.w(
+                "AhpClient",
+                "Cached oversized chat $chatUri yielded 0 cloud/host turns; clearing stale oversized mark to retry normal chat/subscribe"
+            )
+            if (oversizedChatUris.remove(chatUri)) {
+                onOversizedChatCleared?.invoke(chatUri)
+            }
+            return false
+        }
         if (initialHistory.isNotEmpty()) {
             backfilledHistoryChatUri = chatUri
         }
@@ -587,8 +624,9 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 sessionTitle = title,
                 workingDirectory = cwd,
                 turns = mergedTurns,
-                turnsNextCursor = null,
+                turnsNextCursor = initialNextCursor,
                 isLoadingOlderTurns = (quickHistory == null),
+                isOversizedWithoutHistory = (quickHistory != null && mergedTurns.isEmpty()),
                 pendingMessages = emptyList(),
                 selectedModelId = modelId,
                 selectedReasoningEffort = effort,
@@ -648,8 +686,29 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             activeHistoryBackfillChatUri = chatUri
             activeHistoryBackfillJob = backfillScope.launch {
                 try {
-                    val historicalTurns = historyDeferred.await()
+                    var historicalTurns = historyDeferred.await()
+                    var hostNextCursor: String? = null
                     if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
+                    if (historicalTurns.isEmpty() && _state.value.turns.isEmpty()) {
+                        val hostFetch = runCatchingActive {
+                            val res = rpcCall(
+                                "fetchTurns",
+                                buildJsonObject {
+                                    put("channel", chatUri)
+                                    put("limit", 20)
+                                },
+                                timeoutMs = 8_000
+                            ).jsonObject
+                            val fetched = AhpParser.parseChatSnapshot(res)
+                            val nextCur = res["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                                ?: res["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                            fetched to nextCur
+                        }.getOrNull()
+                        if (hostFetch != null && hostFetch.first.isNotEmpty()) {
+                            historicalTurns = hostFetch.first
+                            hostNextCursor = hostFetch.second
+                        }
+                    }
                     if (historicalTurns.isNotEmpty()) {
                         backfilledHistoryChatUri = chatUri
                     }
@@ -672,9 +731,11 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                         val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
                         s.copy(
                             turns = merged,
+                            turnsNextCursor = hostNextCursor ?: s.turnsNextCursor,
                             selectedModelId = modelId,
                             selectedReasoningEffort = effort,
-                            isLoadingOlderTurns = false
+                            isLoadingOlderTurns = false,
+                            isOversizedWithoutHistory = merged.isEmpty()
                         )
                     }
                     Log.i("AhpClient", "Background cloud history backfill completed: merged ${historicalTurns.size} turns")
@@ -717,7 +778,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 prevSeq = prevSeq,
                 passiveWarning = passiveWarning,
                 historyTaskId = historyTaskId,
-                reuseExistingConnection = false
+                reuseExistingConnection = false,
+                isConfirmedOversized = isConfirmedOversized
             )
         }
         return false
@@ -880,10 +942,31 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
     }
     activeHistoryBackfillJob = backfillScope.launch {
         try {
-            val historicalTurns = runCatchingActive { api.fetchHistoricalTaskTurns(token, taskId) }
+            var historicalTurns = runCatchingActive { api.fetchHistoricalTaskTurns(token, taskId) }
                 .onFailure { Log.w("AhpClient", "Post-reconnect cloud history backfill failed for taskId=$taskId: ${it.message}") }
                 .getOrDefault(emptyList())
+            var hostNextCursor: String? = null
             if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
+            if (historicalTurns.isEmpty() && _state.value.turns.isEmpty()) {
+                val hostFetch = runCatchingActive {
+                    val res = rpcCall(
+                        "fetchTurns",
+                        buildJsonObject {
+                            put("channel", chatUri)
+                            put("limit", 20)
+                        },
+                        timeoutMs = 8_000
+                    ).jsonObject
+                    val fetched = AhpParser.parseChatSnapshot(res)
+                    val nextCur = res["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                        ?: res["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                    fetched to nextCur
+                }.getOrNull()
+                if (hostFetch != null && hostFetch.first.isNotEmpty()) {
+                    historicalTurns = hostFetch.first
+                    hostNextCursor = hostFetch.second
+                }
+            }
             if (historicalTurns.isNotEmpty()) {
                 backfilledHistoryChatUri = chatUri
             }
@@ -906,9 +989,11 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                 val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
                 s.copy(
                     turns = merged,
+                    turnsNextCursor = hostNextCursor ?: s.turnsNextCursor,
                     selectedModelId = modelId,
                     selectedReasoningEffort = effort,
-                    isLoadingOlderTurns = false
+                    isLoadingOlderTurns = false,
+                    isOversizedWithoutHistory = merged.isEmpty()
                 )
             }
             Log.i("AhpClient", "Post-reconnect cloud history backfill completed: merged ${historicalTurns.size} turns")
@@ -1117,7 +1202,8 @@ suspend fun AhpSessionClient.attachToSession(
                 prevSeq = sessionFromSeq,
                 passiveWarning = passiveWarning,
                 historyTaskId = historyTaskId,
-                reuseExistingConnection = true
+                reuseExistingConnection = true,
+                isConfirmedOversized = false
             )
             if (bypassed) return
             // If direct delta bypass closed the socket (e.g. non-replay after host restart),
@@ -1158,9 +1244,8 @@ suspend fun AhpSessionClient.attachToSession(
             // when the full ChatState snapshot exceeds 32 MiB. Attempt a delta-replay reconnect using the
             // just-received session fromSeq so we attach to the live chat stream without pulling the 32 MiB blob,
             // and backfill past turns from cloud history.
-            oversizedChatUris.add(chatUri)
-            onOversizedChatDetected?.invoke(chatUri)
-            Log.w("AhpClient", "chat/subscribe hit 32MB limit ($msg); attempting delta-replay bypass from seq=$sessionFromSeq")
+            val definitiveRelayDrop = t is RelayClosedException || msg.contains("宿主机主动断开")
+            Log.w("AhpClient", "chat/subscribe hit 32MB limit ($msg, definitive=$definitiveRelayDrop); attempting delta-replay bypass from seq=$sessionFromSeq")
             advanceStep("同步对话记录", "会话快照超 32MB，切换轻量实时通道...")
             val bypassed = tryDeltaBypassForLargeChat(
                 token = token,
@@ -1175,9 +1260,16 @@ suspend fun AhpSessionClient.attachToSession(
                 prevSeq = sessionFromSeq,
                 passiveWarning = passiveWarning,
                 historyTaskId = historyTaskId,
-                reuseExistingConnection = false
+                reuseExistingConnection = false,
+                isConfirmedOversized = definitiveRelayDrop
             )
-            if (bypassed) return
+            if (bypassed) {
+                if (definitiveRelayDrop) {
+                    oversizedChatUris.add(chatUri)
+                    onOversizedChatDetected?.invoke(chatUri)
+                }
+                return
+            }
             Log.w("AhpClient", "Delta-replay bypass unavailable; falling back to cloud history")
             throw ChatSnapshotTooLargeException(
                 "该会话实时快照超出宿主机 32MB 传输上限（${msg.ifBlank { "中继通道关闭" }}）"

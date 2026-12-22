@@ -1660,6 +1660,30 @@ fun ChatScreen(
                                 color = GhColors.TextSecondary
                             )
                         }
+                    } else if (liveState.phase == ConnectionPhase.CONNECTED && liveState.isOversizedWithoutHistory) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 28.dp)
+                        ) {
+                            Text(
+                                text = "轻量实时通道已连接（历史记录未同步）",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = GhColors.TextPrimary
+                            )
+                            Text(
+                                text = "该会话实时快照超出宿主机 32MB 上限，且云端暂无可回填的历史记录。你仍可直接发送指令，后续新消息会实时显示；也可在电脑端执行 /compact 精简会话。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhColors.TextSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = onReconnect,
+                                border = BorderStroke(1.dp, GhColors.Border)
+                            ) {
+                                Text("重新尝试加载历史", color = GhColors.TextPrimary, fontSize = 13.sp)
+                            }
+                        }
                     } else {
                         Text(
                             text = if (liveState.phase == ConnectionPhase.CONNECTED) {
