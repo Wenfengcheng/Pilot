@@ -161,6 +161,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.GhColors
+import io.github.rinceyuan.pilot.ui.LowPowerSpinner
 
 @Composable
 internal fun TurnItem(
@@ -280,7 +281,7 @@ internal fun TurnItem(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp)
             ) {
-                CircularProgressIndicator(
+                LowPowerSpinner(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 2.dp,
                     color = if (isCompacting) GhColors.Yellow else GhColors.Primary
@@ -449,7 +450,7 @@ private fun ToolCallCard(
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (part.status == ToolCallStatus.RUNNING) {
-                    CircularProgressIndicator(
+                    LowPowerSpinner(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
                         color = GhColors.Yellow
@@ -573,7 +574,7 @@ private fun ToolCallCard(
                                     modifier = Modifier.height(24.dp)
                                 ) {
                                     if (part.isLoadingFullOutput) {
-                                        CircularProgressIndicator(
+                                        LowPowerSpinner(
                                             modifier = Modifier.size(11.dp),
                                             strokeWidth = 1.6.dp,
                                             color = GhColors.Primary
@@ -813,7 +814,7 @@ private fun TaskCompleteBubble(part: ChatPart.ToolCall) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
         ) {
-            CircularProgressIndicator(
+            LowPowerSpinner(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 2.dp,
                 color = GhColors.Green

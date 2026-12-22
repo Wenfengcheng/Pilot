@@ -160,6 +160,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.GhColors
+import io.github.rinceyuan.pilot.ui.LowPowerSpinner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1354,7 +1355,7 @@ fun ChatScreen(
                             .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CircularProgressIndicator(
+                        LowPowerSpinner(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 2.dp,
                             color = GhColors.Yellow
@@ -1628,7 +1629,7 @@ fun ChatScreen(
                             .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CircularProgressIndicator(
+                        LowPowerSpinner(
                             modifier = Modifier.size(13.dp),
                             strokeWidth = 2.dp,
                             color = GhColors.Primary
@@ -1668,7 +1669,7 @@ fun ChatScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(horizontal = 24.dp)
                         ) {
-                            CircularProgressIndicator(
+                            LowPowerSpinner(
                                 modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.2.dp,
                                 color = GhColors.Primary
@@ -1762,7 +1763,7 @@ fun ChatScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (liveState.isLoadingOlderTurns) {
-                                            CircularProgressIndicator(
+                                            LowPowerSpinner(
                                                 modifier = Modifier.size(14.dp),
                                                 strokeWidth = 2.dp,
                                                 color = GhColors.Primary

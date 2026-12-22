@@ -154,6 +154,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.GhColors
+import io.github.rinceyuan.pilot.ui.LowPowerSpinner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -289,7 +290,7 @@ internal fun PlanBottomSheet(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                    LowPowerSpinner(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                     Spacer(Modifier.width(8.dp))
                     Text("正在拉取当前会话计划...", style = MaterialTheme.typography.bodySmall, color = GhColors.TextSecondary)
                 }
@@ -598,7 +599,7 @@ internal fun ChangesetBottomSheet(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                    LowPowerSpinner(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (viewerState.status == "computing") "正在计算文件变更集..." else "正在拉取文件变更集...",
@@ -743,7 +744,7 @@ internal fun ChangesetBottomSheet(
                                 }
                             } else if (file.diff.isBlank()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                                    LowPowerSpinner(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                                     Text("正在加载文件内容并计算 Diff...", fontSize = 11.5.sp, color = GhColors.TextSecondary)
                                 }
                             } else {

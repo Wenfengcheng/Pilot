@@ -169,7 +169,7 @@ fun LoginScreen(
 
                         Spacer(Modifier.height(16.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
+                            LowPowerSpinner(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = GhColors.Green
@@ -198,7 +198,7 @@ fun LoginScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = GhColors.UserBubble)
                 ) {
                     if (state.isAuthLoading) {
-                        CircularProgressIndicator(
+                        LowPowerSpinner(
                             modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp,
                             color = GhColors.TextPrimary

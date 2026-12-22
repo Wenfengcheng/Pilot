@@ -152,6 +152,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.GhColors
+import io.github.rinceyuan.pilot.ui.LowPowerSpinner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -733,7 +734,7 @@ internal fun SessionControlBottomSheet(
                                 if (isExp) {
                                     if (cp.isLoading) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = GhColors.Primary)
+                                            LowPowerSpinner(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = GhColors.Primary)
                                             Text("正在读取检查点摘要...", fontSize = 11.sp, color = GhColors.TextSecondary)
                                         }
                                     } else if (!cp.content.isNullOrBlank()) {
@@ -1053,7 +1054,7 @@ internal fun RemoteFilePreviewDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                            LowPowerSpinner(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                             Text("正在通过 resourceRead 读取远程文件...", fontSize = 12.sp, color = GhColors.TextSecondary)
                         }
                     }

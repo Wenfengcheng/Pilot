@@ -474,7 +474,7 @@ fun SessionListScreen(
                 .padding(padding)
         ) {
             if (state.isLoadingSessions && state.sessions.isNotEmpty()) {
-                LinearProgressIndicator(
+                LowPowerLinearProgressBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
@@ -616,7 +616,7 @@ fun SessionListScreen(
 
             if (state.isLoadingSessions && state.sessions.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = GhColors.Primary)
+                    LowPowerSpinner(modifier = Modifier.size(32.dp), strokeWidth = 3.dp, color = GhColors.Primary)
                 }
             } else if (state.filteredSessions.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1216,7 +1216,7 @@ private fun CreateSessionDialog(
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (isLoadingDirectory) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                                    LowPowerSpinner(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                                     Text("正在读取目录...", fontSize = 11.5.sp, color = GhColors.TextSecondary)
                                 }
                             } else if (!directoryError.isNullOrBlank()) {

@@ -152,6 +152,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.GhColors
+import io.github.rinceyuan.pilot.ui.LowPowerSpinner
 
 @Composable
 internal fun LiveStatusStrip(
@@ -420,7 +421,7 @@ internal fun LiveStatusPills(
                     modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(
+                    LowPowerSpinner(
                         modifier = Modifier.size(if (compact) 9.dp else 10.dp),
                         strokeWidth = 1.6.dp,
                         color = GhColors.Yellow
@@ -801,7 +802,7 @@ internal fun ConnectionProgressCard(
     LaunchedEffect(startMs) {
         while (true) {
             elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
-            delay(200L)
+            delay(500L)
         }
     }
 
@@ -828,7 +829,7 @@ internal fun ConnectionProgressCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                CircularProgressIndicator(
+                LowPowerSpinner(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
                     color = GhColors.Primary
@@ -882,7 +883,7 @@ internal fun ConnectionProgressCard(
                                         tint = GhColors.Green,
                                         modifier = Modifier.size(14.dp)
                                     )
-                                    ConnectStepState.ACTIVE -> CircularProgressIndicator(
+                                    ConnectStepState.ACTIVE -> LowPowerSpinner(
                                         modifier = Modifier.size(12.dp),
                                         strokeWidth = 1.8.dp,
                                         color = GhColors.Primary
