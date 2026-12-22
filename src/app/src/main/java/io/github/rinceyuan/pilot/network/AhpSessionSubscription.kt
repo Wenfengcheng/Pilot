@@ -808,6 +808,30 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
  * Switches the active subscription cleanly to a live session (`ahp-session:/<uuid>`).
  * When reconnecting to the same session, attempts AWPS fast reconnect first and falls back to full handshake.
  */
+fun AhpSessionClient.prepareSessionTransition(
+    sessionUri: String?,
+    fallbackTitle: String
+) {
+    _state.update { prev ->
+        val isSameSession = !sessionUri.isNullOrBlank() && prev.sessionUri == sessionUri
+        if (isSameSession && prev.turns.isNotEmpty()) {
+            prev
+        } else {
+            prev.copy(
+                phase = ConnectionPhase.CONNECTING,
+                sessionUri = sessionUri ?: prev.sessionUri,
+                chatUri = if (isSameSession) prev.chatUri else null,
+                sessionTitle = fallbackTitle,
+                turns = if (isSameSession) prev.turns else emptyList(),
+                pendingMessages = if (isSameSession) prev.pendingMessages else emptyList(),
+                connectionProgress = buildFullAttachProgress(prev.environmentName.ifBlank { "宿主机" }),
+                isLoadingOlderTurns = false,
+                errorMessage = null
+            )
+        }
+    }
+}
+
 suspend fun AhpSessionClient.attachToSession(
     token: String,
     env: EnvironmentInfo,

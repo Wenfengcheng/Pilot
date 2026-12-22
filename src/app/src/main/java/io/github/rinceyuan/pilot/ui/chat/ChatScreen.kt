@@ -1622,14 +1622,38 @@ fun ChatScreen(
                 }
             } else if (liveState.turns.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (liveState.phase == ConnectionPhase.CONNECTED) {
-                            "会话已实时就绪，在下方输入第一条指令吧"
-                        } else {
-                            "暂无对话内容"
-                        },
-                        color = GhColors.TextSecondary
-                    )
+                    if (liveState.isLoadingOlderTurns) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.2.dp,
+                                color = GhColors.Primary
+                            )
+                            Text(
+                                text = "实时通道已连接，正在同步历史对话...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GhColors.TextPrimary
+                            )
+                            Text(
+                                text = "历史加载中仍可直接发送指令",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhColors.TextSecondary
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = if (liveState.phase == ConnectionPhase.CONNECTED) {
+                                "会话已实时就绪，在下方输入第一条指令吧"
+                            } else {
+                                "暂无对话内容"
+                            },
+                            color = GhColors.TextSecondary
+                        )
+                    }
                 }
             } else {
                 LazyColumn(

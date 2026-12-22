@@ -971,6 +971,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 attentionSessions = it.attentionSessions - session.id
             )
         }
+        if (!fromAutoReconnect) {
+            ahpClient.prepareSessionTransition(session.ahpResourceUri, session.displayTitle)
+        }
 
         attachJob?.cancel()
         attachJob = viewModelScope.launch {
