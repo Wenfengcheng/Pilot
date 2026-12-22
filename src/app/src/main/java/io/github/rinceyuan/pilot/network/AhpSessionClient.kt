@@ -129,6 +129,8 @@ class AhpSessionClient(
     @Volatile
     internal var currentChatUri: String? = null
     @Volatile
+    internal var lastKeepAliveTimeoutMs: Long = 60_000L
+    @Volatile
     internal var currentChangesetUri: String? = null
     @Volatile
     internal var sessionChangesetDescriptors: List<ChangesetDescriptor> = emptyList()
@@ -205,7 +207,9 @@ class AhpSessionClient(
 
     internal fun startAhpKeepAliveTimer(keepAliveTimeoutMs: Long) {
         stopAhpKeepAliveTimer()
-        val intervalMs = (keepAliveTimeoutMs / 2L).coerceIn(15_000L, 60_000L)
+        val effectiveTimeoutMs = keepAliveTimeoutMs.takeIf { it > 0L } ?: 60_000L
+        lastKeepAliveTimeoutMs = effectiveTimeoutMs
+        val intervalMs = (effectiveTimeoutMs / 2L).coerceIn(15_000L, 60_000L)
         val timer = java.util.Timer("ahp-keepalive", true)
         // Use fixed-delay schedule() instead of scheduleAtFixedRate() to avoid burst catch-up pings after Android Doze/cache wakeups
         timer.schedule(object : java.util.TimerTask() {
@@ -216,7 +220,7 @@ class AhpSessionClient(
             }
         }, intervalMs, intervalMs)
         keepAliveTimer = timer
-        Log.d("AhpClient", "Started AHP ping keepalive timer every ${intervalMs}ms (server timeout=${keepAliveTimeoutMs}ms)")
+        Log.d("AhpClient", "Started AHP ping keepalive timer every ${intervalMs}ms (server timeout=${effectiveTimeoutMs}ms)")
     }
 
     internal fun stopAhpKeepAliveTimer() {
@@ -466,7 +470,7 @@ class AhpSessionClient(
 
             // Verify end-to-end host liveness with a quick AHP `ping` RPC
             rpcCall("ping", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 4_000)
-            startAhpKeepAliveTimer(60_000L)
+            startAhpKeepAliveTimer(lastKeepAliveTimeoutMs)
             val passiveWarning = if (wasPassive) {
                 "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
             } else null

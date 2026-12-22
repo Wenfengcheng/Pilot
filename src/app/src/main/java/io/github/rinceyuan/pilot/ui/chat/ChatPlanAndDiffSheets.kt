@@ -142,6 +142,7 @@ import io.github.rinceyuan.pilot.data.ConnectionProgress
 import io.github.rinceyuan.pilot.data.PendingChatMessage
 import io.github.rinceyuan.pilot.data.PendingImageAttachment
 import io.github.rinceyuan.pilot.data.RemoteFileContent
+import io.github.rinceyuan.pilot.data.SessionChangesSummary
 import io.github.rinceyuan.pilot.data.SessionPlanState
 import io.github.rinceyuan.pilot.data.SessionSummary
 import io.github.rinceyuan.pilot.network.AhpParser
@@ -428,6 +429,7 @@ internal fun PlanBottomSheet(
 internal fun ChangesetBottomSheet(
     viewerState: ChangesetViewerState,
     availableChangesets: List<ChangesetDescriptor> = emptyList(),
+    summaryChanges: SessionChangesSummary? = null,
     onSelectChangeset: (ChangesetDescriptor) -> Unit = {},
     onRefresh: () -> Unit,
     onLoadFileDiff: (String) -> Unit,
@@ -615,11 +617,19 @@ internal fun ChangesetBottomSheet(
             }
 
             if (!isComputing && viewerState.files.isEmpty() && viewerState.errorMessage.isNullOrBlank()) {
+                val historical = summaryChanges?.takeIf {
+                    it.files > 0 || it.additions > 0 || it.deletions > 0
+                }
                 Text(
-                    text = if (concreteChangesets.size > 1) {
-                        "当前变更集暂无文件变更记录，可切换上方其他变更集视图查看。"
-                    } else {
-                        "当前会话暂无文件变更记录。"
+                    text = when {
+                        concreteChangesets.size > 1 ->
+                            "当前变更集暂无文件变更记录，可切换上方其他变更集视图查看。"
+                        historical != null -> {
+                            val filesPart = if (historical.files > 0) " · ${historical.files} 个文件" else ""
+                            "宿主机当前实时变更集为空（历史累计 +${historical.additions} / -${historical.deletions}$filesPart；非 Git 目录或宿主机重启后可能仅保留统计摘要）。"
+                        }
+                        else ->
+                            "当前会话暂无文件变更记录。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = GhColors.TextSecondary,

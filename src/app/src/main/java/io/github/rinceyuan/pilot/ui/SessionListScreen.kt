@@ -125,6 +125,7 @@ fun SessionListScreen(
             initialDir = defaultDirectory,
             remoteProjects = remoteProjects,
             directoryEntries = state.directoryEntries,
+            directoryError = state.directoryError,
             isLoadingDirectory = state.isLoadingDirectory,
             onLoadProjects = onLoadRemoteProjects,
             onBrowseDirectory = onBrowseDirectory,
@@ -511,15 +512,23 @@ fun SessionListScreen(
                         modifier = Modifier.padding(24.dp)
                     ) {
                         Text(
-                            text = if (state.filter == SessionFilter.LIVE) {
-                                "当前没有实时在线的会话\n可点右下角 + 新建远程会话，或查看全部历史"
-                            } else {
-                                "暂无符合条件的会话\n点击右上角刷新或右下角 + 新建远程会话"
+                            text = when {
+                                state.filter == SessionFilter.HISTORY && state.selectedHostFilterId != null ->
+                                    "历史会话不归属特定在线宿主机\n点击下方按钮可查看全部历史会话"
+                                state.filter == SessionFilter.LIVE ->
+                                    "当前没有实时在线的会话\n可点右下角 + 新建远程会话，或查看全部历史"
+                                else ->
+                                    "暂无符合条件的会话\n点击右上角刷新或右下角 + 新建远程会话"
                             },
                             color = GhColors.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        if (state.filter == SessionFilter.LIVE && state.sessions.isNotEmpty()) {
+                        if (state.filter == SessionFilter.HISTORY && state.selectedHostFilterId != null) {
+                            Spacer(Modifier.height(12.dp))
+                            TextButton(onClick = { onToggleHostFilter(null) }) {
+                                Text("取消宿主机筛选并查看全部历史", color = GhColors.Primary)
+                            }
+                        } else if (state.filter == SessionFilter.LIVE && state.sessions.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
                             TextButton(onClick = { onSelectFilter(SessionFilter.ALL) }) {
                                 Text("查看全部 (${state.sessions.size})", color = GhColors.Primary)
@@ -925,6 +934,7 @@ private fun CreateSessionDialog(
     initialDir: String,
     remoteProjects: List<RemoteProjectInfo>,
     directoryEntries: List<RemoteResourceEntry>,
+    directoryError: String?,
     isLoadingDirectory: Boolean,
     onLoadProjects: (targetEnvId: String?) -> Unit,
     onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit,
@@ -935,7 +945,7 @@ private fun CreateSessionDialog(
     var selectedHostId by remember(onlineHosts, initialHostId) {
         mutableStateOf(initialHostId ?: onlineHosts.firstOrNull()?.id)
     }
-    var dir by remember { mutableStateOf(initialDir) }
+    var dir by remember { mutableStateOf(normalizeRemotePath(initialDir)) }
     var selectedMode by remember { mutableStateOf("autopilot") }
     var showBrowser by remember { mutableStateOf(false) }
     val modes = listOf(
@@ -945,6 +955,7 @@ private fun CreateSessionDialog(
     )
 
     LaunchedEffect(selectedHostId) {
+        onClearDirectory()
         onLoadProjects(selectedHostId)
         if (showBrowser && dir.isNotBlank()) {
             onBrowseDirectory(selectedHostId, dir)
@@ -1071,10 +1082,16 @@ private fun CreateSessionDialog(
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                                     Text("正在读取目录...", fontSize = 11.5.sp, color = GhColors.TextSecondary)
                                 }
+                            } else if (!directoryError.isNullOrBlank()) {
+                                Text(
+                                    text = "读取失败: $directoryError",
+                                    fontSize = 11.5.sp,
+                                    color = GhColors.Red
+                                )
                             } else {
                                 val dirs = directoryEntries.filter { it.isDirectory }.take(20)
                                 if (dirs.isEmpty()) {
-                                    Text("此目录下无子文件夹或读取受限", fontSize = 11.5.sp, color = GhColors.TextSecondary)
+                                    Text("此目录下无子文件夹", fontSize = 11.5.sp, color = GhColors.TextSecondary)
                                 } else {
                                     dirs.forEach { entry ->
                                         Row(
@@ -1134,17 +1151,25 @@ private fun CreateSessionDialog(
     )
 }
 
+private fun normalizeRemotePath(path: String): String {
+    val trimmed = path.trim()
+    val isWindowsDrive = trimmed.length >= 2 && trimmed[0].isLetter() && trimmed[1] == ':'
+    return if (isWindowsDrive) trimmed.replace('/', '\\') else trimmed
+}
+
 private fun joinRemotePath(base: String, child: String): String {
-    val cleanBase = base.trimEnd('/', '\\')
-    val sep = if (base.contains('\\') || (base.length >= 2 && base[1] == ':')) '\\' else '/'
+    val normalized = normalizeRemotePath(base)
+    val cleanBase = normalized.trimEnd('/', '\\')
+    val sep = if (normalized.contains('\\') || (normalized.length >= 2 && normalized[1] == ':')) '\\' else '/'
     return if (cleanBase.isEmpty()) "/$child" else "$cleanBase$sep$child"
 }
 
 private fun computeParentDirectory(path: String): String {
-    val sep = if (path.contains('\\') || (path.length >= 2 && path[1] == ':')) '\\' else '/'
-    val trimmed = path.trimEnd('/', '\\')
+    val normalized = normalizeRemotePath(path)
+    val sep = if (normalized.contains('\\') || (normalized.length >= 2 && normalized[1] == ':')) '\\' else '/'
+    val trimmed = normalized.trimEnd('/', '\\')
     val idx = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
-    if (idx <= 0) return if (sep == '/') "/" else path
+    if (idx <= 0) return if (sep == '/') "/" else normalized
     val parent = trimmed.substring(0, idx)
     return if (parent.length == 2 && parent[1] == ':') "$parent\\" else parent
 }

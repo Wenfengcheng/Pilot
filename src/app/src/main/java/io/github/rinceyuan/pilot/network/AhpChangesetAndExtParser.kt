@@ -446,16 +446,27 @@ fun AhpParser.parseCompletionsResult(result: JsonObject): List<ChatCompletionIte
             ?: o["text"]?.jsonPrimitive?.contentOrNull
             ?: return@mapNotNull null
         val attachment = o["attachment"] as? JsonObject
-        val label = attachment?.get("label")?.jsonPrimitive?.contentOrNull
+        val rawLabel = attachment?.get("label")?.jsonPrimitive?.contentOrNull
             ?: o["label"]?.jsonPrimitive?.contentOrNull
             ?: insertText
         val displayKind = attachment?.get("displayKind")?.jsonPrimitive?.contentOrNull
             ?: o["kind"]?.jsonPrimitive?.contentOrNull
             ?: ""
-        val detail = o["detail"]?.jsonPrimitive?.contentOrNull
+        val rawDetail = o["detail"]?.jsonPrimitive?.contentOrNull
             ?: o["description"]?.jsonPrimitive?.contentOrNull
             ?: attachment?.get("description")?.jsonPrimitive?.contentOrNull
             ?: ""
+        val trimmedInsert = insertText.trim()
+        // Copilot CLI slash completions often send the description as `label` and `/cmd ` as `insertText`
+        val isTokenHiddenByLabel = trimmedInsert.isNotEmpty() &&
+            (trimmedInsert.startsWith("/") || trimmedInsert.startsWith("@") || trimmedInsert.startsWith("#")) &&
+            !rawLabel.contains(trimmedInsert, ignoreCase = true)
+        val label = if (isTokenHiddenByLabel) trimmedInsert else rawLabel
+        val detail = if (isTokenHiddenByLabel) {
+            rawDetail.ifBlank { rawLabel }
+        } else {
+            rawDetail
+        }
         ChatCompletionItem(
             insertText = insertText,
             label = label,

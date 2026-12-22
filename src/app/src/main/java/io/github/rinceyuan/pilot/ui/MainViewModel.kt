@@ -79,6 +79,7 @@ data class MainUiState(
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
     val completions: List<ChatCompletionItem> = emptyList(),
     val directoryEntries: List<RemoteResourceEntry> = emptyList(),
+    val directoryError: String? = null,
     val isLoadingDirectory: Boolean = false,
     val toastMessage: String? = null
 ) {
@@ -1755,19 +1756,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (path.isBlank()) return
         directoryJob?.cancel()
         directoryJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingDirectory = true) }
-            val entries = runCatching { ahpClient.listRemoteDirectory(token, host, path) }
+            _uiState.update { it.copy(isLoadingDirectory = true, directoryError = null) }
+            var errMsg: String? = null
+            val entries = runCatchingActive { ahpClient.listRemoteDirectory(token, host, path) }
                 .onFailure { err ->
-                    _uiState.update { it.copy(toastMessage = "读取目录失败: ${err.message}") }
+                    android.util.Log.w("MainViewModel", "browseRemoteDirectory($path) failed: ${err.message}")
+                    errMsg = err.message?.takeIf { it.isNotBlank() } ?: "无法读取该目录"
                 }
                 .getOrDefault(emptyList())
-            _uiState.update { it.copy(directoryEntries = entries, isLoadingDirectory = false) }
+            _uiState.update {
+                it.copy(
+                    directoryEntries = entries,
+                    directoryError = errMsg,
+                    isLoadingDirectory = false
+                )
+            }
         }
     }
 
     fun clearDirectoryEntries() {
         directoryJob?.cancel()
-        _uiState.update { it.copy(directoryEntries = emptyList(), isLoadingDirectory = false) }
+        _uiState.update {
+            it.copy(directoryEntries = emptyList(), directoryError = null, isLoadingDirectory = false)
+        }
     }
 
     fun openRemoteFile(uriOrPath: String) {

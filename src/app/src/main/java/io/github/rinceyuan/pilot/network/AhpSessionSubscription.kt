@@ -318,7 +318,11 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
 
         val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         Log.d("AhpClient", "Fast reconnect succeeded: type=$resultType, prevSeq=$prevSeq")
-        startAhpKeepAliveTimer(60_000L)
+        val reconnectKeepAliveMs = (result["_meta"] as? JsonObject)
+            ?.get("copilot.keepAliveTimeoutMs")?.jsonPrimitive?.longOrNull
+            ?.takeIf { it > 0L }
+            ?: lastKeepAliveTimeoutMs
+        startAhpKeepAliveTimer(reconnectKeepAliveMs)
 
         // `reconnect` bumps the host connection generation and clears the previous generation's auth token.
         // Re-submit HPKE-sealed `authenticate` so post-reconnect RPCs (subscribe/sendMessage) do not hit -32007.

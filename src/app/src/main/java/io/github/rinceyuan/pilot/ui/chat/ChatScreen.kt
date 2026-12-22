@@ -8,6 +8,8 @@ import android.content.res.Configuration
 import androidx.core.net.toUri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -110,13 +112,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
@@ -248,6 +253,7 @@ fun ChatScreen(
     val loadStep = 12
     val sessionKey = liveState.sessionUri ?: liveState.sessionTitle
     val listState = remember(sessionKey) { LazyListState() }
+    val uiScope = rememberCoroutineScope()
     var visibleCount by remember(sessionKey) { mutableIntStateOf(initialWindow) }
     var didInitialJump by remember(sessionKey) { mutableStateOf(false) }
     var userHasDragged by remember(sessionKey) { mutableStateOf(false) }
@@ -397,6 +403,7 @@ fun ChatScreen(
         ChangesetBottomSheet(
             viewerState = liveState.changesetViewer,
             availableChangesets = liveState.changesets,
+            summaryChanges = liveState.changes,
             onSelectChangeset = { descriptor ->
                 onSelectChangeset(descriptor.uriTemplate, descriptor.label)
             },
@@ -1713,88 +1720,145 @@ fun ChatScreen(
                     }
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(horizontalSafeInsets),
-                    contentPadding = PaddingValues(
-                        horizontal = if (isLandscape) 10.dp else 12.dp,
-                        vertical = if (isLandscape) 6.dp else 12.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 14.dp)
-                ) {
-                    if (hasOlderHeader) {
-                        item(key = "load_older_header") {
-                            Surface(
-                                onClick = { loadMoreOlder() },
-                                color = GhColors.Surface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, GhColors.Border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                val showJumpToBottom by remember(listState) {
+                    derivedStateOf {
+                        val info = listState.layoutInfo
+                        val total = info.totalItemsCount
+                        val lastVis = info.visibleItemsInfo.lastOrNull()
+                        when {
+                            total <= 1 || lastVis == null -> false
+                            lastVis.index < total - 2 -> true
+                            lastVis.index == total - 2 -> (lastVis.offset + lastVis.size - info.viewportEndOffset) > 240
+                            else -> false
+                        }
+                    }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(horizontalSafeInsets),
+                        contentPadding = PaddingValues(
+                            horizontal = if (isLandscape) 10.dp else 12.dp,
+                            vertical = if (isLandscape) 6.dp else 12.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 14.dp)
+                    ) {
+                        if (hasOlderHeader) {
+                            item(key = "load_older_header") {
+                                Surface(
+                                    onClick = { loadMoreOlder() },
+                                    color = GhColors.Surface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, GhColors.Border),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (liveState.isLoadingOlderTurns) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                            color = GhColors.Primary
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = "正在从宿主机加载更早对话...",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = GhColors.Primary
-                                        )
-                                    } else {
-                                        Text(
-                                            text = if (hiddenCount > 0) {
-                                                "↑ 还有 $hiddenCount 轮已缓存历史，上滑或点此展开"
-                                            } else {
-                                                "↑ 点此从宿主机加载更早对话"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = GhColors.Primary
-                                        )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (liveState.isLoadingOlderTurns) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = GhColors.Primary
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "正在从宿主机加载更早对话...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = GhColors.Primary
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (hiddenCount > 0) {
+                                                    "↑ 还有 $hiddenCount 轮已缓存历史，上滑或点此展开"
+                                                } else {
+                                                    "↑ 点此从宿主机加载更早对话"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = GhColors.Primary
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                        val lastTurnId = visibleTurns.lastOrNull()?.id
+                        items(visibleTurns, key = { it.id }) { turn ->
+                            val canResume = turn.id == lastTurnId &&
+                                !turn.isActive &&
+                                isLiveConnected &&
+                                (turn.state == "cancelled" || turn.state == "error")
+                            TurnItem(
+                                turn = turn,
+                                isLandscape = isLandscape,
+                                isCompacting = turn.isActive && liveState.compaction.isCompacting,
+                                isLiveConnected = isLiveConnected,
+                                canResumeTurn = canResume,
+                                onResumeTurn = { onResumeTurn(turn.id) },
+                                onConfirmToolCall = { toolCallId, approved, optionId, editedInput, suggestion ->
+                                    hapticConfirmToolCall(turn.id, toolCallId, approved, optionId, editedInput, suggestion)
+                                },
+                                onConfirmToolCallResult = { toolCallId, approved ->
+                                    onConfirmToolCallResult(turn.id, toolCallId, approved)
+                                },
+                                onLoadFullToolOutput = { toolCallId, uri ->
+                                    onLoadFullToolOutput(turn.id, toolCallId, uri)
+                                },
+                                onCompleteInputRequest = onCompleteInputRequest,
+                                onRejectPlanWithFeedback = onRejectPlanWithFeedback
+                            )
+                        }
+                        item(key = "bottom_anchor") {
+                            Spacer(Modifier.height(1.dp))
+                        }
                     }
-                    val lastTurnId = visibleTurns.lastOrNull()?.id
-                    items(visibleTurns, key = { it.id }) { turn ->
-                        val canResume = turn.id == lastTurnId &&
-                            !turn.isActive &&
-                            isLiveConnected &&
-                            (turn.state == "cancelled" || turn.state == "error")
-                        TurnItem(
-                            turn = turn,
-                            isLandscape = isLandscape,
-                            isCompacting = turn.isActive && liveState.compaction.isCompacting,
-                            isLiveConnected = isLiveConnected,
-                            canResumeTurn = canResume,
-                            onResumeTurn = { onResumeTurn(turn.id) },
-                            onConfirmToolCall = { toolCallId, approved, optionId, editedInput, suggestion ->
-                                hapticConfirmToolCall(turn.id, toolCallId, approved, optionId, editedInput, suggestion)
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showJumpToBottom,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(end = 14.dp, bottom = 12.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                uiScope.launch {
+                                    val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    listState.animateScrollToItem(target)
+                                }
                             },
-                            onConfirmToolCallResult = { toolCallId, approved ->
-                                onConfirmToolCallResult(turn.id, toolCallId, approved)
-                            },
-                            onLoadFullToolOutput = { toolCallId, uri ->
-                                onLoadFullToolOutput(turn.id, toolCallId, uri)
-                            },
-                            onCompleteInputRequest = onCompleteInputRequest,
-                            onRejectPlanWithFeedback = onRejectPlanWithFeedback
-                        )
-                    }
-                    item(key = "bottom_anchor") {
-                        Spacer(Modifier.height(1.dp))
+                            color = GhColors.Surface.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.55f)),
+                            shadowElevation = 4.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ExpandMore,
+                                    contentDescription = "回到底部",
+                                    tint = GhColors.Primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "回到底部",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = GhColors.Primary
+                                )
+                            }
+                        }
                     }
                 }
             }

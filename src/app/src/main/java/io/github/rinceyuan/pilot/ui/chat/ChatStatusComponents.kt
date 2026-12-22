@@ -1108,10 +1108,12 @@ internal fun CompletionsStrip(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val isCommandToken = item.label.startsWith("/") || item.label.startsWith("@") || item.label.startsWith("#")
                     Text(
                         text = item.label,
                         fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (isCommandToken) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFamily = if (isCommandToken) FontFamily.Monospace else FontFamily.Default,
                         color = GhColors.Primary,
                         maxLines = 1
                     )
@@ -1122,7 +1124,7 @@ internal fun CompletionsStrip(
                             color = GhColors.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 120.dp)
+                            modifier = Modifier.widthIn(max = 160.dp)
                         )
                     }
                 }
