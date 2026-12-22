@@ -604,15 +604,35 @@ internal fun ChangesetBottomSheet(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
+                            val normalizedPath = file.path.replace('\\', '/').trimEnd('/')
+                            val slashIdx = normalizedPath.lastIndexOf('/')
+                            val fileName = if (slashIdx >= 0 && slashIdx < normalizedPath.lastIndex) {
+                                normalizedPath.substring(slashIdx + 1)
+                            } else {
+                                normalizedPath
+                            }
+                            val parentDir = if (slashIdx > 0) {
+                                val rawDir = normalizedPath.substring(0, slashIdx)
+                                if (rawDir.length > 44) "…/${rawDir.takeLast(42).substringAfter('/', rawDir.takeLast(42))}" else rawDir
+                            } else ""
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = file.path,
-                                    fontSize = 12.5.sp,
+                                    text = fileName,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = GhColors.TextPrimary,
-                                    maxLines = 2,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (parentDir.isNotBlank()) {
+                                    Text(
+                                        text = parentDir,
+                                        fontSize = 10.5.sp,
+                                        color = GhColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (file.additions > 0) {
                                         Text("+${file.additions}", fontSize = 11.sp, color = GhColors.Green, fontFamily = FontFamily.Monospace)

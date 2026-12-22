@@ -190,6 +190,35 @@ data class LiveSessionState(
             val eff = effectiveApprovalMode.ifBlank { approvalMode }.lowercase()
             return eff == "auto" || eff == "all" || eff == "allow-all" || eff == "approve-all"
         }
+
+    /**
+     * Resets all per-session state while preserving host/connection-level metadata
+     * (`environmentName`, `defaultDirectory`, `availableModels`, `remoteProjects`,
+     * `localClientId`, `hostActiveSessionUris`) so switching sessions or entering
+     * historical read-only mode never leaks stale diffs, alerts, checkpoints, or turns.
+     */
+    fun resetForSession(
+        phase: ConnectionPhase,
+        sessionUri: String?,
+        sessionTitle: String,
+        environmentName: String = this.environmentName,
+        workingDirectory: String = "",
+        connectionProgress: ConnectionProgress = ConnectionProgress(),
+        errorMessage: String? = null
+    ): LiveSessionState = LiveSessionState(
+        phase = phase,
+        environmentName = environmentName,
+        defaultDirectory = defaultDirectory,
+        sessionUri = sessionUri,
+        sessionTitle = sessionTitle,
+        workingDirectory = workingDirectory,
+        availableModels = availableModels,
+        remoteProjects = remoteProjects,
+        connectionProgress = connectionProgress,
+        localClientId = localClientId,
+        hostActiveSessionUris = hostActiveSessionUris,
+        errorMessage = errorMessage
+    )
 }
 
 data class HostStatusEvent(

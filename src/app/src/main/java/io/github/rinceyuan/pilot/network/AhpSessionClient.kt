@@ -271,8 +271,10 @@ class AhpSessionClient(
                     this@AhpSessionClient.webSocket = null
                     connectedEnvId = null
                     _state.update {
-                        it.copy(
+                        if (it.phase == ConnectionPhase.READ_ONLY_HISTORY) it
+                        else it.copy(
                             phase = ConnectionPhase.ERROR,
+                            connectionProgress = ConnectionProgress(),
                             errorMessage = "连接断开: ${t.message ?: "网络异常"}"
                         )
                     }
@@ -289,7 +291,13 @@ class AhpSessionClient(
                     failAllPending(IllegalStateException("WebSocket 已关闭 ($code)"))
                     this@AhpSessionClient.webSocket = null
                     connectedEnvId = null
-                    _state.update { it.copy(phase = ConnectionPhase.DISCONNECTED) }
+                    _state.update {
+                        if (it.phase == ConnectionPhase.READ_ONLY_HISTORY) it
+                        else it.copy(
+                            phase = ConnectionPhase.DISCONNECTED,
+                            connectionProgress = ConnectionProgress()
+                        )
+                    }
                 }
             }
         })
@@ -388,8 +396,10 @@ class AhpSessionClient(
                         this@AhpSessionClient.webSocket = null
                         connectedEnvId = null
                         _state.update {
-                            it.copy(
+                            if (it.phase == ConnectionPhase.READ_ONLY_HISTORY) it
+                            else it.copy(
                                 phase = ConnectionPhase.ERROR,
+                                connectionProgress = ConnectionProgress(),
                                 errorMessage = "连接断开: ${t.message ?: "网络异常"}"
                             )
                         }
@@ -405,7 +415,13 @@ class AhpSessionClient(
                         failAllPending(IllegalStateException("WebSocket 已关闭 ($code)"))
                         this@AhpSessionClient.webSocket = null
                         connectedEnvId = null
-                        _state.update { it.copy(phase = ConnectionPhase.DISCONNECTED) }
+                        _state.update {
+                            if (it.phase == ConnectionPhase.READ_ONLY_HISTORY) it
+                            else it.copy(
+                                phase = ConnectionPhase.DISCONNECTED,
+                                connectionProgress = ConnectionProgress()
+                            )
+                        }
                     }
                 }
             })

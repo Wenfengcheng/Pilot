@@ -622,7 +622,10 @@ internal fun SessionControlBottomSheet(
                         Text("查看本会话代码变更 (Diff)", style = MaterialTheme.typography.labelMedium, color = GhColors.TextPrimary)
                     }
                     Text(
-                        text = if (ch != null) "+${ch.additions} / -${ch.deletions} · ${ch.files} 文件" else "打开",
+                        text = if (ch != null) {
+                            if (ch.files > 0) "+${ch.additions} / -${ch.deletions} · ${ch.files} 文件"
+                            else "+${ch.additions} / -${ch.deletions}"
+                        } else "打开",
                         style = MaterialTheme.typography.labelMedium,
                         color = GhColors.Green
                     )

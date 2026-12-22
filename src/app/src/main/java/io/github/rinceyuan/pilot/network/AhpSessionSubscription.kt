@@ -812,23 +812,42 @@ fun AhpSessionClient.prepareSessionTransition(
     sessionUri: String?,
     fallbackTitle: String
 ) {
+    val current = _state.value
+    val isSameSession = !sessionUri.isNullOrBlank() && current.sessionUri == sessionUri
+    if (!isSameSession) {
+        cancelHistoryBackfill()
+    }
     _state.update { prev ->
-        val isSameSession = !sessionUri.isNullOrBlank() && prev.sessionUri == sessionUri
-        if (isSameSession && prev.turns.isNotEmpty()) {
+        val stillSame = !sessionUri.isNullOrBlank() && prev.sessionUri == sessionUri
+        if (stillSame && prev.turns.isNotEmpty()) {
             prev
-        } else {
+        } else if (stillSame) {
             prev.copy(
                 phase = ConnectionPhase.CONNECTING,
-                sessionUri = sessionUri,
-                chatUri = if (isSameSession) prev.chatUri else null,
                 sessionTitle = fallbackTitle,
-                turns = if (isSameSession) prev.turns else emptyList(),
-                pendingMessages = if (isSameSession) prev.pendingMessages else emptyList(),
                 connectionProgress = buildFullAttachProgress(prev.environmentName.ifBlank { "宿主机" }),
                 isLoadingOlderTurns = false,
                 errorMessage = null
             )
+        } else {
+            prev.resetForSession(
+                phase = ConnectionPhase.CONNECTING,
+                sessionUri = sessionUri,
+                sessionTitle = fallbackTitle,
+                connectionProgress = buildFullAttachProgress(prev.environmentName.ifBlank { "宿主机" })
+            )
         }
+    }
+}
+
+fun AhpSessionClient.failSessionTransition(message: String) {
+    _state.update { prev ->
+        prev.copy(
+            phase = ConnectionPhase.ERROR,
+            connectionProgress = ConnectionProgress(),
+            isLoadingOlderTurns = false,
+            errorMessage = message
+        )
     }
 }
 
@@ -868,40 +887,21 @@ suspend fun AhpSessionClient.attachToSession(
         } else {
             buildFullAttachProgress(env.shortHostName)
         }
+        val envLabel = env.name.ifBlank { env.hostname ?: env.id }
         if (isSameSession) {
             prev.copy(
                 phase = ConnectionPhase.CONNECTING,
-                environmentName = env.name.ifBlank { env.hostname ?: env.id },
+                environmentName = envLabel,
                 connectionProgress = progress,
                 errorMessage = null
             )
         } else {
-            prev.copy(
+            prev.resetForSession(
                 phase = ConnectionPhase.CONNECTING,
-                environmentName = env.name.ifBlank { env.hostname ?: env.id },
+                environmentName = envLabel,
                 sessionUri = sessionUri,
-                chatUri = null,
                 sessionTitle = fallbackTitle,
-                workingDirectory = "",
-                turns = emptyList(),
-                pendingMessages = emptyList(),
-                selectedModelId = null,
-                selectedReasoningEffort = null,
-                sessionMode = "",
-                approvalMode = "",
-                effectiveApprovalMode = "",
-                usageInfo = null,
-                changes = null,
-                mcpServers = emptyList(),
-                compaction = CompactionStatus(),
-                activityStatus = "",
-                planState = SessionPlanState(),
-                connectionProgress = progress,
-                turnsNextCursor = null,
-                isLoadingOlderTurns = false,
-                projectionStoppedReason = null,
-                modelCallFailure = null,
-                errorMessage = null
+                connectionProgress = progress
             )
         }
     }
@@ -1162,31 +1162,11 @@ suspend fun AhpSessionClient.loadHistoricalSession(
         startedAtMs = System.currentTimeMillis()
     )
     _state.update {
-        it.copy(
+        it.resetForSession(
             phase = ConnectionPhase.CONNECTING,
             sessionUri = null,
-            chatUri = null,
             sessionTitle = title,
-            workingDirectory = "",
-            turns = emptyList(),
-            pendingMessages = emptyList(),
-            selectedModelId = null,
-            selectedReasoningEffort = null,
-            sessionMode = "",
-            approvalMode = "",
-            effectiveApprovalMode = "",
-            usageInfo = null,
-            changes = null,
-            mcpServers = emptyList(),
-            compaction = CompactionStatus(),
-            activityStatus = "",
-            planState = SessionPlanState(),
-            connectionProgress = historyProgress,
-            turnsNextCursor = null,
-            isLoadingOlderTurns = false,
-            projectionStoppedReason = null,
-            modelCallFailure = null,
-            errorMessage = null
+            connectionProgress = historyProgress
         )
     }
     try {
@@ -1278,19 +1258,13 @@ suspend fun AhpSessionClient.createAndAttachSession(
         buildFullAttachProgress(env.shortHostName, includeCreate = true)
     }
     _state.update {
-        it.copy(
+        it.resetForSession(
             phase = ConnectionPhase.CONNECTING,
             environmentName = env.name.ifBlank { env.hostname ?: env.id },
             sessionUri = null,
-            chatUri = null,
             sessionTitle = "新远程会话",
             workingDirectory = workingDirectory.orEmpty(),
-            turns = emptyList(),
-            pendingMessages = emptyList(),
-            planState = SessionPlanState(),
-            projectionStoppedReason = null,
-            connectionProgress = progress,
-            errorMessage = null
+            connectionProgress = progress
         )
     }
     ensureConnected(token, env, keepConnectingPhase = true)

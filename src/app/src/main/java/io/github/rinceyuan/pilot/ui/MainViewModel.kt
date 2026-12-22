@@ -1022,7 +1022,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (fromAutoReconnect) {
                     maybeScheduleAutoReconnect(session, "宿主机暂不可达")
                 } else {
-                    _uiState.update { it.copy(toastMessage = "该会话既无在线宿主机也无历史任务 ID") }
+                    val msg = "该会话既无在线宿主机也无历史任务 ID"
+                    ahpClient.failSessionTransition(msg)
+                    _uiState.update { it.copy(toastMessage = msg) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1104,6 +1106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         probeJob?.cancel()
         autoReconnectAttempts = 0
         _uiState.update { it.copy(screen = AppScreen.CHAT, activeSessionSummary = null) }
+        ahpClient.prepareSessionTransition(null, "新远程会话")
         attachJob?.cancel()
         attachJob = viewModelScope.launch {
             try {

@@ -466,7 +466,11 @@ internal fun LiveStatusPills(
             liveState.changesets.isNotEmpty()
         if (!compact && hasChanges) {
             val pillLabel = if (changes != null && (changes.files > 0 || changes.additions > 0 || changes.deletions > 0)) {
-                "+${changes.additions} -${changes.deletions} · ${changes.files}文件"
+                if (changes.files > 0) {
+                    "+${changes.additions} -${changes.deletions} · ${changes.files}文件"
+                } else {
+                    "+${changes.additions} -${changes.deletions}"
+                }
             } else {
                 "变更 Diff"
             }

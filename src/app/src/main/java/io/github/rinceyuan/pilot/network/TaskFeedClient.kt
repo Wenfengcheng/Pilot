@@ -47,6 +47,8 @@ class TaskFeedClient(
 
     @Volatile
     private var activeSocket: WebSocket? = null
+    @Volatile
+    private var manualReconnectRequested = false
     private var loopJob: Job? = null
     private var currentToken: String? = null
 
@@ -70,8 +72,16 @@ class TaskFeedClient(
                         }
                     }
                     val refreshAfterMs = (conn.reconnectInMs ?: 420_000L).coerceIn(60_000L, 600_000L)
-                    backoffMs = 3_000L
+                    val startedAt = System.currentTimeMillis()
+                    manualReconnectRequested = false
                     runSingleSocket(wsUrl, conn.subprotocol, refreshAfterMs)
+                    val livedMs = System.currentTimeMillis() - startedAt
+                    if (manualReconnectRequested || livedMs >= 5_000L) {
+                        backoffMs = 3_000L
+                    } else {
+                        delay(backoffMs)
+                        backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -148,6 +158,7 @@ class TaskFeedClient(
      */
     fun reconnectNow() {
         val ws = activeSocket ?: return
+        manualReconnectRequested = true
         activeSocket = null
         _isConnected.value = false
         runCatching { ws.cancel() }

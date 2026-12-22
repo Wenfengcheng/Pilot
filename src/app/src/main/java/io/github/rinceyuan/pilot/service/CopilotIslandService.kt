@@ -198,12 +198,15 @@ class CopilotIslandService : Service() {
             cancelAttentionAlert(appCtx)
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(NOTIFICATION_ID) }
-            if (isRunning || startRequested) {
+            if (isRunning) {
                 startRequested = false
                 runCatching {
                     appCtx.stopService(Intent(appCtx, CopilotIslandService::class.java))
                 }
             }
+            // If startForegroundService() was just queued (startRequested && !isRunning),
+            // let its pending onStartCommand() fulfill startForeground() and immediately stopSelf()
+            // via `latestSnapshot == null` so Android 12+ / HyperOS never throws FGS-timeout.
         }
 
         fun notifyAttentionNeeded(
