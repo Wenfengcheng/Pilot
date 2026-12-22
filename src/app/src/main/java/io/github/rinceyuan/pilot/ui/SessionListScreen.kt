@@ -878,7 +878,7 @@ private fun SessionCard(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = if (isNeedsAction) "待处理" else "刚完成",
+                            text = if (isNeedsAction) "待办" else "未读",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isNeedsAction) GhColors.Yellow else GhColors.Green,

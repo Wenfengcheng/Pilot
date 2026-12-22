@@ -423,7 +423,7 @@ private fun ToolCallCard(
     }
     val statusTag = when (part.status) {
         ToolCallStatus.PENDING_CONFIRMATION -> "待审批"
-        ToolCallStatus.PENDING_RESULT_CONFIRMATION -> "待放行结果"
+        ToolCallStatus.PENDING_RESULT_CONFIRMATION -> "待放行"
         ToolCallStatus.AUTH_REQUIRED -> "需授权"
         ToolCallStatus.CANCELLED -> "已取消"
         else -> null

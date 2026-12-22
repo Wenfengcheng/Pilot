@@ -998,7 +998,7 @@ internal fun QuickSessionSwitcherBottomSheet(
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    text = if (isNeedsAction) "待处理" else "已完成",
+                                    text = if (isNeedsAction) "待办" else "未读",
                                     fontSize = 10.5.sp,
                                     color = pillColor,
                                     fontWeight = FontWeight.SemiBold,

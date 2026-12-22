@@ -736,7 +736,7 @@ fun ChatScreen(
                                             )
                                             Spacer(Modifier.width(3.dp))
                                             Text(
-                                                text = if (hasOtherNeedsAttention) "待处理" else if (otherAttentionCount > 1) "$otherAttentionCount 已完成" else "已完成",
+                                                text = if (hasOtherNeedsAttention) "待办" else if (otherAttentionCount > 1) "$otherAttentionCount 未读" else "未读",
                                                 fontSize = 9.5.sp,
                                                 lineHeight = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
