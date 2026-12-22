@@ -84,6 +84,18 @@ data class SessionSummary(
         get() = name.trim().takeIf { it.isNotEmpty() && !UUID_SESSION_TITLE_REGEX.matches(it) }
             ?: "未命名会话 (${id.take(8)})"
 
+    val displayState: String
+        get() = when (state.lowercase()) {
+            "in_progress" -> "Running"
+            "idle" -> "Idle"
+            "completed" -> "Completed"
+            "cancelled", "canceled" -> "Cancelled"
+            "failed" -> "Failed"
+            "disposed" -> "Closed"
+            "queued" -> "Queued"
+            else -> state.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+        }
+
     val isLiveCapable: Boolean
         get() = !ahpResourceUri.isNullOrBlank() && !environmentId.isNullOrBlank()
 }

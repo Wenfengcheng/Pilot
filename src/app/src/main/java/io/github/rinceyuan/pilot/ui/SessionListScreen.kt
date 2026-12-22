@@ -897,11 +897,11 @@ private fun SessionCard(
                 ) {
                     Text(
                         text = when {
-                            isStaleOnHost -> "待唤醒/已结束"
-                            liveControllable && hostConfirmedActive == true -> "宿主机活跃"
-                            liveControllable -> "实时可远控"
-                            session.state == "disposed" -> "已销毁"
-                            else -> "历史只读"
+                            isStaleOnHost -> "离线"
+                            liveControllable && hostConfirmedActive == true -> "活跃"
+                            liveControllable -> "就绪"
+                            session.state == "disposed" -> "已关"
+                            else -> "只读"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = when {
@@ -977,7 +977,7 @@ private fun SessionCard(
                         append(hostShortName)
                         append(" · ")
                     }
-                    append(session.state)
+                    append(session.displayState)
                     append(" · ")
                     append(session.id.take(8))
                 }

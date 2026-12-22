@@ -982,7 +982,7 @@ internal fun QuickSessionSwitcherBottomSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = listOfNotNull(hostLabel, s.state, s.id.take(8)).joinToString(" · "),
+                                text = listOfNotNull(hostLabel, s.displayState, s.id.take(8)).joinToString(" · "),
                                 fontSize = 11.sp,
                                 color = GhColors.TextSecondary,
                                 maxLines = 1
