@@ -177,6 +177,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val currentActive = connectivityManager?.activeNetwork
             if (currentActive == null || currentActive.networkHandle == network.networkHandle) {
                 if (connectivityManager?.activeNetwork == null) {
+                    networkChangeJob?.cancel()
+                    autoReconnectJob?.cancel()
                     _uiState.update { it.copy(isNetworkOffline = true) }
                 }
             }
@@ -1120,9 +1122,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 if (canAttachLive) {
+                    // Clear stuck CONNECTING progress and surface ERROR/offline state before scheduling retry
+                    ahpClient.failSessionTransition(e.message ?: "连接失败")
                     // Transient reconnect failure on a live session: keep retrying instead of downgrading to read-only
                     maybeScheduleAutoReconnect(session, e.message)
-                    if (!fromAutoReconnect) {
+                    if (!fromAutoReconnect && !_uiState.value.isNetworkOffline) {
                         _uiState.update { it.copy(toastMessage = "连接失败，正在自动重连: ${e.message}") }
                     }
                 } else if (!session.taskId.isNullOrBlank()) {
@@ -1907,10 +1911,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         networkChangeJob?.cancel()
         networkChangeJob = viewModelScope.launch {
             delay(350L)
-            // Evict idle keep-alive sockets bound to the previous network interface (e.g. Wi-Fi <-> 5G)
+            if (_uiState.value.isNetworkOffline) return@launch
+            // Evict idle keep-alive sockets on IO dispatcher (Conscrypt TLS close_notify does network I/O)
             // so subsequent REST / WebSocket reconnects never stall on zombie pooled connections.
-            restHttp.connectionPool.evictAll()
-            wsHttp.connectionPool.evictAll()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { restHttp.connectionPool.evictAll() }
+                runCatching { wsHttp.connectionPool.evictAll() }
+            }
             if (tokenStore.token.isNullOrBlank()) return@launch
             taskFeedClient.reconnectNow()
             val st = _uiState.value

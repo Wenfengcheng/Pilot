@@ -464,6 +464,7 @@ fun ChatScreen(
     }
 
     val statusText = when {
+        isNetworkOffline && liveState.phase != ConnectionPhase.READ_ONLY_HISTORY -> "网络已断开"
         liveState.phase == ConnectionPhase.CONNECTED && !liveState.projectionStoppedReason.isNullOrBlank() -> "同步已停止"
         liveState.phase == ConnectionPhase.CONNECTED -> "实时已连接"
         liveState.phase == ConnectionPhase.CONNECTING -> liveState.connectionProgress.activeStep?.label ?: "连接中..."
@@ -473,6 +474,7 @@ fun ChatScreen(
         else -> "未连接"
     }
     val statusColor = when {
+        isNetworkOffline && liveState.phase != ConnectionPhase.READ_ONLY_HISTORY -> GhColors.Red
         liveState.phase == ConnectionPhase.CONNECTED && !liveState.projectionStoppedReason.isNullOrBlank() -> GhColors.Yellow
         liveState.phase == ConnectionPhase.CONNECTED -> GhColors.Green
         liveState.phase == ConnectionPhase.CONNECTING -> GhColors.Yellow
@@ -790,6 +792,8 @@ fun ChatScreen(
                         }
                     }
                     val inputPlaceholder = when {
+                        isNetworkOffline && liveState.phase != ConnectionPhase.READ_ONLY_HISTORY ->
+                            "当前网络已断开，文字仍可编辑和复制..."
                         liveState.phase == ConnectionPhase.CONNECTED && hasActiveTurn && sendAsSteering ->
                             "插队引导：Copilot 将在下一节点立即读取..."
                         liveState.phase == ConnectionPhase.CONNECTED && hasActiveTurn ->
@@ -1589,7 +1593,7 @@ fun ChatScreen(
                 }
             }
 
-            if (liveState.phase == ConnectionPhase.CONNECTING && displayTurns.isNotEmpty()) {
+            if (liveState.phase == ConnectionPhase.CONNECTING && displayTurns.isNotEmpty() && !isNetworkOffline) {
                 Surface(
                     color = GhColors.Primary.copy(alpha = 0.12f),
                     modifier = Modifier.fillMaxWidth()

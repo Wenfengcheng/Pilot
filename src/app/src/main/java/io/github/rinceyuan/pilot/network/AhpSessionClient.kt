@@ -382,6 +382,7 @@ class AhpSessionClient(
 
         val wasPassive = isPassiveConnection
         var ws: WebSocket? = null
+        var socketOpened = false
         try {
             closeSocketInternal(preserveAwpsResume = true)
             _state.update {
@@ -449,6 +450,7 @@ class AhpSessionClient(
             })
             withTimeoutOrNull(8_000) { opened.await() }
                 ?: throw IllegalStateException("AWPS 原生恢复超时")
+            socketOpened = true
             webSocket = ws
             toHostGroup = hostGroup
             currentClientId = lastReconnectClientId
@@ -478,15 +480,24 @@ class AhpSessionClient(
             Log.i("AhpClient", "AWPS native reliable resume SUCCEEDED without HPKE round-trip!")
             true
         } catch (ce: kotlinx.coroutines.CancellationException) {
-            runCatching { ws?.close(1000, "resume cancelled") }
+            runCatching { ws?.cancel() }
             closeSocketInternal(preserveAwpsResume = true)
             throw ce
         } catch (t: Throwable) {
-            Log.w("AhpClient", "AWPS native resume unavailable (${t.message}), falling back to AHP reconnect")
-            awpsConnectionId = null
-            awpsReconnectionToken = null
-            runCatching { ws?.close(1000, "resume fallback") }
-            closeSocketInternal()
+            val preserveToken = !socketOpened && (t is java.io.IOException)
+            Log.w(
+                "AhpClient",
+                "AWPS native resume unavailable (${t.message}, preserveToken=$preserveToken), falling back to AHP reconnect"
+            )
+            if (preserveToken) {
+                runCatching { ws?.cancel() }
+                closeSocketInternal(preserveAwpsResume = true)
+            } else {
+                awpsConnectionId = null
+                awpsReconnectionToken = null
+                runCatching { ws?.close(1000, "resume fallback") }
+                closeSocketInternal()
+            }
             false
         }
     }
@@ -572,7 +583,13 @@ class AhpSessionClient(
         dispatchedSeqs.clear()
         reassembler.clear()
         failAllPending(IllegalStateException("连接已重置"))
-        runCatching { ws?.close(1000, "client reset") }
+        if (preserveAwpsResume) {
+            // Cancel local socket without sending WebSocket close(1000), which would instruct
+            // Azure Web PubSub to terminate the reliable session and invalidate reconnectionToken.
+            runCatching { ws?.cancel() }
+        } else {
+            runCatching { ws?.close(1000, "client reset") }
+        }
     }
 
     internal fun failAllPending(t: Throwable) {
