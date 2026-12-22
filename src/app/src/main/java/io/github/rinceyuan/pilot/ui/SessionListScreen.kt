@@ -1,0 +1,1150 @@
+package io.github.rinceyuan.pilot.ui
+
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.LinearProgressIndicator
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.RemoteProjectInfo
+import io.github.rinceyuan.pilot.data.RemoteResourceEntry
+import io.github.rinceyuan.pilot.data.SessionAttention
+import io.github.rinceyuan.pilot.data.SessionSummary
+import java.time.Duration
+import java.time.Instant
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SessionListScreen(
+    state: MainUiState,
+    defaultDirectory: String,
+    remoteProjects: List<RemoteProjectInfo> = emptyList(),
+    hostActiveSessionUris: Map<String, Set<String>> = emptyMap(),
+    onRefresh: () -> Unit,
+    onSelectFilter: (SessionFilter) -> Unit,
+    onToggleHostFilter: (String?) -> Unit,
+    onOpenSession: (SessionSummary) -> Unit,
+    onCreateSession: (targetEnvId: String?, workingDirectory: String?, mode: String?) -> Unit,
+    onTogglePin: (SessionSummary) -> Unit = {},
+    onArchiveSession: (SessionSummary) -> Unit = {},
+    onDeleteSession: (SessionSummary) -> Unit = {},
+    onDismissBatteryPrompt: () -> Unit = {},
+    onLoadRemoteProjects: (targetEnvId: String?) -> Unit = {},
+    onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit = { _, _ -> },
+    onClearDirectory: () -> Unit = {},
+    onLogout: () -> Unit
+) {
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
+
+    if (showCreateDialog) {
+        CreateSessionDialog(
+            onlineHosts = state.onlineHosts,
+            initialHostId = state.selectedHostFilterId ?: state.onlineHosts.firstOrNull()?.id,
+            initialDir = defaultDirectory,
+            remoteProjects = remoteProjects,
+            directoryEntries = state.directoryEntries,
+            isLoadingDirectory = state.isLoadingDirectory,
+            onLoadProjects = onLoadRemoteProjects,
+            onBrowseDirectory = onBrowseDirectory,
+            onClearDirectory = onClearDirectory,
+            onDismiss = {
+                onClearDirectory()
+                showCreateDialog = false
+            },
+            onConfirm = { envId, dir, mode ->
+                onClearDirectory()
+                showCreateDialog = false
+                onCreateSession(envId, dir.ifBlank { null }, mode)
+            }
+        )
+    }
+
+    pendingDeleteSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSession = null },
+            containerColor = GhColors.Surface,
+            title = { Text("确认永久删除会话？", color = GhColors.TextPrimary) },
+            text = {
+                Text(
+                    text = "将从云端任务列表中删除「${target.displayTitle}」，该操作不可恢复。",
+                    color = GhColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteSession = null
+                        onDeleteSession(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GhColors.Red)
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSession = null }) {
+                    Text("取消", color = GhColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val horizontalSafeInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+    val baseSessions = remember(state.sessions, state.selectedHostFilterId) {
+        if (state.selectedHostFilterId.isNullOrBlank()) state.sessions
+        else state.sessions.filter { it.environmentId == state.selectedHostFilterId }
+    }
+    val liveCount = baseSessions.count { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
+    val onlineHosts = state.onlineHosts
+
+    Scaffold(
+        containerColor = GhColors.Bg,
+        contentWindowInsets = if (isLandscape) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
+        topBar = {
+            if (isLandscape) {
+                Surface(color = GhColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .windowInsetsPadding(horizontalSafeInsets)
+                                .height(40.dp)
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Pilot · 会话管理",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GhColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (onlineHosts.isNotEmpty()) GhColors.Green else GhColors.TextSecondary)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (onlineHosts.isEmpty()) {
+                                    Text(
+                                        text = "离线",
+                                        fontSize = 11.sp,
+                                        color = GhColors.TextSecondary,
+                                        maxLines = 1
+                                    )
+                                } else {
+                                    onlineHosts.forEach { host ->
+                                        val isSelected = state.selectedHostFilterId == host.id
+                                        val chipShape = RoundedCornerShape(6.dp)
+                                        Surface(
+                                            color = if (isSelected) GhColors.Green.copy(alpha = 0.22f) else GhColors.Green.copy(alpha = 0.10f),
+                                            shape = chipShape,
+                                            border = BorderStroke(
+                                                0.8.dp,
+                                                if (isSelected) GhColors.Green else GhColors.Green.copy(alpha = 0.35f)
+                                            ),
+                                            modifier = Modifier
+                                                .clip(chipShape)
+                                                .clickable { onToggleHostFilter(host.id) }
+                                        ) {
+                                            Text(
+                                                text = host.shortHostName,
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 13.sp,
+                                                color = GhColors.Green,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(
+                                    SessionFilter.LIVE to "在线($liveCount)",
+                                    SessionFilter.ALL to "全部(${baseSessions.size})",
+                                    SessionFilter.HISTORY to "历史"
+                                ).forEach { (filter, label) ->
+                                    val selected = state.filter == filter
+                                    val chipShape = RoundedCornerShape(7.dp)
+                                    Surface(
+                                        color = if (selected) GhColors.UserBubble.copy(alpha = 0.25f) else GhColors.SurfaceVariant,
+                                        shape = chipShape,
+                                        border = BorderStroke(0.8.dp, if (selected) GhColors.Primary else GhColors.Border),
+                                        modifier = Modifier
+                                            .clip(chipShape)
+                                            .clickable { onSelectFilter(filter) }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 13.sp,
+                                            color = if (selected) GhColors.TextPrimary else GhColors.TextSecondary,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            if (onlineHosts.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showCreateDialog = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "新建远程会话", tint = GhColors.Primary, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !state.isLoadingSessions, onClick = onRefresh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = GhColors.TextPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        HorizontalDivider(color = GhColors.Border)
+                    }
+                }
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Pilot",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (state.userLogin.isNotBlank()) {
+                                Text(
+                                    text = "@${state.userLogin}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GhColors.TextSecondary
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = GhColors.Surface,
+                        titleContentColor = GhColors.TextPrimary
+                    ),
+                    actions = {
+                        IconButton(onClick = onRefresh, enabled = !state.isLoadingSessions) {
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = GhColors.TextPrimary)
+                        }
+                    }
+                )
+            }
+        },
+        floatingActionButton = {
+            if (!isLandscape && onlineHosts.isNotEmpty()) {
+                FloatingActionButton(
+                    onClick = { showCreateDialog = true },
+                    containerColor = GhColors.UserBubble,
+                    contentColor = GhColors.TextPrimary
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "新建远程会话")
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (state.isLoadingSessions && state.sessions.isNotEmpty()) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = GhColors.Primary,
+                    trackColor = GhColors.Surface
+                )
+            }
+            val ctx = LocalContext.current
+            if (state.isNetworkOffline) {
+                Surface(
+                    color = GhColors.Red.copy(alpha = 0.16f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "当前网络已断开，恢复网络后将自动重连并同步会话",
+                        color = GhColors.Red,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            if (!state.isBatteryOptimizationIgnored && !state.batteryPromptDismissed && !isLandscape) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    color = GhColors.Yellow.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, GhColors.Yellow.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "建议设为「无限制后台运行」，防止 HyperOS 锁屏断连",
+                            color = GhColors.Yellow,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(
+                            onClick = {
+                                val opened = runCatching {
+                                    ctx.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.isSuccess
+                                if (!opened) {
+                                    runCatching {
+                                        ctx.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", ctx.packageName, null)
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("去开启", fontSize = 11.5.sp, color = GhColors.Primary)
+                        }
+                        IconButton(
+                            onClick = onDismissBatteryPrompt,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭提示",
+                                tint = GhColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isLandscape) {
+                // Online Hosts Bar (all online user-local machines, tap chip to filter)
+                HostStatusBanner(
+                    state = state,
+                    onToggleHostFilter = onToggleHostFilter
+                )
+
+                // Filter row: default Live first
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = state.filter == SessionFilter.LIVE,
+                        onClick = { onSelectFilter(SessionFilter.LIVE) },
+                        label = { Text("实时在线 ($liveCount)") }
+                    )
+                    FilterChip(
+                        selected = state.filter == SessionFilter.ALL,
+                        onClick = { onSelectFilter(SessionFilter.ALL) },
+                        label = { Text("全部 (${baseSessions.size})") }
+                    )
+                    FilterChip(
+                        selected = state.filter == SessionFilter.HISTORY,
+                        onClick = { onSelectFilter(SessionFilter.HISTORY) },
+                        label = { Text("历史") }
+                    )
+                }
+            }
+
+            if (!state.sessionsError.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = GhColors.Red.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, GhColors.Red.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = state.sessionsError,
+                            color = GhColors.Red,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (state.sessionsError.contains("403") || state.sessionsError.contains("401")) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = onLogout,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Token 权限不足或已过期，点此退出并重新授权", color = GhColors.Primary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.isLoadingSessions && state.sessions.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = GhColors.Primary)
+                }
+            } else if (state.filteredSessions.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(
+                            text = if (state.filter == SessionFilter.LIVE) {
+                                "当前没有实时在线的会话\n可点右下角 + 新建远程会话，或查看全部历史"
+                            } else {
+                                "暂无符合条件的会话\n点击右上角刷新或右下角 + 新建远程会话"
+                            },
+                            color = GhColors.TextSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (state.filter == SessionFilter.LIVE && state.sessions.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            TextButton(onClick = { onSelectFilter(SessionFilter.ALL) }) {
+                                Text("查看全部 (${state.sessions.size})", color = GhColors.Primary)
+                            }
+                        }
+                    }
+                }
+            } else if (isLandscape) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(horizontalSafeInsets),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(state.filteredSessions, key = { it.id }) { session ->
+                        val isHostOnline = state.environments.any {
+                            it.id == session.environmentId && it.status == "online"
+                        }
+                        val hostKnownActive = session.environmentId?.let { hostActiveSessionUris[it] }
+                        val hostConfirmedActive = hostKnownActive?.let { set ->
+                            session.ahpResourceUri != null && session.ahpResourceUri in set
+                        }
+                        SessionCard(
+                            session = session,
+                            hostShortName = state.hostShortNameFor(session.environmentId),
+                            isHostOnline = isHostOnline,
+                            hostConfirmedActive = hostConfirmedActive,
+                            isPinned = state.isPinned(session),
+                            attention = state.attentionSessions[session.id],
+                            onClick = { onOpenSession(session) },
+                            onTogglePin = { onTogglePin(session) },
+                            onArchive = { onArchiveSession(session) },
+                            onRequestDelete = { pendingDeleteSession = session }
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 88.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(state.filteredSessions, key = { it.id }) { session ->
+                        val isHostOnline = state.environments.any {
+                            it.id == session.environmentId && it.status == "online"
+                        }
+                        val hostKnownActive = session.environmentId?.let { hostActiveSessionUris[it] }
+                        val hostConfirmedActive = hostKnownActive?.let { set ->
+                            session.ahpResourceUri != null && session.ahpResourceUri in set
+                        }
+                        SessionCard(
+                            session = session,
+                            hostShortName = state.hostShortNameFor(session.environmentId),
+                            isHostOnline = isHostOnline,
+                            hostConfirmedActive = hostConfirmedActive,
+                            isPinned = state.isPinned(session),
+                            attention = state.attentionSessions[session.id],
+                            onClick = { onOpenSession(session) },
+                            onTogglePin = { onTogglePin(session) },
+                            onArchive = { onArchiveSession(session) },
+                            onRequestDelete = { pendingDeleteSession = session }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostStatusBanner(
+    state: MainUiState,
+    onToggleHostFilter: (String?) -> Unit
+) {
+    val hosts = state.onlineHosts
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        color = if (hosts.isNotEmpty()) GhColors.Green.copy(alpha = 0.10f) else GhColors.Surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (hosts.isNotEmpty()) GhColors.Green.copy(alpha = 0.35f) else GhColors.Border
+        )
+    ) {
+        if (hosts.isEmpty()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Computer,
+                    contentDescription = null,
+                    tint = GhColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "暂无在线宿主机",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GhColors.TextSecondary
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Computer,
+                        contentDescription = null,
+                        tint = GhColors.Green,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (state.taskFeedConnected) "在线宿主机 (${hosts.size}) · 实时推送" else "在线宿主机 (${hosts.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhColors.Green
+                    )
+                    if (!state.selectedHostFilterId.isNullOrBlank()) {
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "显示全部",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GhColors.Primary,
+                            modifier = Modifier.clickable { onToggleHostFilter(null) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    hosts.forEach { host ->
+                        val isSelected = state.selectedHostFilterId == host.id
+                        val chipShape = RoundedCornerShape(8.dp)
+                        Surface(
+                            color = if (isSelected) GhColors.Green.copy(alpha = 0.24f) else GhColors.Surface,
+                            shape = chipShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) GhColors.Green else GhColors.Green.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .clip(chipShape)
+                                .clickable { onToggleHostFilter(host.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(GhColors.Green)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = host.shortHostName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isSelected) GhColors.Green else GhColors.TextPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionCard(
+    session: SessionSummary,
+    hostShortName: String?,
+    isHostOnline: Boolean,
+    hostConfirmedActive: Boolean? = null,
+    isPinned: Boolean = false,
+    attention: SessionAttention? = null,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit = {},
+    onArchive: () -> Unit = {},
+    onRequestDelete: () -> Unit = {}
+) {
+    val liveControllable = session.isLiveCapable && isHostOnline &&
+        (session.state == "in_progress" || session.state == "idle")
+    val isStaleOnHost = liveControllable && hostConfirmedActive == false
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val dotColor = when {
+        isStaleOnHost -> GhColors.Yellow
+        session.state == "in_progress" && liveControllable -> GhColors.Green
+        liveControllable -> GhColors.Primary
+        session.state == "failed" -> GhColors.Red
+        else -> GhColors.TextSecondary
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = GhColors.Surface),
+        border = BorderStroke(
+            1.dp,
+            when {
+                isPinned -> GhColors.Yellow.copy(alpha = 0.55f)
+                liveControllable -> GhColors.Primary.copy(alpha = 0.45f)
+                else -> GhColors.Border
+            }
+        ),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(Modifier.width(8.dp))
+                if (isPinned) {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = "已置顶",
+                        tint = GhColors.Yellow,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = session.displayTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GhColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                if (attention != null) {
+                    val isNeedsAction = attention == SessionAttention.NEEDS_ATTENTION
+                    Surface(
+                        color = (if (isNeedsAction) GhColors.Yellow else GhColors.Green).copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = if (isNeedsAction) "待处理" else "刚完成",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isNeedsAction) GhColors.Yellow else GhColors.Green,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Surface(
+                    color = when {
+                        isStaleOnHost -> GhColors.Yellow.copy(alpha = 0.16f)
+                        liveControllable -> GhColors.Green.copy(alpha = 0.16f)
+                        else -> GhColors.SurfaceVariant
+                    },
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isStaleOnHost -> "待唤醒/已结束"
+                            liveControllable && hostConfirmedActive == true -> "宿主机活跃"
+                            liveControllable -> "实时可远控"
+                            session.state == "disposed" -> "已销毁"
+                            else -> "历史只读"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            isStaleOnHost -> GhColors.Yellow
+                            liveControllable -> GhColors.Green
+                            else -> GhColors.TextSecondary
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                if (!session.taskId.isNullOrBlank()) {
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { menuExpanded = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "更多操作",
+                                tint = GhColors.TextSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = GhColors.SurfaceVariant
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "取消置顶" else "置顶会话", color = GhColors.TextPrimary) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.PushPin, contentDescription = null, tint = GhColors.Yellow, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTogglePin()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("归档会话", color = GhColors.TextPrimary) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Archive, contentDescription = null, tint = GhColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onArchive()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除会话", color = GhColors.Red) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = GhColors.Red, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRequestDelete()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val metaLeft = buildString {
+                    if (!hostShortName.isNullOrBlank()) {
+                        append(hostShortName)
+                        append(" · ")
+                    }
+                    append(session.state)
+                    append(" · ")
+                    append(session.id.take(8))
+                }
+                Text(
+                    text = metaLeft,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = formatRelativeTime(session.lastUpdatedAt ?: session.createdAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+private fun formatRelativeTime(iso: String?): String {
+    if (iso.isNullOrBlank()) return ""
+    return runCatching {
+        val instant = Instant.parse(iso)
+        val mins = Duration.between(instant, Instant.now()).toMinutes()
+        when {
+            mins < 1 -> "刚刚"
+            mins < 60 -> "${mins} 分钟前"
+            mins < 1440 -> "${mins / 60} 小时前"
+            else -> "${mins / 1440} 天前"
+        }
+    }.getOrDefault("")
+}
+
+@Composable
+private fun CreateSessionDialog(
+    onlineHosts: List<EnvironmentInfo>,
+    initialHostId: String?,
+    initialDir: String,
+    remoteProjects: List<RemoteProjectInfo>,
+    directoryEntries: List<RemoteResourceEntry>,
+    isLoadingDirectory: Boolean,
+    onLoadProjects: (targetEnvId: String?) -> Unit,
+    onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit,
+    onClearDirectory: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (targetEnvId: String?, workingDirectory: String, mode: String) -> Unit
+) {
+    var selectedHostId by remember(onlineHosts, initialHostId) {
+        mutableStateOf(initialHostId ?: onlineHosts.firstOrNull()?.id)
+    }
+    var dir by remember { mutableStateOf(initialDir) }
+    var selectedMode by remember { mutableStateOf("autopilot") }
+    var showBrowser by remember { mutableStateOf(false) }
+    val modes = listOf(
+        "autopilot" to "自动模式",
+        "interactive" to "交互模式",
+        "plan" to "计划模式"
+    )
+
+    LaunchedEffect(selectedHostId) {
+        onLoadProjects(selectedHostId)
+        if (showBrowser && dir.isNotBlank()) {
+            onBrowseDirectory(selectedHostId, dir)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text("新建远程会话", color = GhColors.TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (onlineHosts.size > 1) {
+                    Text(
+                        text = "目标宿主机",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GhColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        onlineHosts.forEach { host ->
+                            FilterChip(
+                                selected = selectedHostId == host.id,
+                                onClick = { selectedHostId = host.id },
+                                label = { Text(host.shortHostName, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+                if (remoteProjects.isNotEmpty()) {
+                    Text(
+                        text = "宿主机项目快捷选择",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GhColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        remoteProjects.forEach { proj ->
+                            val label = if (proj.defaultBranch.isNotBlank()) "${proj.name} (${proj.defaultBranch})" else proj.name
+                            FilterChip(
+                                selected = dir.equals(proj.path, ignoreCase = true),
+                                onClick = {
+                                    dir = proj.path
+                                    if (showBrowser) onBrowseDirectory(selectedHostId, proj.path)
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = dir,
+                    onValueChange = { dir = it },
+                    label = { Text("宿主机工作目录（可选）") },
+                    placeholder = { Text("留空则使用宿主机默认目录") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = GhColors.Primary,
+                        unfocusedBorderColor = GhColors.Border,
+                        focusedTextColor = GhColors.TextPrimary,
+                        unfocusedTextColor = GhColors.TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (showBrowser) {
+                                showBrowser = false
+                                onClearDirectory()
+                            } else {
+                                showBrowser = true
+                                val target = dir.ifBlank { initialDir.ifBlank { "C:\\" } }
+                                dir = target
+                                onBrowseDirectory(selectedHostId, target)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Default.Folder, contentDescription = null, tint = GhColors.Primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (showBrowser) "收起目录浏览" else "浏览宿主机目录", color = GhColors.Primary, fontSize = 12.sp)
+                    }
+                    if (showBrowser && dir.length > 3) {
+                        TextButton(
+                            onClick = {
+                                val parent = computeParentDirectory(dir)
+                                if (parent != dir) {
+                                    dir = parent
+                                    onBrowseDirectory(selectedHostId, parent)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("上一级 ..", color = GhColors.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (showBrowser) {
+                    Surface(
+                        color = GhColors.Bg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GhColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (isLoadingDirectory) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                                    Text("正在读取目录...", fontSize = 11.5.sp, color = GhColors.TextSecondary)
+                                }
+                            } else {
+                                val dirs = directoryEntries.filter { it.isDirectory }.take(20)
+                                if (dirs.isEmpty()) {
+                                    Text("此目录下无子文件夹或读取受限", fontSize = 11.5.sp, color = GhColors.TextSecondary)
+                                } else {
+                                    dirs.forEach { entry ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    val next = joinRemotePath(dir, entry.name)
+                                                    dir = next
+                                                    onBrowseDirectory(selectedHostId, next)
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.Folder, contentDescription = null, tint = GhColors.Yellow, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = entry.name,
+                                                fontSize = 12.sp,
+                                                color = GhColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = "初始执行模式",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GhColors.TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    modes.forEach { (key, label) ->
+                        FilterChip(
+                            selected = selectedMode == key,
+                            onClick = { selectedMode = key },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(selectedHostId, dir.trim(), selectedMode) }) {
+                Text("创建并进入")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = GhColors.TextSecondary)
+            }
+        }
+    )
+}
+
+private fun joinRemotePath(base: String, child: String): String {
+    val cleanBase = base.trimEnd('/', '\\')
+    val sep = if (base.contains('\\') || (base.length >= 2 && base[1] == ':')) '\\' else '/'
+    return if (cleanBase.isEmpty()) "/$child" else "$cleanBase$sep$child"
+}
+
+private fun computeParentDirectory(path: String): String {
+    val sep = if (path.contains('\\') || (path.length >= 2 && path[1] == ':')) '\\' else '/'
+    val trimmed = path.trimEnd('/', '\\')
+    val idx = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
+    if (idx <= 0) return if (sep == '/') "/" else path
+    val parent = trimmed.substring(0, idx)
+    return if (parent.length == 2 && parent[1] == ':') "$parent\\" else parent
+}

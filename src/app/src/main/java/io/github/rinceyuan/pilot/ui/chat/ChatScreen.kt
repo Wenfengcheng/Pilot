@@ -1,0 +1,1721 @@
+package io.github.rinceyuan.pilot.ui.chat
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import androidx.core.net.toUri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LaptopMac
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetOperationInfo
+import io.github.rinceyuan.pilot.data.ChangesetViewerState
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatInputRequest
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.ConnectStepState
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.ConnectionProgress
+import io.github.rinceyuan.pilot.data.PendingChatMessage
+import io.github.rinceyuan.pilot.data.PendingImageAttachment
+import io.github.rinceyuan.pilot.data.RemoteFileContent
+import io.github.rinceyuan.pilot.data.SessionPlanState
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.network.AhpParser
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.network.LiveSessionState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import io.github.rinceyuan.pilot.data.SessionAttention
+import io.github.rinceyuan.pilot.ui.GhColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    liveState: LiveSessionState,
+    isNetworkOffline: Boolean = false,
+    inputText: String,
+    pendingImages: List<PendingImageAttachment> = emptyList(),
+    quickPhrases: List<String> = QuickReplyPhrases,
+    switchableSessions: List<SessionSummary> = emptyList(),
+    attentionSessions: Map<String, SessionAttention> = emptyMap(),
+    hostNameForEnv: (String?) -> String? = { null },
+    completions: List<ChatCompletionItem> = emptyList(),
+    onInputTextChange: (String) -> Unit,
+    onPickImage: () -> Unit = {},
+    onRemovePendingImage: (String) -> Unit = {},
+    onAddQuickPhrase: (String) -> Unit = {},
+    onRemoveQuickPhrase: (String) -> Unit = {},
+    onResetQuickPhrases: () -> Unit = {},
+    onRefreshBackgroundStatus: () -> Unit = {},
+    onSwitchSession: (SessionSummary) -> Unit = {},
+    onRenameSession: (String) -> Unit = {},
+    onReadCheckpoint: (Int) -> Unit = {},
+    onApplyRemoteDraft: () -> Unit = {},
+    onDismissRemoteDraft: () -> Unit = {},
+    onDismissAutoTierFailure: () -> Unit = {},
+    onRejectPlanWithFeedback: (String, String) -> Unit = { _, _ -> },
+    onApplyCompletion: (ChatCompletionItem) -> Unit = {},
+    onBack: () -> Unit,
+    onReconnect: () -> Unit,
+    onSendReply: (String, Boolean) -> Boolean,
+    onCancelTurn: () -> Unit,
+    onResumeTurn: (String) -> Unit = {},
+    onToggleApproveAll: () -> Unit = {},
+    onCancelPendingMessage: (String, String) -> Unit,
+    onReorderQueuedMessages: (List<String>) -> Unit,
+    onConfirmToolCall: (String, String, Boolean, String?, String?, String?) -> Unit,
+    onConfirmToolCallResult: (String, String, Boolean) -> Unit,
+    onLoadFullToolOutput: (String, String, String) -> Unit = { _, _, _ -> },
+    onCompleteInputRequest: (String, String, Map<String, ChatInputAnswerPayload>) -> Unit,
+    onRefreshPlan: () -> Unit,
+    onUpdatePlan: (String) -> Unit = {},
+    onDeletePlan: () -> Unit = {},
+    onDismissSteeringConsumedNotice: () -> Unit = {},
+    onOpenChangeset: () -> Unit = {},
+    onLoadChangesetFileDiff: (String) -> Unit = {},
+    onInvokeChangesetOperation: (String, String?) -> Unit = { _, _ -> },
+    onCloseChangeset: () -> Unit = {},
+    onOpenRemoteFile: (String) -> Unit = {},
+    onDismissRemoteFile: () -> Unit = {},
+    onDismissError: () -> Unit,
+    onDismissCompactionNotice: () -> Unit,
+    onSelectModel: (String?) -> Unit,
+    onSelectReasoningEffort: (String?) -> Unit,
+    onUpdateSessionMode: (String) -> Unit,
+    onUpdateApprovalMode: (String) -> Unit,
+    onRepairSandbox: () -> Unit = {},
+    onForceDisposeTerminal: (BackgroundWorkItem) -> Unit = {},
+    onDisposeSession: () -> Unit,
+    onCreateNewSessionOnSameHost: () -> Unit = {},
+    onLoadOlderTurns: () -> Unit = {}
+) {
+    var showModelSheet by remember { mutableStateOf(false) }
+    var showSessionSheet by remember { mutableStateOf(false) }
+    var showPlanSheet by remember { mutableStateOf(false) }
+    var showChangesetSheet by remember { mutableStateOf(false) }
+    var showDisposeConfirm by remember { mutableStateOf(false) }
+    var showQuickPhrasesDialog by remember { mutableStateOf(false) }
+    var showSessionSwitcherSheet by remember { mutableStateOf(false) }
+    var sendAsSteering by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val hapticSendReply: (String, Boolean) -> Boolean = { msg, steer ->
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSendReply(msg, steer)
+    }
+    val hapticCancelTurn: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onCancelTurn()
+    }
+    val hapticToggleApproveAll: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onToggleApproveAll()
+    }
+    val hapticConfirmToolCall: (String, String, Boolean, String?, String?, String?) -> Unit = { tId, cId, approved, optId, edited, sugg ->
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onConfirmToolCall(tId, cId, approved, optId, edited, sugg)
+    }
+    val listState = rememberLazyListState()
+
+    // Windowed history pagination: render only the latest turns initially, load older on scroll-to-top
+    val initialWindow = 8
+    val loadStep = 12
+    val sessionKey = liveState.sessionUri ?: liveState.sessionTitle
+    var visibleCount by remember(sessionKey) { mutableIntStateOf(initialWindow) }
+    var didInitialJump by remember(sessionKey) { mutableStateOf(false) }
+    var userHasDragged by remember(sessionKey) { mutableStateOf(false) }
+    var pendingAnchorIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
+
+    // Filter internal system-injected turns (`copilot.visibility == "internal"`) to keep mobile chat clean
+    val displayTurns = remember(liveState.turns) {
+        liveState.turns.filterNot { it.isInternal && it.parts.isEmpty() }
+            .filterNot { it.isInternal }
+    }
+    val totalTurns = displayTurns.size
+    val hiddenCount = (totalTurns - visibleCount).coerceAtLeast(0)
+    val hasRemoteOlder = !liveState.turnsNextCursor.isNullOrBlank()
+    val hasOlderHeader = hiddenCount > 0 || hasRemoteOlder
+    val visibleTurns = remember(displayTurns, visibleCount) {
+        if (totalTurns <= visibleCount) displayTurns
+        else displayTurns.subList(totalTurns - visibleCount, totalTurns)
+    }
+
+    fun loadMoreOlder() {
+        if (hiddenCount > 0) {
+            val toAdd = minOf(loadStep, hiddenCount)
+            val remainingAfter = hiddenCount - toAdd
+            pendingAnchorIndex = if (remainingAfter > 0 || hasRemoteOlder) toAdd + 1 else toAdd
+            visibleCount += toAdd
+        } else if (hasRemoteOlder && !liveState.isLoadingOlderTurns) {
+            visibleCount += 20
+            onLoadOlderTurns()
+        }
+    }
+
+    val lastTurnPartCount = liveState.turns.lastOrNull()?.parts?.size ?: 0
+    val lastTurnContentLen = liveState.turns.lastOrNull()?.parts?.sumOf {
+        when (it) {
+            is ChatPart.Markdown -> it.content.length
+            is ChatPart.Reasoning -> it.content.length
+            is ChatPart.ToolCall -> it.output.length
+            is ChatPart.InputRequest -> it.request.questions.size
+        }
+    } ?: 0
+
+    // Keep viewport anchored after prepending older turns
+    LaunchedEffect(visibleTurns.size, pendingAnchorIndex) {
+        val anchor = pendingAnchorIndex
+        if (anchor != null && visibleTurns.isNotEmpty()) {
+            val clamped = anchor.coerceIn(0, visibleTurns.size)
+            listState.scrollToItem(index = clamped)
+            pendingAnchorIndex = null
+        }
+    }
+
+    // Instant jump to newest message bottom on first load; only follow streaming when already near bottom
+    LaunchedEffect(totalTurns, lastTurnPartCount, lastTurnContentLen) {
+        if (visibleTurns.isEmpty() || pendingAnchorIndex != null) return@LaunchedEffect
+        // Last item in LazyColumn is the bottom_anchor sentinel so tall turns still scroll all the way to the bottom
+        val bottomAnchorIndex = (if (hasOlderHeader) 1 else 0) + visibleTurns.size
+        if (!didInitialJump) {
+            listState.scrollToItem(bottomAnchorIndex)
+            didInitialJump = true
+        } else {
+            val layoutInfo = listState.layoutInfo
+            val lastVisibleIdx = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearBottom = lastVisibleIdx >= layoutInfo.totalItemsCount - 3
+            if (nearBottom && !listState.isScrollInProgress) {
+                listState.scrollToItem(bottomAnchorIndex)
+            }
+        }
+    }
+
+    // Auto-dismiss post-compaction notice after 8 seconds so it stays unobtrusive
+    LaunchedEffect(liveState.compaction.summaryNotice) {
+        if (!liveState.compaction.summaryNotice.isNullOrBlank()) {
+            delay(8_000L)
+            onDismissCompactionNotice()
+        }
+    }
+    LaunchedEffect(liveState.steeringConsumedNotice) {
+        if (!liveState.steeringConsumedNotice.isNullOrBlank()) {
+            delay(4_500L)
+            onDismissSteeringConsumedNotice()
+        }
+    }
+
+    // Track user drag and auto-load older turns when scrolled to the very top
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            userHasDragged = true
+        } else if (didInitialJump && userHasDragged && hiddenCount > 0 && listState.firstVisibleItemIndex == 0) {
+            loadMoreOlder()
+        }
+    }
+
+    if (showModelSheet) {
+        ModelPickerBottomSheet(
+            liveState = liveState,
+            onSelectModel = onSelectModel,
+            onSelectEffort = onSelectReasoningEffort,
+            onDismiss = { showModelSheet = false }
+        )
+    }
+
+    if (showSessionSheet) {
+        LaunchedEffect(Unit) {
+            onRefreshBackgroundStatus()
+        }
+        SessionControlBottomSheet(
+            liveState = liveState,
+            onUpdateMode = onUpdateSessionMode,
+            onUpdateApprovalMode = onUpdateApprovalMode,
+            onRefreshBackgroundStatus = onRefreshBackgroundStatus,
+            onRenameSession = onRenameSession,
+            onReadCheckpoint = onReadCheckpoint,
+            onRepairSandbox = onRepairSandbox,
+            onForceDisposeTerminal = onForceDisposeTerminal,
+            onOpenChangeset = {
+                showSessionSheet = false
+                showChangesetSheet = true
+                onOpenChangeset()
+            },
+            onRequestDispose = {
+                showSessionSheet = false
+                showDisposeConfirm = true
+            },
+            onDismiss = { showSessionSheet = false }
+        )
+    }
+
+    if (showSessionSwitcherSheet) {
+        QuickSessionSwitcherBottomSheet(
+            sessions = switchableSessions,
+            currentSessionUri = liveState.sessionUri,
+            attentionSessions = attentionSessions,
+            hostNameForEnv = hostNameForEnv,
+            onSelectSession = { target ->
+                showSessionSwitcherSheet = false
+                onSwitchSession(target)
+            },
+            onDismiss = { showSessionSwitcherSheet = false }
+        )
+    }
+
+    if (showChangesetSheet) {
+        ChangesetBottomSheet(
+            viewerState = liveState.changesetViewer,
+            onRefresh = onOpenChangeset,
+            onLoadFileDiff = onLoadChangesetFileDiff,
+            onOpenFullFile = onOpenRemoteFile,
+            onInvokeOperation = onInvokeChangesetOperation,
+            onDismiss = {
+                showChangesetSheet = false
+                onCloseChangeset()
+            }
+        )
+    }
+
+    liveState.remoteFilePreview?.let { fileContent ->
+        RemoteFilePreviewDialog(
+            fileContent = fileContent,
+            onDismiss = onDismissRemoteFile
+        )
+    }
+
+    if (showPlanSheet) {
+        LaunchedEffect(Unit) {
+            onRefreshPlan()
+        }
+        PlanBottomSheet(
+            planState = liveState.planState,
+            onRefresh = onRefreshPlan,
+            onUpdatePlan = onUpdatePlan,
+            onDeletePlan = onDeletePlan,
+            onDismiss = { showPlanSheet = false }
+        )
+    }
+
+    if (showQuickPhrasesDialog) {
+        ManageQuickPhrasesDialog(
+            phrases = quickPhrases,
+            onAdd = onAddQuickPhrase,
+            onRemove = onRemoveQuickPhrase,
+            onReset = onResetQuickPhrases,
+            onDismiss = { showQuickPhrasesDialog = false }
+        )
+    }
+
+    if (showDisposeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisposeConfirm = false },
+            containerColor = GhColors.Surface,
+            title = { Text("确认销毁远程会话？", color = GhColors.TextPrimary) },
+            text = {
+                Text(
+                    text = "这会通知宿主机结束当前会话进程（disposeSession），正在执行的任务将中止。历史记录仍保留在云端。",
+                    color = GhColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisposeConfirm = false
+                        onDisposeSession()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GhColors.Red)
+                ) {
+                    Text("确认销毁")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisposeConfirm = false }) {
+                    Text("取消", color = GhColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    val statusText = when {
+        liveState.phase == ConnectionPhase.CONNECTED && !liveState.projectionStoppedReason.isNullOrBlank() -> "同步已停止"
+        liveState.phase == ConnectionPhase.CONNECTED -> "实时已连接"
+        liveState.phase == ConnectionPhase.CONNECTING -> liveState.connectionProgress.activeStep?.label ?: "连接中..."
+        liveState.phase == ConnectionPhase.READ_ONLY_HISTORY && liveState.errorMessage?.contains("32MB") == true -> "云端只读"
+        liveState.phase == ConnectionPhase.READ_ONLY_HISTORY -> "历史只读"
+        liveState.phase == ConnectionPhase.ERROR -> "连接异常"
+        else -> "未连接"
+    }
+    val statusColor = when {
+        liveState.phase == ConnectionPhase.CONNECTED && !liveState.projectionStoppedReason.isNullOrBlank() -> GhColors.Yellow
+        liveState.phase == ConnectionPhase.CONNECTED -> GhColors.Green
+        liveState.phase == ConnectionPhase.CONNECTING -> GhColors.Yellow
+        liveState.phase == ConnectionPhase.READ_ONLY_HISTORY && liveState.errorMessage?.contains("32MB") == true -> GhColors.Yellow
+        liveState.phase == ConnectionPhase.READ_ONLY_HISTORY -> GhColors.TextSecondary
+        liveState.phase == ConnectionPhase.ERROR -> GhColors.Red
+        else -> GhColors.TextSecondary
+    }
+    val isLiveConnected = liveState.phase == ConnectionPhase.CONNECTED
+    val hasActiveTurn = liveState.activeTurnId != null
+    val otherSessionAttentions = remember(switchableSessions, attentionSessions, liveState.sessionUri) {
+        val curUri = liveState.sessionUri
+        switchableSessions.mapNotNull { s ->
+            val isCurrent = !curUri.isNullOrBlank() &&
+                (s.ahpResourceUri == curUri || curUri.endsWith("/${s.id}"))
+            if (isCurrent) null else attentionSessions[s.id]
+        }
+    }
+    val hasOtherNeedsAttention = otherSessionAttentions.any { it == SessionAttention.NEEDS_ATTENTION }
+    val otherAttentionCount = otherSessionAttentions.size
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    val horizontalSafeInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+
+    Scaffold(
+        containerColor = GhColors.Bg,
+        contentWindowInsets = if (isLandscape) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
+        topBar = {
+            Surface(
+                color = GhColors.Surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isLandscape) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .windowInsetsPadding(horizontalSafeInsets)
+                                .height(36.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onBack),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回会话列表",
+                                    tint = GhColors.TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = switchableSessions.size > 1) {
+                                        showSessionSwitcherSheet = true
+                                    }
+                                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = liveState.sessionTitle.ifBlank { "Copilot 会话" },
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GhColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (switchableSessions.size > 1) {
+                                    Icon(
+                                        imageVector = Icons.Default.ExpandMore,
+                                        contentDescription = "快速切换在线会话",
+                                        tint = GhColors.TextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                if (otherAttentionCount > 0) {
+                                    Spacer(Modifier.width(4.dp))
+                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Green
+                                    Surface(
+                                        color = badgeColor.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(0.7.dp, badgeColor.copy(alpha = 0.65f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(badgeColor)
+                                            )
+                                            if (otherAttentionCount > 1) {
+                                                Spacer(Modifier.width(3.dp))
+                                                Text(
+                                                    text = otherAttentionCount.toString(),
+                                                    fontSize = 9.5.sp,
+                                                    lineHeight = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (isLiveConnected) {
+                                Spacer(Modifier.width(6.dp))
+                                LiveStatusPills(
+                                    liveState = liveState,
+                                    onClickModel = { showModelSheet = true },
+                                    onClickSessionInfo = { showSessionSheet = true },
+                                    onClickApproveAll = hapticToggleApproveAll,
+                                    onClickPlan = { showPlanSheet = true },
+                                    onClickChanges = {
+                                        showChangesetSheet = true
+                                        onOpenChangeset()
+                                    },
+                                    compact = true,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showSessionSheet = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Tune,
+                                        contentDescription = "会话设置与状态",
+                                        tint = GhColors.TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onReconnect),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "重连/刷新",
+                                    tint = GhColors.TextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = GhColors.Border)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(46.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回会话列表",
+                                tint = GhColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = switchableSessions.size > 1) {
+                                    showSessionSwitcherSheet = true
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = liveState.sessionTitle.ifBlank { "Copilot 会话" },
+                                    fontSize = 14.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GhColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (switchableSessions.size > 1) {
+                                    Icon(
+                                        imageVector = Icons.Default.ExpandMore,
+                                        contentDescription = "快速切换在线会话",
+                                        tint = GhColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                if (otherAttentionCount > 0) {
+                                    Spacer(Modifier.width(4.dp))
+                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Green
+                                    Surface(
+                                        color = badgeColor.copy(alpha = 0.22f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(0.7.dp, badgeColor.copy(alpha = 0.65f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(badgeColor)
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = if (hasOtherNeedsAttention) "待处理" else if (otherAttentionCount > 1) "$otherAttentionCount 已完成" else "已完成",
+                                                fontSize = 9.5.sp,
+                                                lineHeight = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = badgeColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = statusText,
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    color = statusColor
+                                )
+                                if (liveState.workingDirectory.isNotBlank()) {
+                                    Text(
+                                        text = " · ${liveState.workingDirectory}",
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        color = GhColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (isLiveConnected) {
+                            IconButton(onClick = { showSessionSheet = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    Icons.Default.Tune,
+                                    contentDescription = "会话设置与状态",
+                                    tint = GhColors.TextPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onReconnect, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "重连/刷新",
+                                tint = GhColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            Surface(
+                color = GhColors.Surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                ) {
+                    HorizontalDivider(color = GhColors.Border)
+                    val canSend = isLiveConnected
+                    val canEditInput = liveState.phase != ConnectionPhase.READ_ONLY_HISTORY
+                    LaunchedEffect(hasActiveTurn) {
+                        if (!hasActiveTurn) sendAsSteering = false
+                    }
+                    val onQuickPhrase: (String) -> Unit = { phrase ->
+                        if (phrase == "暂停" && canSend && hasActiveTurn) {
+                            hapticCancelTurn()
+                        } else if (canSend && !hasActiveTurn) {
+                            if (!hapticSendReply(phrase, false)) {
+                                onInputTextChange(if (inputText.isBlank()) phrase else "$inputText$phrase")
+                            }
+                        } else {
+                            onInputTextChange(if (inputText.isBlank()) phrase else "$inputText $phrase")
+                        }
+                    }
+                    val inputPlaceholder = when {
+                        liveState.phase == ConnectionPhase.CONNECTED && hasActiveTurn && sendAsSteering ->
+                            "插队引导：Copilot 将在下一节点立即读取..."
+                        liveState.phase == ConnectionPhase.CONNECTED && hasActiveTurn ->
+                            "Copilot 执行中，发送将自动排队..."
+                        liveState.phase == ConnectionPhase.CONNECTED ->
+                            "输入消息发送到电脑上的 Copilot CLI..."
+                        liveState.phase == ConnectionPhase.READ_ONLY_HISTORY ->
+                            "历史离线会话仅支持只读查看"
+                        liveState.phase == ConnectionPhase.CONNECTING ->
+                            "正在连接，可先输入或复制文字..."
+                        else ->
+                            "连接已断开（正在自动重连），文字仍可编辑和复制..."
+                    }
+
+                    val pendingApproval = remember(liveState.turns) {
+                        AhpParser.findPendingApprovalTool(liveState.turns)
+                    }
+                    if (isLiveConnected && pendingApproval != null) {
+                        val (approvalTurnId, approvalTool) = pendingApproval
+                        PendingApprovalStickyBar(
+                            tool = approvalTool,
+                            isLandscape = isLandscape,
+                            onApprove = { optionId ->
+                                if (approvalTool.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION) {
+                                    onConfirmToolCallResult(approvalTurnId, approvalTool.id, true)
+                                } else {
+                                    hapticConfirmToolCall(approvalTurnId, approvalTool.id, true, optionId, null, null)
+                                }
+                            },
+                            onDeny = { optionId ->
+                                if (approvalTool.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION) {
+                                    onConfirmToolCallResult(approvalTurnId, approvalTool.id, false)
+                                } else {
+                                    hapticConfirmToolCall(approvalTurnId, approvalTool.id, false, optionId, null, null)
+                                }
+                            }
+                        )
+                    }
+
+                    if (liveState.pendingMessages.isNotEmpty()) {
+                        PendingMessagesStrip(
+                            pendingMessages = liveState.pendingMessages,
+                            isLandscape = isLandscape,
+                            onCancelPending = onCancelPendingMessage,
+                            onReorderQueued = onReorderQueuedMessages
+                        )
+                    }
+
+                    val remoteDraft = liveState.remoteDraftText?.takeIf {
+                        it.isNotBlank() && it.trim() != inputText.trim()
+                    }
+                    if (remoteDraft != null && canEditInput) {
+                        Surface(
+                            color = GhColors.Primary.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LaptopMac,
+                                    contentDescription = null,
+                                    tint = GhColors.Primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "电脑端草稿：${remoteDraft.replace('\n', ' ').take(40)}",
+                                    fontSize = 11.5.sp,
+                                    color = GhColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onApplyRemoteDraft,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(24.dp)
+                                ) {
+                                    Text("填入", fontSize = 11.5.sp, color = GhColors.Primary)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onDismissRemoteDraft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "忽略草稿",
+                                        tint = GhColors.TextSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (completions.isNotEmpty() && canEditInput) {
+                        CompletionsStrip(
+                            completions = completions,
+                            isLandscape = isLandscape,
+                            onSelect = onApplyCompletion
+                        )
+                    }
+
+                    if (isLandscape) {
+                        if (pendingImages.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(horizontalCutout)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                pendingImages.forEach { img ->
+                                    Surface(
+                                        color = GhColors.SurfaceVariant,
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 6.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.Image, contentDescription = null, tint = GhColors.Primary, modifier = Modifier.size(12.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(img.label.take(14), fontSize = 10.5.sp, color = GhColors.TextPrimary, maxLines = 1)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { onRemovePendingImage(img.id) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "移除图片", tint = GhColors.TextSecondary, modifier = Modifier.size(11.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val hasLandscapePayload = inputText.isNotBlank() || pendingImages.isNotEmpty()
+                        // Single ultra-compact bottom bar in landscape: quick pills + image picker + slim input + 34dp action button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(horizontalCutout)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (canEditInput) {
+                                QuickReplyBar(
+                                    phrases = quickPhrases,
+                                    canSend = canSend,
+                                    onQuickSend = onQuickPhrase,
+                                    onManagePhrases = { showQuickPhrasesDialog = true },
+                                    inline = true
+                                )
+                                if (canSend && hasActiveTurn) {
+                                    Spacer(Modifier.width(4.dp))
+                                    SteeringToggleChip(
+                                        sendAsSteering = sendAsSteering,
+                                        onToggle = { sendAsSteering = !sendAsSteering },
+                                        compact = true
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            val btnShape = RoundedCornerShape(9.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(btnShape)
+                                    .background(GhColors.SurfaceVariant)
+                                    .clickable(enabled = canSend, onClick = onPickImage),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Image,
+                                    contentDescription = "选择图片发送",
+                                    tint = if (canSend) GhColors.Primary else GhColors.TextSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                color = GhColors.Bg,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, GhColors.Border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 32.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (inputText.isEmpty()) {
+                                        Text(
+                                            text = inputPlaceholder,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 16.sp,
+                                            color = GhColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    val landscapeInputState = rememberTextFieldState(initialText = inputText)
+                                    val latestInputText by rememberUpdatedState(inputText)
+                                    val latestOnInputTextChange by rememberUpdatedState(onInputTextChange)
+                                    LaunchedEffect(inputText) {
+                                        if (landscapeInputState.text.toString() != inputText) {
+                                            landscapeInputState.setTextAndPlaceCursorAtEnd(inputText)
+                                        }
+                                    }
+                                    LaunchedEffect(landscapeInputState) {
+                                        snapshotFlow { landscapeInputState.text.toString() }.collect { current ->
+                                            if (current != latestInputText) {
+                                                latestOnInputTextChange(current)
+                                            }
+                                        }
+                                    }
+                                    BasicTextField(
+                                        state = landscapeInputState,
+                                        enabled = canEditInput,
+                                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                                        textStyle = TextStyle(
+                                            color = GhColors.TextPrimary,
+                                            fontSize = 13.sp,
+                                            lineHeight = 17.sp
+                                        ),
+                                        cursorBrush = SolidColor(GhColors.Primary),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            if (canSend && hasActiveTurn && !hasLandscapePayload) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(btnShape)
+                                        .background(GhColors.Red)
+                                        .clickable(onClick = hapticCancelTurn),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Stop,
+                                        contentDescription = "中断当前生成",
+                                        tint = GhColors.TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                if (canSend && hasActiveTurn) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(btnShape)
+                                            .background(GhColors.Red.copy(alpha = 0.85f))
+                                            .clickable(onClick = hapticCancelTurn),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Stop,
+                                            contentDescription = "中断当前生成",
+                                            tint = GhColors.TextPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                val sendEnabled = canSend && hasLandscapePayload
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(btnShape)
+                                        .background(
+                                            if (sendEnabled) {
+                                                if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.UserBubble
+                                            } else GhColors.SurfaceVariant
+                                        )
+                                        .clickable(enabled = sendEnabled) {
+                                            val toSend = inputText.trim()
+                                            if (hasLandscapePayload && hapticSendReply(toSend, hasActiveTurn && sendAsSteering)) {
+                                                onInputTextChange("")
+                                                if (sendAsSteering) sendAsSteering = false
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "发送",
+                                        tint = if (sendEnabled) {
+                                            if (hasActiveTurn && sendAsSteering) GhColors.Bg else GhColors.TextPrimary
+                                        } else GhColors.TextSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        if (canEditInput) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                QuickReplyBar(
+                                    phrases = quickPhrases,
+                                    canSend = canSend,
+                                    onQuickSend = onQuickPhrase,
+                                    onManagePhrases = { showQuickPhrasesDialog = true },
+                                    inline = true,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (canSend && hasActiveTurn) {
+                                    Spacer(Modifier.width(6.dp))
+                                    SteeringToggleChip(
+                                        sendAsSteering = sendAsSteering,
+                                        onToggle = { sendAsSteering = !sendAsSteering },
+                                        compact = false
+                                    )
+                                }
+                            }
+                        }
+                        if (pendingImages.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pendingImages.forEach { img ->
+                                    Surface(
+                                        color = GhColors.SurfaceVariant,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Image,
+                                                contentDescription = null,
+                                                tint = GhColors.Primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "${img.label.take(18)} (${(img.sizeBytes / 1024).coerceAtLeast(1)}KB)",
+                                                fontSize = 11.sp,
+                                                color = GhColors.TextPrimary,
+                                                maxLines = 1
+                                            )
+                                            Spacer(Modifier.width(2.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { onRemovePendingImage(img.id) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "移除图片",
+                                                    tint = GhColors.TextSecondary,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val hasPayloadToSend = inputText.isNotBlank() || pendingImages.isNotEmpty()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 12.dp, top = 3.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            IconButton(
+                                onClick = onPickImage,
+                                enabled = canSend,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(
+                                        color = GhColors.SurfaceVariant,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "选择图片发送",
+                                    tint = if (canSend) GhColors.Primary else GhColors.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = onInputTextChange,
+                                // Keep editable & selectable/copyable even during reconnect or disconnect so typed text is never trapped or lost
+                                enabled = canEditInput,
+                                placeholder = {
+                                    Text(
+                                        text = inputPlaceholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = GhColors.TextSecondary
+                                    )
+                                },
+                                maxLines = 5,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.Primary,
+                                    unfocusedBorderColor = GhColors.Border,
+                                    focusedContainerColor = GhColors.Bg,
+                                    unfocusedContainerColor = GhColors.Bg,
+                                    focusedTextColor = GhColors.TextPrimary,
+                                    unfocusedTextColor = GhColors.TextPrimary
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            if (canSend && hasActiveTurn && !hasPayloadToSend) {
+                                IconButton(
+                                    onClick = hapticCancelTurn,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(
+                                            color = GhColors.Red,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Stop,
+                                        contentDescription = "中断当前生成",
+                                        tint = GhColors.TextPrimary
+                                    )
+                                }
+                            } else {
+                                if (canSend && hasActiveTurn) {
+                                    IconButton(
+                                        onClick = hapticCancelTurn,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(
+                                                color = GhColors.Red.copy(alpha = 0.85f),
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Stop,
+                                            contentDescription = "中断当前生成",
+                                            tint = GhColors.TextPrimary
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val toSend = inputText.trim()
+                                        if (hasPayloadToSend && hapticSendReply(toSend, hasActiveTurn && sendAsSteering)) {
+                                            onInputTextChange("")
+                                            if (sendAsSteering) sendAsSteering = false
+                                        }
+                                    },
+                                    enabled = canSend && hasPayloadToSend,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(
+                                            color = if (canSend && hasPayloadToSend) {
+                                                if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.UserBubble
+                                            } else GhColors.SurfaceVariant,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "发送",
+                                        tint = if (canSend && hasPayloadToSend) {
+                                            if (hasActiveTurn && sendAsSteering) GhColors.Bg else GhColors.TextPrimary
+                                        } else GhColors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (isLiveConnected && !isLandscape) {
+                LiveStatusStrip(
+                    liveState = liveState,
+                    onClickModel = { showModelSheet = true },
+                    onClickSessionInfo = { showSessionSheet = true },
+                    onClickApproveAll = hapticToggleApproveAll,
+                    onClickPlan = { showPlanSheet = true },
+                    onClickChanges = {
+                        showChangesetSheet = true
+                        onOpenChangeset()
+                    }
+                )
+            }
+
+            if (liveState.compaction.isCompacting) {
+                Surface(
+                    color = GhColors.Yellow.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = GhColors.Yellow
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (liveState.compaction.detail.isNotBlank()) {
+                                "正在压缩对话历史 · ${liveState.compaction.detail}"
+                            } else {
+                                "正在压缩对话历史，释放上下文窗口..."
+                            },
+                            color = GhColors.Yellow,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else if (!liveState.compaction.summaryNotice.isNullOrBlank()) {
+                Surface(
+                    color = GhColors.Green.copy(alpha = 0.13f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(start = 14.dp, end = 8.dp, top = if (isLandscape) 3.dp else 6.dp, bottom = if (isLandscape) 3.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = GhColors.Green,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = liveState.compaction.summaryNotice,
+                            color = GhColors.Green,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismissCompactionNotice),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭压缩提示",
+                                tint = GhColors.Green,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!liveState.projectionStoppedReason.isNullOrBlank()) {
+                Surface(
+                    color = GhColors.Yellow.copy(alpha = 0.16f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "⚠ ${liveState.projectionStoppedReason}",
+                            color = GhColors.Yellow,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onCreateNewSessionOnSameHost,
+                            border = BorderStroke(1.dp, GhColors.Yellow.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(
+                                text = "新建会话",
+                                color = GhColors.Yellow,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!liveState.modelCallFailure.isNullOrBlank() && liveState.projectionStoppedReason.isNullOrBlank()) {
+                Surface(
+                    color = GhColors.Red.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = liveState.modelCallFailure,
+                            color = GhColors.Red,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (!liveState.steeringConsumedNotice.isNullOrBlank()) {
+                Surface(
+                    color = GhColors.Green.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = GhColors.Green,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = liveState.steeringConsumedNotice,
+                            color = GhColors.Green,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismissSteeringConsumedNotice),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭",
+                                tint = GhColors.Green,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            liveState.autoTierFailure?.let { tierFail ->
+                Surface(
+                    color = GhColors.Yellow.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "⚠ Auto 档位切换未生效（请求 ${tierFail.requestedTier}，实际 ${tierFail.effectiveTier.ifBlank { "保持原档位" }}" +
+                                (if (tierFail.reason.isNotBlank()) " · ${tierFail.reason}" else "") + "）",
+                            color = GhColors.Yellow,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismissAutoTierFailure),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭告警",
+                                tint = GhColors.Yellow,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isNetworkOffline) {
+                Surface(
+                    color = GhColors.Red.copy(alpha = 0.16f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "当前网络已断开，恢复网络后将自动重连会话",
+                        color = GhColors.Red,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 7.dp)
+                    )
+                }
+            }
+
+            if (!liveState.errorMessage.isNullOrBlank()) {
+                val isReadOnlyNotice = liveState.phase == ConnectionPhase.READ_ONLY_HISTORY
+                val bannerColor = if (isReadOnlyNotice) GhColors.Yellow else GhColors.Red
+                Surface(
+                    color = bannerColor.copy(alpha = if (isReadOnlyNotice) 0.15f else 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(start = 14.dp, end = 8.dp, top = if (isLandscape) 4.dp else 7.dp, bottom = if (isLandscape) 4.dp else 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = liveState.errorMessage,
+                            color = bannerColor,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismissError),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭提示",
+                                tint = bannerColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (liveState.phase == ConnectionPhase.CONNECTING && liveState.turns.isNotEmpty()) {
+                Surface(
+                    color = GhColors.Primary.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = GhColors.Primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = liveState.connectionProgress.summaryText,
+                            color = GhColors.Primary,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (liveState.phase == ConnectionPhase.CONNECTING && liveState.turns.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(horizontalSafeInsets)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = if (isLandscape) 10.dp else 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ConnectionProgressCard(
+                        progress = liveState.connectionProgress,
+                        compact = isLandscape,
+                        onRetry = onReconnect
+                    )
+                }
+            } else if (liveState.turns.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (liveState.phase == ConnectionPhase.CONNECTED) {
+                            "会话已实时就绪，在下方输入第一条指令吧"
+                        } else {
+                            "暂无对话内容"
+                        },
+                        color = GhColors.TextSecondary
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(horizontalSafeInsets),
+                    contentPadding = PaddingValues(
+                        horizontal = if (isLandscape) 10.dp else 12.dp,
+                        vertical = if (isLandscape) 6.dp else 12.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 14.dp)
+                ) {
+                    if (hasOlderHeader) {
+                        item(key = "load_older_header") {
+                            Surface(
+                                onClick = { loadMoreOlder() },
+                                color = GhColors.Surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, GhColors.Border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (liveState.isLoadingOlderTurns) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = GhColors.Primary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "正在从宿主机加载更早对话...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = GhColors.Primary
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (hiddenCount > 0) {
+                                                "↑ 还有 $hiddenCount 轮已缓存历史，上滑或点此展开"
+                                            } else {
+                                                "↑ 点此从宿主机加载更早对话"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = GhColors.Primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val lastTurnId = visibleTurns.lastOrNull()?.id
+                    items(visibleTurns, key = { it.id }) { turn ->
+                        val canResume = turn.id == lastTurnId &&
+                            !turn.isActive &&
+                            isLiveConnected &&
+                            (turn.state == "cancelled" || turn.state == "error")
+                        TurnItem(
+                            turn = turn,
+                            isLandscape = isLandscape,
+                            isCompacting = turn.isActive && liveState.compaction.isCompacting,
+                            isLiveConnected = isLiveConnected,
+                            canResumeTurn = canResume,
+                            onResumeTurn = { onResumeTurn(turn.id) },
+                            onConfirmToolCall = { toolCallId, approved, optionId, editedInput, suggestion ->
+                                hapticConfirmToolCall(turn.id, toolCallId, approved, optionId, editedInput, suggestion)
+                            },
+                            onConfirmToolCallResult = { toolCallId, approved ->
+                                onConfirmToolCallResult(turn.id, toolCallId, approved)
+                            },
+                            onLoadFullToolOutput = { toolCallId, uri ->
+                                onLoadFullToolOutput(turn.id, toolCallId, uri)
+                            },
+                            onCompleteInputRequest = onCompleteInputRequest,
+                            onRejectPlanWithFeedback = onRejectPlanWithFeedback
+                        )
+                    }
+                    item(key = "bottom_anchor") {
+                        Spacer(Modifier.height(1.dp))
+                    }
+                }
+            }
+        }
+    }
+}

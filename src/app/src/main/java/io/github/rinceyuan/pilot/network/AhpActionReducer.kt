@@ -1,0 +1,740 @@
+package io.github.rinceyuan.pilot.network
+
+import io.github.rinceyuan.pilot.data.ActiveClientInfo
+import io.github.rinceyuan.pilot.data.AutoModeResolution
+import io.github.rinceyuan.pilot.data.AutoTierFailureNotice
+import io.github.rinceyuan.pilot.data.AutopilotObjectiveInfo
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetDescriptor
+import io.github.rinceyuan.pilot.data.ChangesetFileDiff
+import io.github.rinceyuan.pilot.data.ChangesetOperationInfo
+import io.github.rinceyuan.pilot.data.ChangesetViewerState
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputOption
+import io.github.rinceyuan.pilot.data.ChatInputQuestion
+import io.github.rinceyuan.pilot.data.ChatInputRequest
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.CheckpointSummary
+import io.github.rinceyuan.pilot.data.CompactionStatus
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.GitHubReferenceItem
+import io.github.rinceyuan.pilot.data.McpServerInfo
+import io.github.rinceyuan.pilot.data.ModelOption
+import io.github.rinceyuan.pilot.data.PendingChatMessage
+import io.github.rinceyuan.pilot.data.PlanTodoItem
+import io.github.rinceyuan.pilot.data.RemoteProjectInfo
+import io.github.rinceyuan.pilot.data.RemoteResourceEntry
+import io.github.rinceyuan.pilot.data.SessionChangesSummary
+import io.github.rinceyuan.pilot.data.SessionInputNeededAlert
+import io.github.rinceyuan.pilot.data.SessionPlanState
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.SessionUsageInfo
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.data.ToolConfirmationOption
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import java.util.UUID
+
+fun AhpParser.reducePendingMessages(
+    current: List<PendingChatMessage>,
+    action: JsonObject
+): List<PendingChatMessage> {
+    return when (action["type"]?.jsonPrimitive?.contentOrNull) {
+        "chat/pendingMessageSet" -> {
+            val pm = parseSinglePendingMessage(action) ?: return current
+            if (pm.kind == "steering") {
+                // AHP has a single steeringMessage slot; keep it pinned before queued messages.
+                val withoutSteering = current.filterNot { it.kind == "steering" || it.id == pm.id }
+                listOf(pm) + withoutSteering
+            } else {
+                val idx = current.indexOfFirst { it.id == pm.id }
+                if (idx >= 0) {
+                    current.toMutableList().also { it[idx] = pm }
+                } else {
+                    current + pm
+                }
+            }
+        }
+        "chat/pendingMessageRemoved" -> {
+            val id = action["id"]?.jsonPrimitive?.contentOrNull ?: return current
+            current.filterNot { it.id == id }
+        }
+        "chat/queuedMessagesReordered" -> {
+            val order = (action["order"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                ?: return current
+            val steering = current.filter { it.kind == "steering" }
+            val queued = current.filter { it.kind != "steering" }
+            val byId = queued.associateBy { it.id }
+            val reordered = order.mapNotNull { byId[it] }
+            val remaining = queued.filterNot { it.id in order }
+            steering + reordered + remaining
+        }
+        "chat/turnStarted" -> {
+            val turnId = action["turnId"]?.jsonPrimitive?.contentOrNull
+            val queuedId = action["queuedMessageId"]?.jsonPrimitive?.contentOrNull
+            val steeringId = action["steeringMessageId"]?.jsonPrimitive?.contentOrNull
+            if (turnId == null && queuedId == null && steeringId == null) return current
+            current.filterNot { it.id == turnId || it.id == queuedId || it.id == steeringId }
+        }
+        else -> current
+    }
+}
+
+fun AhpParser.rollbackRejectedPendingMessage(
+    current: List<PendingChatMessage>,
+    action: JsonObject
+): List<PendingChatMessage> {
+    if (action["type"]?.jsonPrimitive?.contentOrNull != "chat/pendingMessageSet") return current
+    val id = action["id"]?.jsonPrimitive?.contentOrNull ?: return current
+    return current.filterNot { it.id == id }
+}
+
+
+fun AhpParser.reduceActionsBatch(turns: List<ChatTurn>, actions: List<JsonObject>): List<ChatTurn> {
+    if (actions.isEmpty()) return turns
+    if (actions.size == 1) return reduceAction(turns, actions[0])
+
+    val coalesced = ArrayList<JsonObject>(actions.size)
+    var i = 0
+    while (i < actions.size) {
+        val cur = actions[i]
+        val curType = cur["type"]?.jsonPrimitive?.contentOrNull
+        if (curType == "chat/delta") {
+            val turnId = cur["turnId"]?.jsonPrimitive?.contentOrNull
+            val partId = cur["partId"]?.jsonPrimitive?.contentOrNull
+            val firstChunk = cur["content"]?.jsonPrimitive?.contentOrNull
+                ?: cur["delta"]?.jsonPrimitive?.contentOrNull
+                ?: cur["text"]?.jsonPrimitive?.contentOrNull
+            if (firstChunk != null) {
+                val sb = StringBuilder(firstChunk)
+                var j = i + 1
+                while (j < actions.size) {
+                    val next = actions[j]
+                    if (next["type"]?.jsonPrimitive?.contentOrNull != "chat/delta") break
+                    if (next["turnId"]?.jsonPrimitive?.contentOrNull != turnId) break
+                    if (next["partId"]?.jsonPrimitive?.contentOrNull != partId) break
+                    val nextChunk = next["content"]?.jsonPrimitive?.contentOrNull
+                        ?: next["delta"]?.jsonPrimitive?.contentOrNull
+                        ?: next["text"]?.jsonPrimitive?.contentOrNull
+                        ?: break
+                    sb.append(nextChunk)
+                    j++
+                }
+                if (j > i + 1) {
+                    coalesced.add(
+                        buildJsonObject {
+                            put("type", "chat/delta")
+                            if (turnId != null) put("turnId", turnId)
+                            if (partId != null) put("partId", partId)
+                            put("content", sb.toString())
+                        }
+                    )
+                    i = j
+                    continue
+                }
+            }
+        }
+        coalesced.add(cur)
+        i++
+    }
+
+    var current = turns
+    for (act in coalesced) {
+        current = reduceAction(current, act)
+    }
+    return current
+}
+
+/**
+ * Pure state reducer applying live AHP `action` notifications onto the turn list.
+ */
+fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<ChatTurn> {
+    val type = action["type"]?.jsonPrimitive?.contentOrNull ?: return turns
+    val turnId = action["turnId"]?.jsonPrimitive?.contentOrNull
+
+    return when (type) {
+        "chat/turnStarted" -> {
+            val id = turnId ?: return turns
+            val startedAt = action["startedAt"]?.jsonPrimitive?.contentOrNull
+            val msgObj = action["message"] as? JsonObject
+            val text = msgObj?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val modelId = (msgObj?.get("model") as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+            val isInternal = (msgObj?.get("_meta") as? JsonObject)
+                ?.get("copilot.visibility")?.jsonPrimitive?.contentOrNull
+                .equals("internal", ignoreCase = true)
+            val attachmentLabels = extractAttachmentLabels(msgObj?.get("attachments") as? JsonArray)
+            val existingIdx = turns.indexOfFirst { it.id == id }
+            if (existingIdx >= 0) {
+                turns.toMutableList().apply {
+                    this[existingIdx] = this[existingIdx].copy(
+                        isActive = true,
+                        userText = text.ifBlank { this[existingIdx].userText },
+                        modelId = modelId ?: this[existingIdx].modelId,
+                        isInternal = isInternal || this[existingIdx].isInternal,
+                        attachmentLabels = attachmentLabels.ifEmpty { this[existingIdx].attachmentLabels }
+                    )
+                }
+            } else {
+                turns + ChatTurn(
+                    id = id,
+                    startedAt = startedAt,
+                    userText = text,
+                    modelId = modelId,
+                    isActive = true,
+                    isInternal = isInternal,
+                    attachmentLabels = attachmentLabels
+                )
+            }
+        }
+
+        "chat/responsePart" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val partObj = action["part"] as? JsonObject ?: return turns
+            val parsed = parsePart(partObj) ?: return turns
+            updateTurn(turns, id) { turn ->
+                val existingPartIdx = turn.parts.indexOfFirst { it.id == parsed.id }
+                val newParts = if (existingPartIdx >= 0) {
+                    turn.parts.toMutableList().also { it[existingPartIdx] = parsed }
+                } else {
+                    turn.parts + parsed
+                }
+                turn.copy(parts = newParts, isActive = true)
+            }
+        }
+
+        "chat/delta" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val partId = action["partId"]?.jsonPrimitive?.contentOrNull
+            val chunk = action["content"]?.jsonPrimitive?.contentOrNull
+                ?: action["delta"]?.jsonPrimitive?.contentOrNull
+                ?: action["text"]?.jsonPrimitive?.contentOrNull
+                ?: return turns
+
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.toMutableList()
+                val idx = if (partId != null) {
+                    parts.indexOfFirst { it.id == partId }
+                } else {
+                    parts.indexOfLast { it is ChatPart.Markdown || it is ChatPart.Reasoning }
+                }
+                if (idx >= 0) {
+                    when (val existing = parts[idx]) {
+                        is ChatPart.Markdown -> parts[idx] = existing.copy(content = existing.content + chunk)
+                        is ChatPart.Reasoning -> parts[idx] = existing.copy(content = existing.content + chunk)
+                        is ChatPart.ToolCall -> {
+                            val maxLen = if (isTaskCompleteTool(existing)) 16000 else 3000
+                            parts[idx] = existing.copy(output = (existing.output + chunk).take(maxLen))
+                        }
+                        is ChatPart.InputRequest -> Unit
+                    }
+                } else {
+                    parts.add(ChatPart.Markdown(id = partId ?: "delta-${System.nanoTime()}", content = chunk))
+                }
+                turn.copy(parts = parts, isActive = true)
+            }
+        }
+
+        "chat/toolCallStart", "chat/toolCallReady", "chat/toolCallResultReady", "chat/toolCallComplete", "chat/toolCallContentChanged" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val tcObj = (action["toolCall"] as? JsonObject) ?: action
+            val callId = tcObj["toolCallId"]?.jsonPrimitive?.contentOrNull
+                ?: action["toolCallId"]?.jsonPrimitive?.contentOrNull
+                ?: return turns
+            val toolName = tcObj["toolName"]?.jsonPrimitive?.contentOrNull
+            val displayName = tcObj["displayName"]?.jsonPrimitive?.contentOrNull
+                ?: tcObj["invocationMessage"]?.jsonPrimitive?.contentOrNull
+            val intention = tcObj["intention"]?.jsonPrimitive?.contentOrNull
+            val input = tcObj["toolInput"]?.jsonPrimitive?.contentOrNull
+            val contentEl = tcObj["content"] ?: action["content"]
+            val success = tcObj["success"]?.jsonPrimitive?.booleanOrNull
+                ?: action["success"]?.jsonPrimitive?.booleanOrNull
+            val statusStr = tcObj["status"]?.jsonPrimitive?.contentOrNull
+                ?: action["status"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+            val confirmationTitle = tcObj["confirmationTitle"]?.jsonPrimitive?.contentOrNull
+                ?: action["confirmationTitle"]?.jsonPrimitive?.contentOrNull
+            val optionsArr = (tcObj["options"] as? JsonArray)
+                ?: (tcObj["confirmationOptions"] as? JsonArray)
+                ?: (action["options"] as? JsonArray)
+                ?: (action["confirmationOptions"] as? JsonArray)
+            val parsedOptions = parseToolConfirmationOptions(optionsArr)
+            val confirmedEl = tcObj["confirmed"] ?: action["confirmed"]
+            val hasConfirmedValue = confirmedEl != null && confirmedEl !is JsonNull
+
+            val newStatus = when {
+                statusStr == "pending-confirmation" -> ToolCallStatus.PENDING_CONFIRMATION
+                statusStr == "pending-result-confirmation" -> ToolCallStatus.PENDING_RESULT_CONFIRMATION
+                statusStr == "auth-required" -> ToolCallStatus.AUTH_REQUIRED
+                statusStr == "cancelled" -> ToolCallStatus.CANCELLED
+                type == "chat/toolCallReady" && !hasConfirmedValue &&
+                    (!confirmationTitle.isNullOrBlank() || parsedOptions.isNotEmpty()) ->
+                    ToolCallStatus.PENDING_CONFIRMATION
+                type == "chat/toolCallComplete" && success == false -> ToolCallStatus.FAILED
+                type == "chat/toolCallComplete" -> ToolCallStatus.COMPLETED
+                else -> ToolCallStatus.RUNNING
+            }
+
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.toMutableList()
+                val idx = parts.indexOfFirst { it is ChatPart.ToolCall && it.id == callId }
+                if (idx >= 0) {
+                    val old = parts[idx] as ChatPart.ToolCall
+                    val resolvedToolName = toolName ?: old.toolName
+                    val resolvedDisplayName = displayName ?: old.displayName
+                    val isTaskComplete = resolvedToolName == "task_complete" ||
+                        resolvedDisplayName.equals("Task complete", ignoreCase = true) ||
+                        resolvedDisplayName.equals("Marking task complete", ignoreCase = true)
+                    val rich = extractRichToolOutput(
+                        contentEl,
+                        maxChars = if (isTaskComplete) 16000 else 3000
+                    )
+                    val inputLimit = if (isTaskComplete) 16000 else 2000
+                    val resolvedStatus = if (type == "chat/toolCallContentChanged" &&
+                        old.status in setOf(
+                            ToolCallStatus.PENDING_CONFIRMATION,
+                            ToolCallStatus.PENDING_RESULT_CONFIRMATION,
+                            ToolCallStatus.AUTH_REQUIRED
+                        ) && statusStr.isBlank()
+                    ) {
+                        old.status
+                    } else {
+                        newStatus
+                    }
+                    parts[idx] = old.copy(
+                        toolName = resolvedToolName,
+                        displayName = resolvedDisplayName,
+                        intention = intention ?: old.intention,
+                        input = if (!input.isNullOrBlank()) input.take(inputLimit) else old.input,
+                        output = if (rich.text.isNotBlank()) rich.text else old.output,
+                        outputResourceUri = rich.resourceUri ?: old.outputResourceUri,
+                        outputSizeHint = rich.sizeHint ?: old.outputSizeHint,
+                        inlineDiff = if (rich.inlineDiff.isNotBlank()) rich.inlineDiff else old.inlineDiff,
+                        subagentSummary = if (rich.subagentSummary.isNotBlank()) rich.subagentSummary else old.subagentSummary,
+                        status = resolvedStatus,
+                        confirmationTitle = confirmationTitle ?: old.confirmationTitle,
+                        confirmationOptions = if (parsedOptions.isNotEmpty()) parsedOptions else old.confirmationOptions
+                    )
+                } else {
+                    val isTaskComplete = toolName == "task_complete" ||
+                        displayName.equals("Task complete", ignoreCase = true) ||
+                        displayName.equals("Marking task complete", ignoreCase = true)
+                    val rich = extractRichToolOutput(
+                        contentEl,
+                        maxChars = if (isTaskComplete) 16000 else 3000
+                    )
+                    val inputLimit = if (isTaskComplete) 16000 else 2000
+                    parts.add(
+                        ChatPart.ToolCall(
+                            id = callId,
+                            toolName = toolName ?: "tool",
+                            displayName = displayName ?: toolName ?: "tool",
+                            intention = intention.orEmpty(),
+                            input = input?.take(inputLimit).orEmpty(),
+                            output = rich.text,
+                            outputResourceUri = rich.resourceUri,
+                            outputSizeHint = rich.sizeHint,
+                            inlineDiff = rich.inlineDiff,
+                            subagentSummary = rich.subagentSummary,
+                            status = newStatus,
+                            confirmationTitle = confirmationTitle.orEmpty(),
+                            confirmationOptions = parsedOptions
+                        )
+                    )
+                }
+                turn.copy(parts = parts, isActive = true)
+            }
+        }
+
+        "chat/toolCallConfirmed" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val callId = action["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            val approved = action["approved"]?.jsonPrimitive?.booleanOrNull ?: true
+            val editedInput = action["editedToolInput"]?.jsonPrimitive?.contentOrNull
+            val nextStatus = if (approved) ToolCallStatus.RUNNING else ToolCallStatus.CANCELLED
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.map { part ->
+                    if (part is ChatPart.ToolCall && part.id == callId) {
+                        part.copy(
+                            input = editedInput ?: part.input,
+                            status = nextStatus,
+                            confirmationOptions = emptyList()
+                        )
+                    } else part
+                }
+                turn.copy(parts = parts)
+            }
+        }
+
+        "chat/toolCallResultConfirmed" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val callId = action["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            val approved = action["approved"]?.jsonPrimitive?.booleanOrNull ?: true
+            val nextStatus = if (approved) ToolCallStatus.COMPLETED else ToolCallStatus.CANCELLED
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.map { part ->
+                    if (part is ChatPart.ToolCall && part.id == callId) {
+                        part.copy(status = nextStatus)
+                    } else part
+                }
+                turn.copy(parts = parts)
+            }
+        }
+
+        "chat/toolCallAuthRequired" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val callId = action["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            val authObj = action["auth"] as? JsonObject
+            val authDesc = authObj?.get("description")?.jsonPrimitive?.contentOrNull
+                ?: authObj?.get("reason")?.jsonPrimitive?.contentOrNull
+                ?: action["description"]?.jsonPrimitive?.contentOrNull
+                ?: action["reason"]?.jsonPrimitive?.contentOrNull
+                ?: "需要完成授权认证"
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.map { part ->
+                    if (part is ChatPart.ToolCall && part.id == callId) {
+                        part.copy(
+                            status = ToolCallStatus.AUTH_REQUIRED,
+                            authDescription = authDesc
+                        )
+                    } else part
+                }
+                turn.copy(parts = parts)
+            }
+        }
+
+        "chat/toolCallAuthResolved" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val callId = action["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.map { part ->
+                    if (part is ChatPart.ToolCall && part.id == callId) {
+                        part.copy(status = ToolCallStatus.RUNNING, authDescription = "")
+                    } else part
+                }
+                turn.copy(parts = parts)
+            }
+        }
+
+        "chat/inputRequested" -> {
+            val reqObj = (action["request"] as? JsonObject) ?: return turns
+            val parsed = parseInputRequest(reqObj, response = null) ?: return turns
+            val targetTurnId = turnId
+                ?: turns.lastOrNull { it.isActive }?.id
+                ?: turns.lastOrNull()?.id
+                ?: "input-${parsed.id}"
+            updateTurn(turns, targetTurnId) { turn ->
+                val existingIdx = turn.parts.indexOfFirst { it is ChatPart.InputRequest && it.id == parsed.id }
+                val newParts = if (existingIdx >= 0) {
+                    turn.parts.toMutableList().also { it[existingIdx] = ChatPart.InputRequest(parsed.id, parsed) }
+                } else {
+                    turn.parts + ChatPart.InputRequest(parsed.id, parsed)
+                }
+                turn.copy(parts = newParts, isActive = true)
+            }
+        }
+
+        "chat/inputAnswerChanged" -> {
+            val reqId = action["requestId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            val questionId = action["questionId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            val formatted = formatSingleInputAnswer(action["answer"])
+            turns.map { turn ->
+                if (turn.parts.none { it is ChatPart.InputRequest && it.id == reqId }) {
+                    turn
+                } else {
+                    turn.copy(
+                        parts = turn.parts.map { part ->
+                            if (part is ChatPart.InputRequest && part.id == reqId) {
+                                val nextDrafts = part.request.draftAnswers.toMutableMap()
+                                if (formatted.isNullOrBlank()) {
+                                    nextDrafts.remove(questionId)
+                                } else {
+                                    nextDrafts[questionId] = formatted
+                                }
+                                part.copy(request = part.request.copy(draftAnswers = nextDrafts))
+                            } else part
+                        }
+                    )
+                }
+            }
+        }
+
+        "chat/truncated" -> {
+            if (turnId.isNullOrBlank()) {
+                emptyList()
+            } else {
+                val idx = turns.indexOfFirst { it.id == turnId }
+                if (idx >= 0) turns.take(idx + 1) else turns
+            }
+        }
+
+        "chat/inputCompleted" -> {
+            val reqId = action["requestId"]?.jsonPrimitive?.contentOrNull ?: return turns
+            val response = action["response"]?.jsonPrimitive?.contentOrNull ?: "accept"
+            val summary = formatInputAnswersSummary(action["answers"] as? JsonObject)
+            turns.map { turn ->
+                if (turn.parts.none { it is ChatPart.InputRequest && it.id == reqId }) {
+                    turn
+                } else {
+                    turn.copy(
+                        parts = turn.parts.map { part ->
+                            if (part is ChatPart.InputRequest && part.id == reqId) {
+                                part.copy(
+                                    request = part.request.copy(
+                                        response = response,
+                                        submittedSummary = summary ?: part.request.submittedSummary
+                                    )
+                                )
+                            } else part
+                        }
+                    )
+                }
+            }
+        }
+
+        "chat/reasoning" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val partId = action["partId"]?.jsonPrimitive?.contentOrNull
+                ?: (action["part"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+            val chunk = action["content"]?.jsonPrimitive?.contentOrNull
+                ?: action["delta"]?.jsonPrimitive?.contentOrNull
+                ?: action["text"]?.jsonPrimitive?.contentOrNull
+                ?: (action["part"] as? JsonObject)?.get("content")?.jsonPrimitive?.contentOrNull
+                ?: return turns
+
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.toMutableList()
+                val idx = if (partId != null) {
+                    parts.indexOfFirst { it.id == partId }
+                } else {
+                    parts.indexOfLast { it is ChatPart.Reasoning }
+                }
+                if (idx >= 0 && parts[idx] is ChatPart.Reasoning) {
+                    val existing = parts[idx] as ChatPart.Reasoning
+                    parts[idx] = existing.copy(content = existing.content + chunk)
+                } else {
+                    parts.add(ChatPart.Reasoning(id = partId ?: "reasoning-${System.nanoTime()}", content = chunk))
+                }
+                turn.copy(parts = parts, isActive = true)
+            }
+        }
+
+        "chat/toolCallDelta" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val callId = action["toolCallId"]?.jsonPrimitive?.contentOrNull
+                ?: (action["toolCall"] as? JsonObject)?.get("toolCallId")?.jsonPrimitive?.contentOrNull
+                ?: return turns
+            val chunk = action["content"]?.jsonPrimitive?.contentOrNull
+                ?: action["delta"]?.jsonPrimitive?.contentOrNull
+                ?: action["text"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+            val invocationMsg = action["invocationMessage"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val inputDelta = action["toolInputDelta"]?.jsonPrimitive?.contentOrNull
+                ?: action["inputDelta"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+            if (chunk.isEmpty() && inputDelta.isEmpty() && invocationMsg == null) return turns
+
+            updateTurn(turns, id) { turn ->
+                val parts = turn.parts.toMutableList()
+                val idx = parts.indexOfFirst { it is ChatPart.ToolCall && it.id == callId }
+                if (idx >= 0) {
+                    val old = parts[idx] as ChatPart.ToolCall
+                    val maxOut = if (isTaskCompleteTool(old)) 16000 else 3000
+                    val maxIn = if (isTaskCompleteTool(old)) 16000 else 2000
+                    parts[idx] = old.copy(
+                        displayName = invocationMsg ?: old.displayName,
+                        input = if (inputDelta.isNotEmpty()) (old.input + inputDelta).take(maxIn) else old.input,
+                        output = if (chunk.isNotEmpty()) (old.output + chunk).take(maxOut) else old.output
+                    )
+                }
+                turn.copy(parts = parts, isActive = true)
+            }
+        }
+
+        "chat/turnResume" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            updateTurn(turns, id) { turn ->
+                turn.copy(isActive = true, state = null)
+            }
+        }
+
+        "chat/turnComplete", "chat/turnCancelled", "chat/turnError", "chat/error" -> {
+            val id = turnId ?: turns.lastOrNull()?.id ?: return turns
+            val duration = action["duration"]?.jsonPrimitive?.longOrNull
+            val isErrorAction = type == "chat/turnError" || type == "chat/error"
+            val finalState = when {
+                type == "chat/turnCancelled" -> "cancelled"
+                isErrorAction -> "error"
+                else -> "completed"
+            }
+            val partObj = action["part"] as? JsonObject
+            val partErrObj = partObj?.get("error") as? JsonObject
+            val errMsg = partErrObj?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: (action["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: partObj?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: partObj?.get("content")?.jsonPrimitive?.contentOrNull
+                ?: action["message"]?.jsonPrimitive?.contentOrNull
+
+            updateTurn(turns, id) { turn ->
+                val newParts = if (isErrorAction && !errMsg.isNullOrBlank()) {
+                    turn.parts + ChatPart.Markdown(id = "$id-err", content = "⚠️ 错误: $errMsg")
+                } else {
+                    turn.parts
+                }
+                turn.copy(
+                    isActive = false,
+                    state = finalState,
+                    durationMs = duration ?: turn.durationMs,
+                    parts = newParts
+                )
+            }
+        }
+
+        else -> turns
+    }
+}
+
+fun AhpParser.rollbackRejectedAction(turns: List<ChatTurn>, action: JsonObject): List<ChatTurn> {
+    if (action["type"]?.jsonPrimitive?.contentOrNull != "chat/turnStarted") return turns
+    val turnId = action["turnId"]?.jsonPrimitive?.contentOrNull ?: return turns
+    return turns.filterNot { it.id == turnId }
+}
+
+/**
+ * Determines whether a broadcast action rejection belongs to this client connection.
+ * The AHP host broadcasts rejected actions from other subscribers (e.g., lingering passive
+ * clients sending heartbeats) on the shared session channel; those must not trigger local errors.
+ */
+fun AhpParser.isRejectionFromClient(
+    params: JsonObject,
+    localClientId: String?,
+    trackedClientSeqs: MutableSet<Long>
+): Boolean {
+    val origin = params["origin"] as? JsonObject
+    val originClientId = origin?.get("clientId")?.jsonPrimitive?.contentOrNull
+        ?: origin?.get("client_id")?.jsonPrimitive?.contentOrNull
+        ?: params["clientId"]?.jsonPrimitive?.contentOrNull
+        ?: params["client_id"]?.jsonPrimitive?.contentOrNull
+    if (!originClientId.isNullOrBlank() && !localClientId.isNullOrBlank() && originClientId != localClientId) {
+        return false
+    }
+
+    val originSeq = origin?.get("clientSeq")?.jsonPrimitive?.longOrNull
+        ?: origin?.get("client_seq")?.jsonPrimitive?.longOrNull
+        ?: params["clientSeq"]?.jsonPrimitive?.longOrNull
+        ?: params["client_seq"]?.jsonPrimitive?.longOrNull
+    if (originSeq != null) {
+        return trackedClientSeqs.remove(originSeq)
+    }
+
+    return !originClientId.isNullOrBlank() && originClientId == localClientId
+}
+
+/**
+ * Releases a tracked `clientSeq` once the host echoes back our accepted action.
+ */
+fun AhpParser.releaseAcceptedClientSeq(
+    params: JsonObject,
+    localClientId: String?,
+    trackedClientSeqs: MutableSet<Long>
+) {
+    val origin = params["origin"] as? JsonObject ?: return
+    val originClientId = origin["clientId"]?.jsonPrimitive?.contentOrNull
+        ?: origin["client_id"]?.jsonPrimitive?.contentOrNull
+    if (!originClientId.isNullOrBlank() && !localClientId.isNullOrBlank() && originClientId != localClientId) {
+        return
+    }
+    val originSeq = origin["clientSeq"]?.jsonPrimitive?.longOrNull
+        ?: origin["client_seq"]?.jsonPrimitive?.longOrNull
+        ?: return
+    trackedClientSeqs.remove(originSeq)
+}
+
+
+fun AhpParser.applyMcpServerStateChanged(
+    servers: List<McpServerInfo>,
+    action: JsonObject
+): List<McpServerInfo> {
+    val id = action["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return servers
+    val name = action["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
+    val stateEl = action["state"]
+    val status = when (stateEl) {
+        is JsonPrimitive -> stateEl.contentOrNull
+        is JsonObject -> stateEl["status"]?.jsonPrimitive?.contentOrNull
+            ?: stateEl["state"]?.jsonPrimitive?.contentOrNull
+            ?: stateEl["type"]?.jsonPrimitive?.contentOrNull
+        else -> null
+    }?.takeIf { it.isNotBlank() } ?: return servers
+    val idx = servers.indexOfFirst { it.id == id || it.name == id }
+    return if (idx >= 0) {
+        servers.toMutableList().apply {
+            this[idx] = this[idx].copy(status = status)
+        }
+    } else {
+        servers + McpServerInfo(id = id, name = name, status = status)
+    }
+}
+
+
+fun AhpParser.mergeDeltaBypassTurns(
+    historicalTurns: List<ChatTurn>,
+    currentStateTurns: List<ChatTurn>,
+    preReconnectTurnIds: Set<String>
+): List<ChatTurn> {
+    val historicalIds = historicalTurns.mapTo(HashSet()) { it.id }
+    val liveNewTurns = currentStateTurns.filter { it.id !in preReconnectTurnIds && it.id !in historicalIds }
+    if (liveNewTurns.isEmpty() || historicalTurns.isEmpty()) {
+        return historicalTurns + liveNewTurns
+    }
+    val firstLive = liveNewTurns.first()
+    val lastHist = historicalTurns.last()
+    val canFoldIntoLastHist = firstLive.userText.isBlank() &&
+        lastHist.userText.isNotBlank() &&
+        lastHist.parts.none { it is ChatPart.ToolCall && isTaskCompleteTool(it) }
+    if (!canFoldIntoLastHist) {
+        return historicalTurns + liveNewTurns
+    }
+    val existingPartIds = lastHist.parts.mapTo(HashSet()) { it.id }
+    val mergedParts = lastHist.parts + firstLive.parts.filter { it.id !in existingPartIds }
+    val folded = lastHist.copy(
+        id = firstLive.id,
+        parts = mergedParts,
+        isActive = firstLive.isActive,
+        state = firstLive.state ?: lastHist.state,
+        durationMs = firstLive.durationMs ?: lastHist.durationMs,
+        modelId = firstLive.modelId ?: lastHist.modelId
+    )
+    return historicalTurns.dropLast(1) + folded + liveNewTurns.drop(1)
+}
+
+
+private fun updateTurn(
+    turns: List<ChatTurn>,
+    turnId: String,
+    transform: (ChatTurn) -> ChatTurn
+): List<ChatTurn> {
+    val idx = turns.indexOfFirst { it.id == turnId }
+    return if (idx >= 0) {
+        turns.toMutableList().apply { this[idx] = transform(this[idx]) }
+    } else {
+        turns + transform(ChatTurn(id = turnId, isActive = true))
+    }
+}

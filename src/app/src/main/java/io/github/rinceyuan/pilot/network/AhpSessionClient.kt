@@ -1,0 +1,1243 @@
+package io.github.rinceyuan.pilot.network
+
+import android.util.Log
+import io.github.rinceyuan.pilot.crypto.HpkeSealer
+import io.github.rinceyuan.pilot.data.ActiveClientInfo
+import io.github.rinceyuan.pilot.data.AutoModeResolution
+import io.github.rinceyuan.pilot.data.AutoTierFailureNotice
+import io.github.rinceyuan.pilot.data.AutopilotObjectiveInfo
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetDescriptor
+import io.github.rinceyuan.pilot.data.ChangesetFileDiff
+import io.github.rinceyuan.pilot.data.ChangesetViewerState
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.CheckpointSummary
+import io.github.rinceyuan.pilot.data.CompactionStatus
+import io.github.rinceyuan.pilot.data.ConnectResponse
+import io.github.rinceyuan.pilot.data.ConnectStepItem
+import io.github.rinceyuan.pilot.data.ConnectStepState
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.ConnectionProgress
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.GitHubReferenceItem
+import io.github.rinceyuan.pilot.data.McpServerInfo
+import io.github.rinceyuan.pilot.data.ModelOption
+import io.github.rinceyuan.pilot.data.PendingChatMessage
+import io.github.rinceyuan.pilot.data.PendingImageAttachment
+import io.github.rinceyuan.pilot.data.RemoteFileContent
+import io.github.rinceyuan.pilot.data.RemoteProjectInfo
+import io.github.rinceyuan.pilot.data.RemoteResourceEntry
+import io.github.rinceyuan.pilot.data.SessionChangesSummary
+import io.github.rinceyuan.pilot.data.SessionInputNeededAlert
+import io.github.rinceyuan.pilot.data.SessionPlanState
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.SessionUsageInfo
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+
+
+/**
+ * Real-time Azure Web PubSub + Agent Host Protocol v1.1.0 client.
+ * Handles HPKE authentication, chunk reassembly, hot session switching, and streaming replies.
+ */
+class AhpSessionClient(
+    internal val wsHttp: OkHttpClient,
+    internal val api: CmcApiClient,
+    internal val json: Json = Json { ignoreUnknownKeys = true }
+) {
+    internal val _hostStatusEvents = MutableSharedFlow<HostStatusEvent>(extraBufferCapacity = 8)
+    val hostStatusEvents: SharedFlow<HostStatusEvent> = _hostStatusEvents.asSharedFlow()
+
+    internal val connectMutex = Mutex()
+    internal val reAuthMutex = Mutex()
+    internal val reassembler = ChunkReassembler(json)
+
+    internal val rpcIdGen = AtomicInteger(1)
+    internal val ackIdGen = AtomicInteger(1)
+    internal val clientSeqGen = AtomicLong(1)
+    internal val lastSeenServerSeq = AtomicLong(0L)
+
+    internal val pendingRpcs = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
+    internal val pendingAcks = ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
+    internal val dispatchedSeqs = ConcurrentHashMap.newKeySet<Long>()
+
+    @Volatile
+    internal var webSocket: WebSocket? = null
+
+    @Volatile
+    internal var lastInboundFrameAtMs: Long = 0L
+    @Volatile
+    internal var connectedEnvId: String? = null
+    val activeEnvironmentId: String?
+        get() = lastSubscription?.envId
+
+    @Volatile
+    internal var currentClientId: String? = null
+    @Volatile
+    internal var toHostGroup: String? = null
+    @Volatile
+    internal var currentSessionUri: String? = null
+    @Volatile
+    internal var currentChatUri: String? = null
+    @Volatile
+    internal var currentChangesetUri: String? = null
+    @Volatile
+    internal var isPassiveConnection: Boolean = false
+
+    // Retained across socket drops for AWPS native reliable resume + AHP `reconnect` RPC
+    @Volatile
+    internal var lastReconnectEnvId: String? = null
+    @Volatile
+    internal var lastReconnectClientId: String? = null
+    @Volatile
+    internal var lastAuthChallenge: String? = null
+    @Volatile
+    internal var lastAuthToken: String? = null
+    @Volatile
+    internal var lastAuthEnv: EnvironmentInfo? = null
+
+    @Volatile
+    internal var lastSubscription: Subscription? = null
+    @Volatile
+    internal var awpsConnectionId: String? = null
+    @Volatile
+    internal var awpsReconnectionToken: String? = null
+    @Volatile
+    internal var lastWsBaseUrl: String? = null
+    @Volatile
+    internal var lastWsSubprotocol: String? = null
+    @Volatile
+    internal var lastToHostGroup: String? = null
+    @Volatile
+    internal var keepAliveTimer: java.util.Timer? = null
+    internal val oversizedChatUris = ConcurrentHashMap.newKeySet<String>()
+    internal val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    internal var activeHistoryBackfillJob: Job? = null
+
+    @Volatile
+    var onOversizedChatDetected: ((String) -> Unit)? = null
+
+    @Volatile
+    var onOversizedChatCleared: ((String) -> Unit)? = null
+
+    fun seedOversizedChatUris(uris: Collection<String>) {
+        uris.forEach { uri ->
+            if (uri.isNotBlank()) oversizedChatUris.add(uri)
+        }
+    }
+
+    fun clearOversizedChatUris() {
+        oversizedChatUris.clear()
+    }
+
+    internal fun cancelHistoryBackfill() {
+        activeHistoryBackfillJob?.cancel()
+        activeHistoryBackfillJob = null
+    }
+
+    internal fun startAhpKeepAliveTimer(keepAliveTimeoutMs: Long) {
+        stopAhpKeepAliveTimer()
+        val intervalMs = (keepAliveTimeoutMs / 2L).coerceIn(15_000L, 60_000L)
+        val timer = java.util.Timer("ahp-keepalive", true)
+        // Use fixed-delay schedule() instead of scheduleAtFixedRate() to avoid burst catch-up pings after Android Doze/cache wakeups
+        timer.schedule(object : java.util.TimerTask() {
+            override fun run() {
+                if (webSocket != null && toHostGroup != null) {
+                    rpcNotify("ping", buildJsonObject { put("channel", "ahp-root://") })
+                }
+            }
+        }, intervalMs, intervalMs)
+        keepAliveTimer = timer
+        Log.d("AhpClient", "Started AHP ping keepalive timer every ${intervalMs}ms (server timeout=${keepAliveTimeoutMs}ms)")
+    }
+
+    internal fun stopAhpKeepAliveTimer() {
+        runCatching { keepAliveTimer?.cancel() }
+        keepAliveTimer = null
+    }
+
+    internal fun sendCapabilitiesBatch(ws: WebSocket, hostGroup: String) {
+        val frame = buildJsonObject {
+            put("type", "sendToGroup")
+            put("group", hostGroup)
+            put("ackId", ackIdGen.getAndIncrement())
+            put("dataType", "json")
+            put("noEcho", true)
+            putJsonObject("data") {
+                put("kind", "capabilities")
+                put("accepts", buildJsonArray { add(JsonPrimitive("batch")) })
+            }
+        }.toString()
+        ws.send(frame)
+    }
+
+    internal fun updateServerSeq(seq: Long?) {
+        if (seq != null && seq > 0L) {
+            lastSeenServerSeq.accumulateAndGet(seq) { prev, next -> maxOf(prev, next) }
+        }
+    }
+
+    internal suspend fun openSocketAndJoinGroups(conn: ConnectResponse): WebSocket {
+        val hostGroup = conn.groups["to_host"]
+            ?: conn.groups.entries.firstOrNull { it.key.contains("host") }?.value
+            ?: throw IllegalStateException("未获取到 AWPS to_host 分组")
+
+        val opened = CompletableDeferred<Unit>()
+        val wsUrl = if (conn.wpsEndpoint.contains("access_token=")) {
+            conn.wpsEndpoint
+        } else {
+            val sep = if (conn.wpsEndpoint.contains("?")) "&" else "?"
+            "${conn.wpsEndpoint}${sep}access_token=${URLEncoder.encode(conn.accessToken, "UTF-8")}"
+        }
+        lastWsBaseUrl = wsUrl
+        lastWsSubprotocol = conn.subprotocol
+        lastToHostGroup = hostGroup
+        awpsConnectionId = null
+        awpsReconnectionToken = null
+
+        val request = Request.Builder()
+            .url(wsUrl)
+            .header("Sec-WebSocket-Protocol", conn.subprotocol)
+            .build()
+
+        val ws = wsHttp.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                this@AhpSessionClient.webSocket = webSocket
+                opened.complete(Unit)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (this@AhpSessionClient.webSocket === webSocket) {
+                    handleIncomingFrame(webSocket, text)
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!opened.isCompleted) opened.completeExceptionally(t)
+                if (this@AhpSessionClient.webSocket === webSocket) {
+                    stopAhpKeepAliveTimer()
+                    failAllPending(t)
+                    this@AhpSessionClient.webSocket = null
+                    connectedEnvId = null
+                    _state.update {
+                        it.copy(
+                            phase = ConnectionPhase.ERROR,
+                            errorMessage = "连接断开: ${t.message ?: "网络异常"}"
+                        )
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (this@AhpSessionClient.webSocket === webSocket) {
+                    stopAhpKeepAliveTimer()
+                    if (code == 1008 || code in 4000..4999) {
+                        awpsConnectionId = null
+                        awpsReconnectionToken = null
+                    }
+                    failAllPending(IllegalStateException("WebSocket 已关闭 ($code)"))
+                    this@AhpSessionClient.webSocket = null
+                    connectedEnvId = null
+                    _state.update { it.copy(phase = ConnectionPhase.DISCONNECTED) }
+                }
+            }
+        })
+
+        try {
+            withTimeoutOrNull(15_000) { opened.await() }
+                ?: throw IllegalStateException("建立实时 WebSocket 通道超时 (15s)")
+            webSocket = ws
+            currentClientId = conn.clientId
+            toHostGroup = hostGroup
+            isPassiveConnection = conn.passive
+
+            val joinAckIds = mutableListOf<Int>()
+            val joinAckDeferreds = mutableListOf<CompletableDeferred<Unit>>()
+            for ((k, group) in conn.groups) {
+                if (k != "to_host" && !k.contains("host")) {
+                    val ackId = ackIdGen.getAndIncrement()
+                    val ackDeferred = CompletableDeferred<Unit>()
+                    pendingAcks[ackId] = ackDeferred
+                    joinAckIds.add(ackId)
+                    joinAckDeferreds.add(ackDeferred)
+                    val joinMsg = buildJsonObject {
+                        put("type", "joinGroup")
+                        put("group", group)
+                        put("ackId", ackId)
+                    }.toString()
+                    ws.send(joinMsg)
+                }
+            }
+            if (joinAckDeferreds.isNotEmpty()) {
+                try {
+                    withTimeoutOrNull(4_000) { joinAckDeferreds.awaitAll() }
+                } finally {
+                    joinAckIds.forEach(pendingAcks::remove)
+                }
+            }
+            // Negotiate batch envelope support with the host so streaming deltas coalesce per tick
+            sendCapabilitiesBatch(ws, hostGroup)
+            return ws
+        } catch (t: Throwable) {
+            runCatching { ws.close(1000, "socket open failed") }
+            throw t
+        }
+    }
+
+    /**
+     * Attempts native Azure Web PubSub reliable WebSocket session recovery using
+     * `awps_connection_id` + `awps_reconnection_token` before falling back to REST `/reconnect` + HPKE.
+     */
+    internal suspend fun tryAwpsNativeResume(
+        env: EnvironmentInfo,
+        sessionUri: String,
+        chatUri: String
+    ): Boolean = connectMutex.withLock {
+        val connId = awpsConnectionId ?: return@withLock false
+        val reconnToken = awpsReconnectionToken ?: return@withLock false
+        val baseUrl = lastWsBaseUrl ?: return@withLock false
+        val subprotocol = lastWsSubprotocol ?: return@withLock false
+        val hostGroup = lastToHostGroup ?: return@withLock false
+        if (lastReconnectEnvId != env.id) return@withLock false
+
+        var ws: WebSocket? = null
+        try {
+            closeSocketInternal(preserveAwpsResume = true)
+            _state.update {
+                it.copy(
+                    phase = ConnectionPhase.CONNECTING,
+                    environmentName = env.name.ifBlank { env.hostname ?: env.id },
+                    connectionProgress = buildFastReconnectProgress(env.shortHostName),
+                    errorMessage = null
+                )
+            }
+            val sep = if (baseUrl.contains("?")) "&" else "?"
+            val resumeUrl = "$baseUrl${sep}awps_connection_id=${URLEncoder.encode(connId, "UTF-8")}" +
+                "&awps_reconnection_token=${URLEncoder.encode(reconnToken, "UTF-8")}"
+            val opened = CompletableDeferred<Unit>()
+            val req = Request.Builder()
+                .url(resumeUrl)
+                .header("Sec-WebSocket-Protocol", subprotocol)
+                .build()
+            ws = wsHttp.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    this@AhpSessionClient.webSocket = webSocket
+                    opened.complete(Unit)
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (this@AhpSessionClient.webSocket === webSocket) {
+                        handleIncomingFrame(webSocket, text)
+                    }
+                }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (!opened.isCompleted) opened.completeExceptionally(t)
+                    if (this@AhpSessionClient.webSocket === webSocket) {
+                        stopAhpKeepAliveTimer()
+                        failAllPending(t)
+                        this@AhpSessionClient.webSocket = null
+                        connectedEnvId = null
+                        _state.update {
+                            it.copy(
+                                phase = ConnectionPhase.ERROR,
+                                errorMessage = "连接断开: ${t.message ?: "网络异常"}"
+                            )
+                        }
+                    }
+                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (this@AhpSessionClient.webSocket === webSocket) {
+                        stopAhpKeepAliveTimer()
+                        if (code == 1008 || code in 4000..4999) {
+                            awpsConnectionId = null
+                            awpsReconnectionToken = null
+                        }
+                        failAllPending(IllegalStateException("WebSocket 已关闭 ($code)"))
+                        this@AhpSessionClient.webSocket = null
+                        connectedEnvId = null
+                        _state.update { it.copy(phase = ConnectionPhase.DISCONNECTED) }
+                    }
+                }
+            })
+            withTimeoutOrNull(8_000) { opened.await() }
+                ?: throw IllegalStateException("AWPS 原生恢复超时")
+            webSocket = ws
+            toHostGroup = hostGroup
+            currentClientId = lastReconnectClientId
+            connectedEnvId = env.id
+            currentSessionUri = sessionUri
+            currentChatUri = chatUri
+
+            // Verify end-to-end host liveness with a quick AHP `ping` RPC
+            rpcCall("ping", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 4_000)
+            startAhpKeepAliveTimer(60_000L)
+            _state.update {
+                it.copy(
+                    phase = ConnectionPhase.CONNECTED,
+                    sessionUri = sessionUri,
+                    chatUri = chatUri,
+                    connectionProgress = ConnectionProgress(),
+                    errorMessage = null
+                )
+            }
+            Log.i("AhpClient", "AWPS native reliable resume SUCCEEDED without HPKE round-trip!")
+            true
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w("AhpClient", "AWPS native resume unavailable (${t.message}), falling back to AHP reconnect")
+            awpsConnectionId = null
+            awpsReconnectionToken = null
+            runCatching { ws?.close(1000, "resume fallback") }
+            closeSocketInternal()
+            false
+        }
+    }
+
+    internal val _state = MutableStateFlow(LiveSessionState())
+    val state: StateFlow<LiveSessionState> = _state.asStateFlow()
+
+
+    @Volatile
+    internal var lastTrackedUserSendAck: PendingSendAck? = null
+
+
+    internal fun nextTrackedClientSeq(): Long {
+        val seq = clientSeqGen.getAndIncrement()
+        dispatchedSeqs.add(seq)
+        return seq
+    }
+
+
+    fun unsubscribeCurrent() {
+        cancelHistoryBackfill()
+        lastSubscription = null
+        closeChangeset()
+        currentChatUri?.let { uri ->
+            runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+        }
+        currentSessionUri?.let { uri ->
+            runCatching { withdrawActiveClient(uri) }
+            runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+        }
+        currentChatUri = null
+        currentSessionUri = null
+    }
+
+    fun disconnect() {
+        unsubscribeCurrent()
+        closeSocketInternal()
+        lastReconnectEnvId = null
+        lastReconnectClientId = null
+        lastAuthToken = null
+        lastAuthEnv = null
+        awpsConnectionId = null
+        awpsReconnectionToken = null
+        lastWsBaseUrl = null
+        lastWsSubprotocol = null
+        lastToHostGroup = null
+        lastSeenServerSeq.set(0L)
+        _state.value = LiveSessionState()
+    }
+
+    /**
+     * Sends an AWPS keepalive ping and awaits any inbound frame (e.g., `pong`) within [timeoutMs].
+     * Detects both EPIPE (`Broken pipe`) and silent NAT/mobile-carrier zombie half-open sockets.
+     */
+    suspend fun verifyConnectionAlive(timeoutMs: Long = 3_000L): Boolean {
+        val ws = webSocket ?: return false
+        val before = lastInboundFrameAtMs
+        val sent = runCatching { ws.send("""{"type":"ping"}""") }.getOrDefault(false)
+        if (!sent) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (webSocket !== ws) return false
+            if (lastInboundFrameAtMs > before) return true
+            kotlinx.coroutines.delay(150L)
+        }
+        return false
+    }
+
+    internal fun closeSocketInternal(preserveAwpsResume: Boolean = false) {
+        stopAhpKeepAliveTimer()
+        val ws = webSocket
+        webSocket = null
+        connectedEnvId = null
+        currentClientId = null
+        toHostGroup = null
+        currentSessionUri = null
+        currentChatUri = null
+        currentChangesetUri = null
+        isPassiveConnection = false
+        if (!preserveAwpsResume) {
+            awpsConnectionId = null
+            awpsReconnectionToken = null
+        }
+        dispatchedSeqs.clear()
+        reassembler.clear()
+        failAllPending(IllegalStateException("连接已重置"))
+        runCatching { ws?.close(1000, "client reset") }
+    }
+
+    internal fun failAllPending(t: Throwable) {
+        for ((_, deferred) in pendingRpcs) {
+            deferred.completeExceptionally(t)
+        }
+        pendingRpcs.clear()
+        for ((_, ack) in pendingAcks) {
+            ack.completeExceptionally(t)
+        }
+        pendingAcks.clear()
+    }
+
+    internal suspend fun tryReAuthenticateOn32007(): Boolean = reAuthMutex.withLock {
+        val token = lastAuthToken?.takeIf { it.isNotBlank() } ?: return@withLock false
+        val env = lastAuthEnv ?: return@withLock false
+        val challenge = lastAuthChallenge?.takeIf { it.isNotBlank() } ?: return@withLock false
+        val hpkeKey = env.findAuthHpkeKey() ?: return@withLock false
+        return@withLock runCatchingActive {
+            val sealedToken = HpkeSealer.sealAuthToken(
+                keyId = hpkeKey.keyId,
+                publicKeyBase64Url = hpkeKey.publicKey,
+                challenge = challenge,
+                oauthToken = token
+            )
+            rpcCallOnce(
+                "authenticate",
+                buildJsonObject {
+                    put("channel", "ahp-root://")
+                    put("resource", "https://api.github.com")
+                    put("token", sealedToken)
+                },
+                timeoutMs = 12_000
+            )
+            Log.i("AhpClient", "Transparently re-authenticated after RPC -32007")
+            true
+        }.getOrDefault(false)
+    }
+
+    internal suspend fun rpcCall(
+        method: String,
+        params: JsonObject,
+        timeoutMs: Long = 20_000
+    ): JsonElement {
+        return try {
+            rpcCallOnce(method, params, timeoutMs)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val isAuthExpired = t.message.orEmpty().contains("-32007") &&
+                method != "authenticate" &&
+                method != "initialize"
+            if (isAuthExpired && tryReAuthenticateOn32007()) {
+                rpcCallOnce(method, params, timeoutMs)
+            } else {
+                throw t
+            }
+        }
+    }
+
+    internal fun sendRpcEnvelopes(
+        ws: WebSocket,
+        group: String,
+        rpcPayload: JsonObject,
+        trackAcks: Boolean
+    ): List<Pair<Int, CompletableDeferred<Unit>>>? {
+        val envelopes = runCatching { ChunkEncoder.encode(rpcPayload) }.getOrElse { err ->
+            Log.e("AhpClient", "Failed to encode outbound payload: ${err.message}")
+            return null
+        }
+        if (envelopes.size > 1) {
+            Log.d("AhpClient", "Chunking large outbound RPC into ${envelopes.size} AWPS frames")
+        }
+        val tracked = mutableListOf<Pair<Int, CompletableDeferred<Unit>>>()
+        for (env in envelopes) {
+            val ackId = ackIdGen.getAndIncrement()
+            val deferred = if (trackAcks) {
+                CompletableDeferred<Unit>().also { pendingAcks[ackId] = it }
+            } else null
+            val frame = buildJsonObject {
+                put("type", "sendToGroup")
+                put("group", group)
+                put("ackId", ackId)
+                put("dataType", "json")
+                put("noEcho", true)
+                put("data", env)
+            }.toString()
+            if (!ws.send(frame)) {
+                if (deferred != null) pendingAcks.remove(ackId)
+                for ((prevAckId, _) in tracked) pendingAcks.remove(prevAckId)
+                return null
+            }
+            if (deferred != null) {
+                tracked.add(ackId to deferred)
+            }
+        }
+        return tracked
+    }
+
+    internal suspend fun rpcCallOnce(
+        method: String,
+        params: JsonObject,
+        timeoutMs: Long = 20_000
+    ): JsonElement {
+        val ws = webSocket ?: throw IllegalStateException("WebSocket 未连接")
+        val group = toHostGroup ?: throw IllegalStateException("缺少 to_host 分组")
+        val id = rpcIdGen.getAndIncrement()
+        val deferred = CompletableDeferred<JsonElement>()
+        pendingRpcs[id] = deferred
+
+        val rpcObj = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("id", id)
+            put("method", method)
+            put("params", params)
+        }
+
+        if (sendRpcEnvelopes(ws, group, rpcObj, trackAcks = false) == null) {
+            pendingRpcs.remove(id)
+            throw IllegalStateException("发送 RPC 请求失败: $method")
+        }
+
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: throw IllegalStateException("宿主机响应超时 ($method, ${timeoutMs / 1000}s)")
+        } finally {
+            pendingRpcs.remove(id)
+        }
+    }
+
+    internal fun rpcNotify(method: String, params: JsonObject): Boolean {
+        val ws = webSocket ?: return false
+        val group = toHostGroup ?: return false
+        val rpcObj = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("method", method)
+            put("params", params)
+        }
+        return sendRpcEnvelopes(ws, group, rpcObj, trackAcks = false) != null
+    }
+
+    internal fun rpcNotifyWithAck(
+        method: String,
+        params: JsonObject
+    ): List<Pair<Int, CompletableDeferred<Unit>>>? {
+        val ws = webSocket ?: return null
+        val group = toHostGroup ?: return null
+        val rpcObj = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("method", method)
+            put("params", params)
+        }
+        return sendRpcEnvelopes(ws, group, rpcObj, trackAcks = true)?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun handleIncomingFrame(ws: WebSocket, raw: String) {
+        lastInboundFrameAtMs = System.currentTimeMillis()
+        val frame = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+
+        // Reliable Web PubSub sequence acknowledgment
+        val seqId = frame["sequenceId"]?.jsonPrimitive?.longOrNull
+        if (seqId != null) {
+            val ack = buildJsonObject {
+                put("type", "sequenceAck")
+                put("sequenceId", seqId)
+            }.toString()
+            ws.send(ack)
+        }
+
+        when (frame["type"]?.jsonPrimitive?.contentOrNull) {
+            "ack" -> {
+                val ackId = frame["ackId"]?.jsonPrimitive?.intOrNull
+                if (ackId != null) {
+                    val deferred = pendingAcks.remove(ackId)
+                    if (deferred != null) {
+                        val ok = frame["success"]?.jsonPrimitive?.booleanOrNull != false
+                        if (ok) {
+                            deferred.complete(Unit)
+                        } else {
+                            val errMsg = (frame["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                                ?: "AWPS 分组订阅被拒绝"
+                            deferred.completeExceptionally(IllegalStateException(errMsg))
+                        }
+                    }
+                }
+            }
+            "message" -> {
+                val data = frame["data"] as? JsonObject ?: return
+                handleEnvelope(data)
+            }
+            "system" -> {
+                val event = frame["event"]?.jsonPrimitive?.contentOrNull
+                if (event == "connected") {
+                    val connId = frame["connectionId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val reconnTok = frame["reconnectionToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    if (connId != null && reconnTok != null) {
+                        awpsConnectionId = connId
+                        awpsReconnectionToken = reconnTok
+                        Log.d("AhpClient", "Captured AWPS reliable resume token (connectionId=$connId)")
+                    }
+                }
+            }
+            "disconnected", "closed", "close" -> {
+                val msg = frame["message"]?.jsonPrimitive?.contentOrNull
+                    ?: frame["reason"]?.jsonPrimitive?.contentOrNull
+                    ?: "宿主机主动断开中继连接"
+                handleHostRelayClosed(msg)
+            }
+            else -> {
+                val frameType = frame["type"]?.jsonPrimitive?.contentOrNull
+                if (frameType != "pong") {
+                    Log.w("AhpClient", "Unhandled AWPS frame type=$frameType keys=${frame.keys}")
+                }
+            }
+        }
+    }
+
+    private fun handleHostRelayClosed(reason: String) {
+        Log.w("AhpClient", "Host relay closed: $reason")
+        connectedEnvId = null
+        failAllPending(RelayClosedException("宿主机主动断开实时通道: $reason"))
+        if (_state.value.phase == ConnectionPhase.CONNECTED) {
+            _state.update {
+                it.copy(
+                    phase = ConnectionPhase.DISCONNECTED,
+                    errorMessage = "宿主机主动断开实时通道: $reason"
+                )
+            }
+        }
+    }
+
+    private fun handleEnvelope(envelope: JsonObject) {
+        when (val kind = envelope["kind"]?.jsonPrimitive?.contentOrNull) {
+            "message" -> {
+                (envelope["data"] as? JsonObject)?.let(::handleJsonRpc)
+            }
+            "batch" -> {
+                val list = (envelope["items"] as? JsonArray)
+                    ?: (envelope["messages"] as? JsonArray)
+                    ?: return
+                // Coalesce consecutive live chat actions in the same batch into a single atomic StateFlow update
+                val pendingChatBatch = mutableListOf<Pair<JsonObject, JsonObject>>()
+                fun flushChatBatch() {
+                    if (pendingChatBatch.isEmpty()) return
+                    applyChatActionsBatch(pendingChatBatch)
+                    pendingChatBatch.clear()
+                }
+                for (item in list) {
+                    val obj = item as? JsonObject ?: continue
+                    val rpc = if (obj["kind"]?.jsonPrimitive?.contentOrNull == "message") {
+                        obj["data"] as? JsonObject
+                    } else if (!obj.containsKey("kind")) {
+                        obj
+                    } else null
+
+                    val method = rpc?.get("method")?.jsonPrimitive?.contentOrNull
+                    val params = rpc?.get("params") as? JsonObject
+                    val channel = params?.get("channel")?.jsonPrimitive?.contentOrNull
+                    val action = params?.get("action") as? JsonObject
+                    val rejectionReason = params?.get("rejectionReason")?.jsonPrimitive?.contentOrNull
+                    if ((method == "dispatchAction" || method == "action") &&
+                        params != null &&
+                        action != null &&
+                        rejectionReason.isNullOrBlank() &&
+                        channel != null &&
+                        channel == currentChatUri
+                    ) {
+                        updateServerSeq(params["serverSeq"]?.jsonPrimitive?.longOrNull)
+                        AhpParser.releaseAcceptedClientSeq(
+                            params = params,
+                            localClientId = currentClientId,
+                            trackedClientSeqs = dispatchedSeqs
+                        )
+                        pendingChatBatch.add(params to action)
+                    } else {
+                        flushChatBatch()
+                        if (obj.containsKey("kind")) handleEnvelope(obj)
+                        else handleJsonRpc(obj)
+                    }
+                }
+                flushChatBatch()
+            }
+            "chunk" -> {
+                val seq = envelope["seq"]?.jsonPrimitive?.intOrNull
+                    ?: envelope["index"]?.jsonPrimitive?.intOrNull
+                val total = envelope["total"]?.jsonPrimitive?.intOrNull
+                if (seq != null && total != null && total > 1 && _state.value.phase == ConnectionPhase.CONNECTING) {
+                    _state.update { s ->
+                        s.copy(
+                            connectionProgress = s.connectionProgress.updateActiveDetail(
+                                "接收快照分片 ${seq + 1}/$total"
+                            )
+                        )
+                    }
+                }
+                val assembled = reassembler.acceptChunk(envelope) as? JsonObject ?: return
+                if (assembled.containsKey("kind")) handleEnvelope(assembled)
+                else handleJsonRpc(assembled)
+            }
+            "host_offline" -> {
+                val envId = envelope["environment_id"]?.jsonPrimitive?.contentOrNull
+                    ?: connectedEnvId.orEmpty()
+                Log.w("AhpClient", "Host went offline: envId=$envId status=${envelope["status"]}")
+                if (envId.isNotBlank()) {
+                    _hostStatusEvents.tryEmit(HostStatusEvent(envId, isOnline = false))
+                }
+                handleHostRelayClosed("宿主机已离线")
+                closeSocketInternal()
+            }
+            "host_online" -> {
+                val envId = envelope["environment_id"]?.jsonPrimitive?.contentOrNull
+                    ?: connectedEnvId.orEmpty()
+                Log.i("AhpClient", "Host came online: envId=$envId")
+                if (envId.isNotBlank()) {
+                    _hostStatusEvents.tryEmit(HostStatusEvent(envId, isOnline = true))
+                }
+            }
+            "closed", "close", "relay_closed", "host_closed", "disconnect", "disconnected" -> {
+                val reason = envelope["reason"]?.jsonPrimitive?.contentOrNull
+                    ?: envelope["message"]?.jsonPrimitive?.contentOrNull
+                    ?: "连接已由宿主机关闭"
+                handleHostRelayClosed(reason)
+            }
+            else -> {
+                Log.w("AhpClient", "Unhandled envelope kind=$kind keys=${envelope.keys}")
+            }
+        }
+    }
+
+    private fun handleJsonRpc(msg: JsonObject) {
+        val id = msg["id"]?.jsonPrimitive?.intOrNull
+        if (id != null) {
+            val deferred = pendingRpcs.remove(id) ?: return
+            val err = msg["error"] as? JsonObject
+            if (err != null) {
+                val code = err["code"]?.jsonPrimitive?.intOrNull ?: -1
+                val errMsg = err["message"]?.jsonPrimitive?.contentOrNull ?: "RPC Error"
+                deferred.completeExceptionally(IllegalStateException("RPC $code: $errMsg"))
+            } else {
+                deferred.complete(msg["result"] ?: buildJsonObject {})
+            }
+            return
+        }
+
+        val method = msg["method"]?.jsonPrimitive?.contentOrNull ?: return
+        if (method == "dispatchAction" || method == "action") {
+            val params = msg["params"] as? JsonObject ?: return
+            handleActionParams(params)
+        }
+    }
+
+    private fun applyChatActionsBatch(batch: List<Pair<JsonObject, JsonObject>>) {
+        if (batch.isEmpty()) return
+        val actions = batch.map { it.second }
+        _state.update { s ->
+            val nextTurns = AhpParser.reduceActionsBatch(s.turns, actions)
+            var nextPending = s.pendingMessages
+            var shouldClearStaleError = false
+            var nextActivity = s.activityStatus
+            var nextCompaction = s.compaction
+            var nextUsage = s.usageInfo
+            var nextBgWork = s.backgroundWork
+            var nextTitle = s.sessionTitle
+            var nextRemoteDraft = s.remoteDraftText
+
+            for ((params, action) in batch) {
+                val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                nextPending = AhpParser.reducePendingMessages(nextPending, action)
+                if (!isPassiveConnection &&
+                    s.phase == ConnectionPhase.CONNECTED &&
+                    actionType in setOf("chat/turnStarted", "chat/turnComplete", "chat/pendingMessageSet")
+                ) {
+                    shouldClearStaleError = true
+                }
+                when (actionType) {
+                    "chat/usage" -> {
+                        val uObj = (action["usage"] as? JsonObject) ?: (action["usageInfo"] as? JsonObject) ?: action
+                        AhpParser.parseUsageInfo(uObj)?.let { nextUsage = it }
+                    }
+                    "chat/backgroundWorkSet" -> {
+                        val workObj = (action["work"] as? JsonObject) ?: action
+                        AhpParser.parseBackgroundWorkItem(workObj)?.let { item ->
+                            nextBgWork = nextBgWork.filterNot { it.id == item.id } + item
+                        }
+                    }
+                    "chat/backgroundWorkRemoved" -> {
+                        val removeId = action["workId"]?.jsonPrimitive?.contentOrNull
+                            ?: action["id"]?.jsonPrimitive?.contentOrNull
+                            ?: (action["work"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+                        if (!removeId.isNullOrBlank()) {
+                            nextBgWork = nextBgWork.filterNot { it.id == removeId }
+                        }
+                    }
+                    "chat/activityChanged" -> {
+                        val (label, compactingSignal) = AhpParser.parseActivitySignal(action["activity"])
+                        nextActivity = label
+                        nextCompaction = when (compactingSignal) {
+                            true -> nextCompaction.copy(
+                                isCompacting = true,
+                                detail = label.ifBlank { nextCompaction.detail },
+                                summaryNotice = null
+                            )
+                            false -> if (nextCompaction.isCompacting) {
+                                nextCompaction.copy(
+                                    isCompacting = false,
+                                    detail = "",
+                                    summaryNotice = nextCompaction.summaryNotice ?: "已完成对话压缩"
+                                )
+                            } else nextCompaction
+                            null -> nextCompaction
+                        }
+                    }
+                    "chat/draftChanged" -> {
+                        val originClientId = (params["origin"] as? JsonObject)?.get("clientId")?.jsonPrimitive?.contentOrNull
+                        if (originClientId.isNullOrBlank() || originClientId != currentClientId) {
+                            val draftText = AhpParser.parseChatDraftText(action)
+                            nextRemoteDraft = draftText?.takeIf { it.isNotBlank() }
+                        }
+                    }
+                    "chat/titleChanged" -> {
+                        val chatTitle = action["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (
+                            io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(nextTitle) &&
+                            !io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(chatTitle)
+                        ) {
+                            nextTitle = chatTitle
+                        }
+                    }
+                }
+            }
+            s.copy(
+                sessionTitle = nextTitle,
+                turns = nextTurns,
+                pendingMessages = nextPending,
+                activityStatus = nextActivity,
+                compaction = nextCompaction,
+                usageInfo = nextUsage,
+                backgroundWork = nextBgWork,
+                remoteDraftText = nextRemoteDraft,
+                errorMessage = if (shouldClearStaleError) null else s.errorMessage
+            )
+        }
+    }
+
+    internal fun handleActionParams(params: JsonObject) {
+        updateServerSeq(params["serverSeq"]?.jsonPrimitive?.longOrNull)
+        val channel = params["channel"]?.jsonPrimitive?.contentOrNull ?: return
+        val action = params["action"] as? JsonObject ?: return
+        val rejectionReason = params["rejectionReason"]?.jsonPrimitive?.contentOrNull
+
+        if (!rejectionReason.isNullOrBlank()) {
+            val isOurs = AhpParser.isRejectionFromClient(
+                params = params,
+                localClientId = currentClientId,
+                trackedClientSeqs = dispatchedSeqs
+            )
+            if (!isOurs) return
+
+            val friendlyReason = if (rejectionReason.contains("passive", ignoreCase = true)) {
+                "当前 Token 被企业远程控制策略限制为只读（passive），无法发送回复。请退出后改用电脑浏览器授权，或粘贴电脑端 gh auth token 登录。"
+            } else {
+                "宿主机拒绝了该操作: $rejectionReason"
+            }
+            _state.update { s ->
+                s.copy(
+                    turns = if (channel == currentChatUri) {
+                        AhpParser.rollbackRejectedAction(s.turns, action)
+                    } else {
+                        s.turns
+                    },
+                    pendingMessages = if (channel == currentChatUri) {
+                        AhpParser.rollbackRejectedPendingMessage(s.pendingMessages, action)
+                    } else {
+                        s.pendingMessages
+                    },
+                    errorMessage = friendlyReason
+                )
+            }
+            return
+        }
+
+        AhpParser.releaseAcceptedClientSeq(
+            params = params,
+            localClientId = currentClientId,
+            trackedClientSeqs = dispatchedSeqs
+        )
+
+        val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (actionType in setOf(
+                "session/metaChanged",
+                "session/activityChanged",
+                "chat/activityChanged",
+                "chat/pendingMessageSet",
+                "chat/pendingMessageRemoved",
+                "chat/toolCallReady",
+                "chat/toolCallConfirmed",
+                "chat/toolCallResultConfirmed",
+                "chat/toolCallAuthRequired",
+                "chat/toolCallAuthResolved",
+                "chat/inputRequested",
+                "chat/inputAnswerChanged",
+                "chat/inputCompleted",
+                "chat/truncated",
+                "chat/backgroundWorkSet",
+                "chat/backgroundWorkRemoved",
+                "session/mcpServerStateChanged",
+                "session/workingDirectoryReplaced"
+            )
+        ) {
+            Log.d("AhpClient", "action[$actionType] keys=${action.keys} payload=${action.toString().take(360)}")
+        }
+
+        if (channel == currentChatUri) {
+            applyChatActionsBatch(listOf(params to action))
+        } else if (channel == currentSessionUri) {
+            when (actionType) {
+                "session/titleChanged" -> {
+                    val newTitle = action["title"]?.jsonPrimitive?.contentOrNull
+                    if (!newTitle.isNullOrBlank()) {
+                        _state.update { it.copy(sessionTitle = newTitle) }
+                    }
+                }
+                "session/configChanged" -> {
+                    val key = action["key"]?.jsonPrimitive?.contentOrNull
+                    val value = action["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (key != null) {
+                        _state.update { s ->
+                            when (key) {
+                                "mode" -> s.copy(sessionMode = value)
+                                "approvalMode" -> s.copy(approvalMode = value)
+                                "effectiveApprovalMode" -> s.copy(effectiveApprovalMode = value)
+                                else -> s
+                            }
+                        }
+                    }
+                }
+                "session/activityChanged" -> {
+                    val (label, compactingSignal) = AhpParser.parseActivitySignal(action["activity"])
+                    _state.update { s ->
+                        val nextCompaction = when (compactingSignal) {
+                            true -> s.compaction.copy(
+                                isCompacting = true,
+                                detail = label.ifBlank { s.compaction.detail },
+                                summaryNotice = null
+                            )
+                            false -> if (s.compaction.isCompacting) {
+                                s.compaction.copy(
+                                    isCompacting = false,
+                                    detail = "",
+                                    summaryNotice = s.compaction.summaryNotice ?: "已完成对话压缩"
+                                )
+                            } else s.compaction
+                            null -> s.compaction
+                        }
+                        s.copy(activityStatus = label, compaction = nextCompaction)
+                    }
+                }
+                "session/metaChanged", "session/usageChanged" -> {
+                    val (hasUsage, usageEl) = AhpParser.extractMetaValue(action, "copilot.usageInfo")
+                    val usageObj = (usageEl as? JsonObject) ?: (action["usageInfo"] as? JsonObject)
+                    val (hasCompaction, compactionEl) = AhpParser.extractMetaValue(action, "copilot.compaction")
+                    val (hasProjStopped, projStoppedEl) = AhpParser.extractMetaValue(action, "copilot.projectionStopped")
+                    val (hasModelFailure, modelFailureEl) = AhpParser.extractMetaValue(action, "copilot.modelCallFailure")
+                    val (hasAutoRes, autoResEl) = AhpParser.extractMetaValue(action, "copilot.autoModeResolution")
+                    val (hasAutoTierFail, autoTierFailEl) = AhpParser.extractMetaValue(action, "copilot.autoTierSwitchFailure")
+                    val (hasCheckpoints, checkpointsEl) = AhpParser.extractMetaValue(action, "copilot.checkpoints")
+                    val (hasGithubRefs, githubRefsEl) = AhpParser.extractMetaValue(action, "copilot.githubReferences")
+                    val (hasConsumedSteering, consumedSteeringEl) = AhpParser.extractMetaValue(action, "copilot.consumedSteeringId")
+                    val (hasBgHint, bgHintEl) = AhpParser.extractMetaValue(action, "copilot.backgroundTasksHint")
+                    _state.update { s ->
+                        var nextUsage = s.usageInfo
+                        var nextCompaction = s.compaction
+                        val nextProjStopped = if (hasProjStopped) AhpParser.parseProjectionStopped(projStoppedEl) else s.projectionStoppedReason
+                        val nextModelFailure = if (hasModelFailure) AhpParser.parseModelCallFailure(modelFailureEl) else s.modelCallFailure
+                        val nextAutoRes = if (hasAutoRes) AhpParser.parseAutoModeResolution(autoResEl) else s.autoModeResolution
+                        val nextAutoTierFail = if (hasAutoTierFail) AhpParser.parseAutoTierSwitchFailure(autoTierFailEl) else s.autoTierFailure
+                        val nextCheckpoints = if (hasCheckpoints) {
+                            val parsed = AhpParser.parseCheckpoints(checkpointsEl)
+                            val byNum = s.checkpoints.associateBy { it.number }
+                            parsed.map { cp -> byNum[cp.number]?.content?.let { cp.copy(content = it) } ?: cp }
+                        } else s.checkpoints
+                        val nextGithubRefs = if (hasGithubRefs) AhpParser.parseGitHubReferences(githubRefsEl) else s.githubReferences
+                        val consumedId = if (hasConsumedSteering) (consumedSteeringEl as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } else null
+                        val nextPending = if (consumedId != null) s.pendingMessages.filterNot { it.id == consumedId } else s.pendingMessages
+                        val nextSteeringNotice = if (consumedId != null) "插队引导已被模型读取" else s.steeringConsumedNotice
+                        val nextBgHintCount = if (hasBgHint) AhpParser.parseBackgroundTasksHintCount(bgHintEl) else s.backgroundTaskHintCount
+
+                        if (hasCompaction) {
+                            nextCompaction = AhpParser.parseCompactionStatus(compactionEl, prev = nextCompaction)
+                        }
+
+                        if (hasUsage || usageObj != null) {
+                            val parsedUsage = AhpParser.parseUsageInfo(usageObj)
+                            if (parsedUsage != null && parsedUsage.tokenLimit > 0L) {
+                                val prevTokens = s.usageInfo?.currentTokens ?: 0L
+                                val current = parsedUsage.currentTokens
+                                if (prevTokens >= 25_000L && current > 0L && prevTokens - current >= 15_000L && current <= (prevTokens * 72L) / 100L) {
+                                    val notice = "已完成对话压缩（${AhpParser.formatCompactTokens(prevTokens)} → ${AhpParser.formatCompactTokens(current)} tokens）"
+                                    nextCompaction = nextCompaction.copy(
+                                        isCompacting = false,
+                                        detail = "",
+                                        preTokens = prevTokens,
+                                        postTokens = current,
+                                        summaryNotice = notice
+                                    )
+                                }
+                                nextUsage = parsedUsage
+                            }
+                        }
+                        s.copy(
+                            usageInfo = nextUsage,
+                            autoModeResolution = nextAutoRes,
+                            autoTierFailure = nextAutoTierFail,
+                            checkpoints = nextCheckpoints,
+                            githubReferences = nextGithubRefs,
+                            pendingMessages = nextPending,
+                            steeringConsumedNotice = nextSteeringNotice,
+                            backgroundTaskHintCount = nextBgHintCount,
+                            compaction = nextCompaction,
+                            projectionStoppedReason = nextProjStopped,
+                            modelCallFailure = nextModelFailure
+                        )
+                    }
+                }
+                "session/inputNeededSet" -> {
+                    val reqObj = (action["request"] as? JsonObject) ?: action
+                    val alert = AhpParser.parseInputNeededAlert(reqObj)
+                    if (alert != null) {
+                        _state.update { s ->
+                            val next = s.inputNeededAlerts.filterNot { it.id == alert.id } + alert
+                            s.copy(inputNeededAlerts = next)
+                        }
+                    }
+                }
+                "session/inputNeededRemoved" -> {
+                    val id = action["id"]?.jsonPrimitive?.contentOrNull
+                        ?: action["requestId"]?.jsonPrimitive?.contentOrNull
+                        ?: (action["request"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+                    if (!id.isNullOrBlank()) {
+                        _state.update { s ->
+                            s.copy(inputNeededAlerts = s.inputNeededAlerts.filterNot { it.id == id })
+                        }
+                    }
+                }
+                "session/mcpServerStateChanged" -> {
+                    _state.update { s ->
+                        s.copy(mcpServers = AhpParser.applyMcpServerStateChanged(s.mcpServers, action))
+                    }
+                }
+                "session/workingDirectoryReplaced" -> {
+                    val replacement = action["replacement"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (replacement.isNotBlank()) {
+                        val cleaned = replacement
+                            .removePrefix("file:///")
+                            .removePrefix("file://")
+                            .replace("%20", " ")
+                        _state.update { s -> s.copy(workingDirectory = cleaned) }
+                    }
+                }
+                "session/changesChanged", "session/chatChangesChanged" -> {
+                    val ch = (action["changes"] as? JsonObject) ?: action
+                    val add = ch["additions"]?.jsonPrimitive?.intOrNull
+                    val del = ch["deletions"]?.jsonPrimitive?.intOrNull
+                    val files = ch["files"]?.jsonPrimitive?.intOrNull
+                    if (add != null || del != null || files != null) {
+                        _state.update {
+                            it.copy(
+                                changes = SessionChangesSummary(
+                                    additions = add ?: 0,
+                                    deletions = del ?: 0,
+                                    files = files ?: 0
+                                )
+                            )
+                        }
+                    }
+                }
+                "session/changesetsChanged" -> {
+                    val list = AhpParser.parseChangesetDescriptors(action["changesets"] as? JsonArray)
+                    _state.update { it.copy(changesets = list) }
+                }
+                "session/activeClientSet" -> {
+                    val clientObj = (action["activeClient"] as? JsonObject) ?: return
+                    val id = clientObj["clientId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return
+                    val displayName = clientObj["displayName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val info = ActiveClientInfo(clientId = id, displayName = displayName)
+                    _state.update { s ->
+                        val next = s.activeClients.filterNot { it.clientId == id } + info
+                        s.copy(activeClients = next)
+                    }
+                }
+                "session/activeClientRemoved" -> {
+                    val id = action["clientId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return
+                    _state.update { s ->
+                        s.copy(activeClients = s.activeClients.filterNot { it.clientId == id })
+                    }
+                }
+            }
+        } else if (channel == "ahp-root://") {
+            if (actionType == "root/activeSessionsChanged") {
+                val envId = connectedEnvId ?: lastReconnectEnvId
+                if (!envId.isNullOrBlank()) {
+                    val uris = AhpParser.parseActiveSessionUris(action["activeSessions"] as? JsonArray)
+                    _state.update { s ->
+                        s.copy(hostActiveSessionUris = s.hostActiveSessionUris + (envId to uris))
+                    }
+                }
+            }
+        } else if (channel == currentChangesetUri && actionType.startsWith("changeset/")) {
+            _state.update { s ->
+                s.copy(changesetViewer = AhpParser.reduceChangesetAction(s.changesetViewer, action))
+            }
+        }
+    }
+}

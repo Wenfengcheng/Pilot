@@ -1,0 +1,1468 @@
+package io.github.rinceyuan.pilot.ui.chat
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import androidx.core.net.toUri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LaptopMac
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetOperationInfo
+import io.github.rinceyuan.pilot.data.ChangesetViewerState
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatInputRequest
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.ConnectStepState
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.ConnectionProgress
+import io.github.rinceyuan.pilot.data.PendingChatMessage
+import io.github.rinceyuan.pilot.data.PendingImageAttachment
+import io.github.rinceyuan.pilot.data.RemoteFileContent
+import io.github.rinceyuan.pilot.data.SessionPlanState
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.network.AhpParser
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.network.LiveSessionState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import io.github.rinceyuan.pilot.data.SessionAttention
+import io.github.rinceyuan.pilot.ui.GhColors
+
+@Composable
+internal fun TurnItem(
+    turn: ChatTurn,
+    isLandscape: Boolean = false,
+    isCompacting: Boolean = false,
+    isLiveConnected: Boolean = false,
+    canResumeTurn: Boolean = false,
+    onResumeTurn: () -> Unit = {},
+    onConfirmToolCall: (String, Boolean, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
+    onConfirmToolCallResult: (String, Boolean) -> Unit = { _, _ -> },
+    onLoadFullToolOutput: (String, String) -> Unit = { _, _ -> },
+    onCompleteInputRequest: (String, String, Map<String, ChatInputAnswerPayload>) -> Unit = { _, _, _ -> },
+    onRejectPlanWithFeedback: (String, String) -> Unit = { _, _ -> }
+) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp)) {
+        // User bubble (right-aligned)
+        if (turn.userText.isNotBlank() || turn.attachmentLabels.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    color = GhColors.UserBubble,
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+                    modifier = Modifier.widthIn(max = if (isLandscape) 560.dp else 310.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            horizontal = if (isLandscape) 12.dp else 14.dp,
+                            vertical = if (isLandscape) 7.dp else 10.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (turn.userText.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    text = turn.userText,
+                                    color = GhColors.TextPrimary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                        if (turn.attachmentLabels.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                turn.attachmentLabels.forEach { label ->
+                                    Surface(
+                                        color = GhColors.Bg.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Image,
+                                                contentDescription = null,
+                                                tint = GhColors.TextPrimary,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = label.take(24),
+                                                fontSize = 10.5.sp,
+                                                color = GhColors.TextPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Assistant response parts
+        for (part in turn.parts) {
+            when (part) {
+                is ChatPart.Reasoning -> if (part.content.isNotBlank()) ReasoningCard(part)
+                is ChatPart.ToolCall -> if (AhpParser.isTaskCompleteTool(part)) {
+                    TaskCompleteBubble(part)
+                } else {
+                    ToolCallCard(
+                        part = part,
+                        isLiveConnected = isLiveConnected,
+                        onConfirmToolCall = { approved, optionId, editedInput, suggestion ->
+                            onConfirmToolCall(part.id, approved, optionId, editedInput, suggestion)
+                        },
+                        onConfirmToolCallResult = { approved ->
+                            onConfirmToolCallResult(part.id, approved)
+                        },
+                        onLoadFullOutput = { uri ->
+                            onLoadFullToolOutput(part.id, uri)
+                        }
+                    )
+                }
+                is ChatPart.InputRequest -> InputRequestCard(
+                    request = part.request,
+                    isLiveConnected = isLiveConnected,
+                    onComplete = { response, answers ->
+                        onCompleteInputRequest(part.request.id, response, answers)
+                    },
+                    onRejectPlanWithFeedback = { fb ->
+                        onRejectPlanWithFeedback(part.request.id, fb)
+                    }
+                )
+                is ChatPart.Markdown -> AssistantMarkdownBubble(part.content)
+            }
+        }
+
+        if (turn.isActive) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = if (isCompacting) GhColors.Yellow else GhColors.Primary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isCompacting) "正在压缩对话历史..." else "Copilot 正在执行...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isCompacting) GhColors.Yellow else GhColors.Primary
+                )
+            }
+        } else if (canResumeTurn) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+            ) {
+                Text(
+                    text = if (turn.state == "cancelled") "该轮次已中断" else "该轮次异常停止",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GhColors.Yellow
+                )
+                OutlinedButton(
+                    onClick = onResumeTurn,
+                    border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = GhColors.Primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text("继续恢复", fontSize = 11.5.sp, color = GhColors.Primary)
+                }
+            }
+        } else if (turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {
+            val durLabel = turn.durationMs?.takeIf { it > 0L }?.let { ms ->
+                if (ms >= 60_000L) String.format(java.util.Locale.US, "%dm%ds", ms / 60_000L, (ms % 60_000L) / 1000L)
+                else String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
+            }
+            val metaText = listOfNotNull(durLabel, turn.modelId?.takeIf { it.isNotBlank() }).joinToString(" · ")
+            if (metaText.isNotBlank()) {
+                Text(
+                    text = metaText,
+                    fontSize = 10.sp,
+                    color = GhColors.TextSecondary.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReasoningCard(part: ChatPart.Reasoning) {
+    var expanded by remember(part.id) { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+        colors = CardDefaults.cardColors(containerColor = GhColors.Surface),
+        border = BorderStroke(1.dp, GhColors.Border),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Psychology,
+                    contentDescription = null,
+                    tint = GhColors.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "思考过程 (${part.content.length} 字)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GhColors.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = GhColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                SelectionContainer {
+                    Text(
+                        text = part.content,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhColors.TextSecondary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolCallCard(
+    part: ChatPart.ToolCall,
+    isLiveConnected: Boolean = false,
+    onConfirmToolCall: (Boolean, String?, String?, String?) -> Unit = { _, _, _, _ -> },
+    onConfirmToolCallResult: (Boolean) -> Unit = {},
+    onLoadFullOutput: (String) -> Unit = {}
+) {
+    val needsApproval = part.status == ToolCallStatus.PENDING_CONFIRMATION ||
+        part.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION
+    val needsAuth = part.status == ToolCallStatus.AUTH_REQUIRED
+    var expanded by remember(part.id) { mutableStateOf(needsApproval || needsAuth) }
+    var editingInput by remember(part.id) { mutableStateOf(false) }
+    var editedInputText by remember(part.id, part.input) { mutableStateOf(part.input) }
+    var showingDenySuggestion by remember(part.id) { mutableStateOf(false) }
+    var denySuggestionText by remember(part.id) { mutableStateOf("") }
+    LaunchedEffect(needsApproval, needsAuth) {
+        if (needsApproval || needsAuth) expanded = true
+    }
+
+    val statusIcon = when (part.status) {
+        ToolCallStatus.COMPLETED -> Icons.Default.CheckCircle
+        ToolCallStatus.FAILED, ToolCallStatus.CANCELLED -> Icons.Default.Error
+        ToolCallStatus.PENDING_CONFIRMATION,
+        ToolCallStatus.PENDING_RESULT_CONFIRMATION,
+        ToolCallStatus.AUTH_REQUIRED -> Icons.Default.GppMaybe
+        ToolCallStatus.RUNNING -> Icons.Default.Build
+    }
+    val statusColor = when (part.status) {
+        ToolCallStatus.COMPLETED -> GhColors.Green
+        ToolCallStatus.FAILED -> GhColors.Red
+        ToolCallStatus.CANCELLED -> GhColors.TextSecondary
+        ToolCallStatus.PENDING_CONFIRMATION,
+        ToolCallStatus.PENDING_RESULT_CONFIRMATION,
+        ToolCallStatus.AUTH_REQUIRED -> GhColors.Yellow
+        ToolCallStatus.RUNNING -> GhColors.Yellow
+    }
+    val statusTag = when (part.status) {
+        ToolCallStatus.PENDING_CONFIRMATION -> "待审批"
+        ToolCallStatus.PENDING_RESULT_CONFIRMATION -> "待放行结果"
+        ToolCallStatus.AUTH_REQUIRED -> "需授权"
+        ToolCallStatus.CANCELLED -> "已取消"
+        else -> null
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+        colors = CardDefaults.cardColors(
+            containerColor = if (needsApproval || needsAuth) {
+                GhColors.Yellow.copy(alpha = 0.08f)
+            } else {
+                GhColors.SurfaceVariant.copy(alpha = 0.65f)
+            }
+        ),
+        border = BorderStroke(
+            width = if (needsApproval || needsAuth) 1.2.dp else 1.dp,
+            color = if (needsApproval || needsAuth) GhColors.Yellow.copy(alpha = 0.6f) else GhColors.Border
+        ),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (part.status == ToolCallStatus.RUNNING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = GhColors.Yellow
+                    )
+                } else {
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = part.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = GhColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (statusTag != null) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                color = statusColor.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = statusTag,
+                                    fontSize = 10.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColor,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    val subtitle = part.confirmationTitle.ifBlank { part.intention }
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (needsApproval) GhColors.TextPrimary else GhColors.TextSecondary,
+                            maxLines = if (expanded) 4 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = GhColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            if (needsAuth) {
+                Text(
+                    text = part.authDescription.ifBlank { "此工具需要授权，请在电脑端完成授权认证后继续。" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.Yellow,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    if (part.input.isNotBlank()) {
+                        Text("参数:", style = MaterialTheme.typography.labelSmall, color = GhColors.Primary)
+                        SelectionContainer {
+                            Text(
+                                text = part.input.take(1000),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = GhColors.TextSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(GhColors.Bg, RoundedCornerShape(6.dp))
+                                    .padding(8.dp)
+                            )
+                        }
+                    }
+                    if (part.subagentSummary.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            color = GhColors.Primary.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "子代理：${part.subagentSummary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhColors.Primary,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                    if (part.inlineDiff.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("代码变更:", style = MaterialTheme.typography.labelSmall, color = GhColors.Green)
+                        UnifiedDiffBlock(diffText = part.inlineDiff)
+                    }
+                    if (part.output.isNotBlank() || !part.outputResourceUri.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("输出:", style = MaterialTheme.typography.labelSmall, color = GhColors.Green)
+                            if (!part.outputResourceUri.isNullOrBlank() && isLiveConnected) {
+                                TextButton(
+                                    onClick = { onLoadFullOutput(part.outputResourceUri) },
+                                    enabled = !part.isLoadingFullOutput,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(24.dp)
+                                ) {
+                                    if (part.isLoadingFullOutput) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = GhColors.Primary
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("加载中...", fontSize = 11.sp, color = GhColors.Primary)
+                                    } else {
+                                        val sizeTag = part.outputSizeHint?.takeIf { it > 0 }?.let { " (${(it / 1024).coerceAtLeast(1)}KB)" }.orEmpty()
+                                        Text("加载完整输出$sizeTag", fontSize = 11.sp, color = GhColors.Primary)
+                                    }
+                                }
+                            }
+                        }
+                        if (part.output.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    text = part.output.take(8000),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = GhColors.TextPrimary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(GhColors.Bg, RoundedCornerShape(6.dp))
+                                        .padding(8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (part.status == ToolCallStatus.PENDING_CONFIRMATION) {
+                val editedPayload = if (editingInput && editedInputText.trim() != part.input.trim()) {
+                    editedInputText
+                } else null
+                val suggestionPayload = denySuggestionText.trim().takeIf { showingDenySuggestion && it.isNotEmpty() }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            showingDenySuggestion = !showingDenySuggestion
+                            if (showingDenySuggestion) editingInput = false
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text(
+                            text = if (showingDenySuggestion) "收起指正" else "拒绝并指正",
+                            fontSize = 11.5.sp,
+                            color = GhColors.Red
+                        )
+                    }
+                    if (part.input.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                editingInput = !editingInput
+                                if (editingInput) showingDenySuggestion = false
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = null,
+                                tint = GhColors.Primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (editingInput) "收起参数编辑" else "修改参数后放行",
+                                fontSize = 11.5.sp,
+                                color = GhColors.Primary
+                            )
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = showingDenySuggestion) {
+                    OutlinedTextField(
+                        value = denySuggestionText,
+                        onValueChange = { denySuggestionText = it },
+                        label = { Text("告诉 Copilot 怎么改（随拒绝一并发送）", fontSize = 11.sp) },
+                        placeholder = { Text("例如：不要改这个文件，只跑单测", fontSize = 11.5.sp) },
+                        maxLines = 3,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = GhColors.Red,
+                            unfocusedBorderColor = GhColors.Border,
+                            focusedContainerColor = GhColors.Bg,
+                            unfocusedContainerColor = GhColors.Bg,
+                            focusedTextColor = GhColors.TextPrimary,
+                            unfocusedTextColor = GhColors.TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    )
+                }
+                if (part.input.isNotBlank()) {
+                    AnimatedVisibility(visible = editingInput) {
+                        OutlinedTextField(
+                            value = editedInputText,
+                            onValueChange = { editedInputText = it },
+                            label = { Text("编辑工具参数（放行时提交）", fontSize = 11.sp) },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                color = GhColors.TextPrimary
+                            ),
+                            maxLines = 6,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = GhColors.Primary,
+                                unfocusedBorderColor = GhColors.Border,
+                                focusedContainerColor = GhColors.Bg,
+                                unfocusedContainerColor = GhColors.Bg
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (part.confirmationOptions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        part.confirmationOptions.forEach { opt ->
+                            val isDeny = opt.id.contains("deny", ignoreCase = true) ||
+                                opt.id.contains("reject", ignoreCase = true) ||
+                                opt.id.contains("cancel", ignoreCase = true) ||
+                                opt.label.contains("拒绝") ||
+                                opt.label.contains("Deny", ignoreCase = true)
+                            if (isDeny) {
+                                OutlinedButton(
+                                    onClick = { onConfirmToolCall(false, opt.id, null, suggestionPayload) },
+                                    enabled = isLiveConnected,
+                                    border = BorderStroke(1.dp, GhColors.Red.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GhColors.Red),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Text(if (suggestionPayload != null) "拒绝并发送建议" else opt.label, fontSize = 12.sp)
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onConfirmToolCall(true, opt.id, editedPayload, null) },
+                                    enabled = isLiveConnected,
+                                    colors = ButtonDefaults.buttonColors(containerColor = GhColors.Green),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Text(opt.label, fontSize = 12.sp, color = GhColors.Bg)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onConfirmToolCall(true, null, editedPayload, null) },
+                            enabled = isLiveConnected,
+                            colors = ButtonDefaults.buttonColors(containerColor = GhColors.Green),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = GhColors.Bg, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (editedPayload != null) "提交修改并允许" else "允许执行", fontSize = 12.sp, color = GhColors.Bg)
+                        }
+                        OutlinedButton(
+                            onClick = { onConfirmToolCall(false, null, null, suggestionPayload) },
+                            enabled = isLiveConnected,
+                            border = BorderStroke(1.dp, GhColors.Red.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GhColors.Red),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (suggestionPayload != null) "拒绝并指正" else "拒绝", fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else if (part.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onConfirmToolCallResult(true) },
+                        enabled = isLiveConnected,
+                        colors = ButtonDefaults.buttonColors(containerColor = GhColors.Green),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Text("放行结果", fontSize = 12.sp, color = GhColors.Bg)
+                    }
+                    OutlinedButton(
+                        onClick = { onConfirmToolCallResult(false) },
+                        enabled = isLiveConnected,
+                        border = BorderStroke(1.dp, GhColors.Red.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GhColors.Red),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Text("拒绝结果", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskCompleteBubble(part: ChatPart.ToolCall) {
+    val summary = remember(part.output, part.input, part.intention) {
+        AhpParser.extractTaskCompleteSummary(part)
+    }
+    if (summary.isBlank() && part.status == ToolCallStatus.RUNNING) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = GhColors.Green
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "正在整理任务完成总结...",
+                style = MaterialTheme.typography.labelSmall,
+                color = GhColors.Green
+            )
+        }
+        return
+    }
+
+    val isFailed = part.status == ToolCallStatus.FAILED
+    val accent = if (isFailed) GhColors.Red else GhColors.Green
+    val headerLabel = if (isFailed) "任务未完成" else "任务完成"
+
+    Surface(
+        color = GhColors.Surface,
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (isFailed) Icons.Default.Error else Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = headerLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent
+                    )
+                }
+                if (summary.isNotBlank()) {
+                    MarkdownContentColumn(summary)
+                }
+            }
+        }
+    }
+}
+
+internal fun copyTextWithToast(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun AssistantMarkdownBubble(content: String) {
+    if (content.isBlank()) return
+    val context = LocalContext.current
+    Surface(
+        color = GhColors.Surface,
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+        border = BorderStroke(1.dp, GhColors.Border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MarkdownContentColumn(content)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                val bubbleHaptic = LocalHapticFeedback.current
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            bubbleHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            copyTextWithToast(context, "回复全文", content)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "复制全文",
+                        tint = GhColors.TextSecondary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text("复制", fontSize = 11.sp, color = GhColors.TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MarkdownContentColumn(content: String) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val haptic = LocalHapticFeedback.current
+    val linkListener = remember(context, uriHandler) {
+        LinkInteractionListener { link ->
+            val url = (link as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
+            runCatching { uriHandler.openUri(url) }
+                .onFailure { copyTextWithToast(context, "链接", url) }
+        }
+    }
+    val blocks = remember(content) { parseMarkdownBlocks(content) }
+    for (block in blocks) {
+        when (block) {
+            is MarkdownBlock.CodeBlock -> {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = GhColors.Bg,
+                    border = BorderStroke(1.dp, GhColors.Border.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(GhColors.SurfaceVariant.copy(alpha = 0.45f))
+                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = block.language.ifBlank { "code" },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                color = GhColors.TextSecondary
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        copyTextWithToast(context, "代码块", block.code)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "复制代码块",
+                                    tint = GhColors.Primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("复制", fontSize = 10.sp, color = GhColors.Primary)
+                            }
+                        }
+                        SelectionContainer {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = block.code,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = GhColors.TextPrimary,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            is MarkdownBlock.TableBlock -> {
+                MarkdownTableView(
+                    headers = block.headers,
+                    rows = block.rows,
+                    linkListener = linkListener
+                )
+            }
+
+            is MarkdownBlock.QuoteBlock -> {
+                val formatted = remember(block.text, linkListener) {
+                    renderInlineMarkdown(block.text, linkListener)
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = GhColors.SurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .background(GhColors.Primary.copy(alpha = 0.7f))
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = formatted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                lineHeight = 20.sp,
+                                color = GhColors.TextSecondary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            is MarkdownBlock.ProseBlock -> {
+                if (block.text.isNotBlank()) {
+                    val formatted = remember(block.text, linkListener) {
+                        renderInlineMarkdown(block.text, linkListener)
+                    }
+                    SelectionContainer {
+                        Text(
+                            text = formatted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 21.sp,
+                            color = GhColors.TextPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableView(
+    headers: List<String>,
+    rows: List<List<String>>,
+    linkListener: LinkInteractionListener? = null
+) {
+    val colCount = headers.size.coerceAtLeast(1)
+    val colWidths = remember(headers, rows) {
+        List(colCount) { col ->
+            val maxChars = maxOf(
+                headers.getOrNull(col)?.length ?: 0,
+                rows.maxOfOrNull { it.getOrNull(col)?.length ?: 0 } ?: 0
+            )
+            // Estimate comfortable column width in dp, bounded so short columns stay compact and long ones wrap cleanly
+            (maxChars * 8 + 24).coerceIn(80, 220).dp
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = GhColors.Bg,
+        border = BorderStroke(1.dp, GhColors.Border.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(GhColors.SurfaceVariant.copy(alpha = 0.7f))
+                        .padding(vertical = 7.dp, horizontal = 4.dp)
+                ) {
+                    headers.forEachIndexed { col, cell ->
+                        val rendered = remember(cell, linkListener) {
+                            renderInlineMarkdown(cell, linkListener)
+                        }
+                        Text(
+                            text = rendered,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = GhColors.TextPrimary,
+                            modifier = Modifier
+                                .width(colWidths[col])
+                                .padding(horizontal = 8.dp)
+                        )
+                    }
+                }
+                rows.forEachIndexed { rowIdx, row ->
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                if (rowIdx % 2 == 1) GhColors.SurfaceVariant.copy(alpha = 0.2f)
+                                else GhColors.Bg
+                            )
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                    ) {
+                        for (col in 0 until colCount) {
+                            val cell = row.getOrNull(col).orEmpty()
+                            val rendered = remember(cell, linkListener) {
+                                renderInlineMarkdown(cell, linkListener)
+                            }
+                            Text(
+                                text = rendered,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = GhColors.TextPrimary,
+                                modifier = Modifier
+                                    .width(colWidths[col])
+                                    .padding(horizontal = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val INLINE_TOKEN_REGEX = Regex(
+    """(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+]\(https?://(?:[^\s()]|\([^\s()]*\))+\)|https?://[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF]+|~~[^~\n]+~~|(?<!\*)\*(?!\s)(?:[^*\n]*?[^\s*])?\*(?!\*))"""
+)
+
+private val TRAILING_URL_PUNCTUATION = setOf(
+    '.', ',', ';', ':', '!', '?', ')', ']',
+    '。', '，', '、', '；', '：', '！', '？', '）', '】', '》', '」', '』', '”', '’'
+)
+
+private val LINK_STYLE = TextLinkStyles(
+    style = SpanStyle(
+        color = GhColors.Primary,
+        textDecoration = TextDecoration.Underline
+    )
+)
+
+internal fun renderInlineMarkdown(
+    raw: String,
+    linkListener: LinkInteractionListener? = null
+): AnnotatedString = buildAnnotatedString {
+    val lines = raw.lines()
+    lines.forEachIndexed { lineIdx, rawLine ->
+        val trimmed = rawLine.trimStart()
+        val headingLevel = when {
+            trimmed.startsWith("#### ") -> 4
+            trimmed.startsWith("### ") -> 3
+            trimmed.startsWith("## ") -> 2
+            trimmed.startsWith("# ") -> 1
+            else -> 0
+        }
+        val isHorizontalRule = trimmed.length >= 3 &&
+            (trimmed.all { it == '-' || it == ' ' } && trimmed.count { it == '-' } >= 3 ||
+                trimmed.all { it == '_' || it == ' ' } && trimmed.count { it == '_' } >= 3)
+
+        if (isHorizontalRule) {
+            pushStyle(SpanStyle(color = GhColors.Border))
+            append("────────────────")
+            pop()
+            if (lineIdx < lines.lastIndex) append("\n")
+            return@forEachIndexed
+        }
+
+        val cleanLine = when {
+            headingLevel == 4 -> trimmed.removePrefix("#### ")
+            headingLevel == 3 -> trimmed.removePrefix("### ")
+            headingLevel == 2 -> trimmed.removePrefix("## ")
+            headingLevel == 1 -> trimmed.removePrefix("# ")
+            trimmed.startsWith("- ") -> "• " + trimmed.removePrefix("- ")
+            trimmed.startsWith("* ") -> "• " + trimmed.removePrefix("* ")
+            else -> rawLine
+        }
+
+        if (headingLevel > 0) {
+            val size = when (headingLevel) {
+                1 -> 17.sp
+                2 -> 16.sp
+                3 -> 15.sp
+                else -> 14.sp
+            }
+            pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = size, color = GhColors.TextPrimary))
+        }
+
+        appendInlineFormatted(cleanLine, linkListener)
+
+        if (headingLevel > 0) {
+            pop()
+        }
+        if (lineIdx < lines.lastIndex) {
+            append("\n")
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineFormatted(
+    text: String,
+    linkListener: LinkInteractionListener? = null
+) {
+    var cursor = 0
+    for (m in INLINE_TOKEN_REGEX.findAll(text)) {
+        if (m.range.first > cursor) {
+            append(text.substring(cursor, m.range.first))
+        }
+        val token = m.value
+        when {
+            token.startsWith("`") && token.endsWith("`") && token.length > 2 -> {
+                pushStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = GhColors.Bg,
+                        color = GhColors.Primary
+                    )
+                )
+                append(" ")
+                append(token.substring(1, token.length - 1))
+                append(" ")
+                pop()
+            }
+
+            token.startsWith("**") && token.endsWith("**") && token.length > 4 -> {
+                val inner = token.substring(2, token.length - 2)
+                if (inner.startsWith("`") && inner.endsWith("`") && inner.length > 2) {
+                    pushStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            background = GhColors.Bg,
+                            color = GhColors.Primary
+                        )
+                    )
+                    append(" ")
+                    append(inner.substring(1, inner.length - 1))
+                    append(" ")
+                    pop()
+                } else {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = GhColors.TextPrimary))
+                    append(inner.replace("`", ""))
+                    pop()
+                }
+            }
+
+            token.startsWith("[") && token.contains("](") && token.endsWith(")") -> {
+                val splitIdx = token.indexOf("](")
+                val label = token.substring(1, splitIdx)
+                val url = token.substring(splitIdx + 2, token.length - 1)
+                withLink(
+                    LinkAnnotation.Url(
+                        url = url,
+                        styles = LINK_STYLE,
+                        linkInteractionListener = linkListener
+                    )
+                ) {
+                    append(label)
+                }
+            }
+
+            token.startsWith("http://") || token.startsWith("https://") -> {
+                var cleanUrl = token
+                var trailing = ""
+                while (cleanUrl.isNotEmpty() && cleanUrl.last() in TRAILING_URL_PUNCTUATION) {
+                    if (cleanUrl.last() == ')' && cleanUrl.count { it == '(' } >= cleanUrl.count { it == ')' }) break
+                    trailing = cleanUrl.last() + trailing
+                    cleanUrl = cleanUrl.dropLast(1)
+                }
+                if (cleanUrl.length > 8) {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = cleanUrl,
+                            styles = LINK_STYLE,
+                            linkInteractionListener = linkListener
+                        )
+                    ) {
+                        append(cleanUrl)
+                    }
+                    if (trailing.isNotEmpty()) append(trailing)
+                } else {
+                    append(token)
+                }
+            }
+
+            token.startsWith("~~") && token.endsWith("~~") && token.length > 4 -> {
+                pushStyle(
+                    SpanStyle(
+                        textDecoration = TextDecoration.LineThrough,
+                        color = GhColors.TextSecondary
+                    )
+                )
+                append(token.substring(2, token.length - 2))
+                pop()
+            }
+
+            token.startsWith("*") && token.endsWith("*") && token.length > 2 -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                append(token.substring(1, token.length - 1))
+                pop()
+            }
+
+            else -> append(token)
+        }
+        cursor = m.range.last + 1
+    }
+    if (cursor < text.length) {
+        append(text.substring(cursor))
+    }
+}
+
+internal sealed class MarkdownBlock {
+    data class CodeBlock(val code: String, val language: String = "") : MarkdownBlock()
+    data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock()
+    data class QuoteBlock(val text: String) : MarkdownBlock()
+    data class ProseBlock(val text: String) : MarkdownBlock()
+}
+
+private val TABLE_SEPARATOR_REGEX = Regex("""^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?\s*$""")
+
+private fun splitTableRow(line: String): List<String> {
+    val trimmed = line.trim().removePrefix("|").removeSuffix("|")
+    val cells = mutableListOf<String>()
+    val current = StringBuilder()
+    var escaped = false
+    var inCodeSpan = false
+    for (ch in trimmed) {
+        if (escaped) {
+            if (ch != '|' && ch != '\\') current.append('\\')
+            current.append(ch)
+            escaped = false
+        } else if (ch == '\\' && !inCodeSpan) {
+            escaped = true
+        } else if (ch == '`') {
+            inCodeSpan = !inCodeSpan
+            current.append(ch)
+        } else if (ch == '|' && !inCodeSpan) {
+            cells.add(current.toString().trim())
+            current.clear()
+        } else {
+            current.append(ch)
+        }
+    }
+    if (escaped) current.append('\\')
+    cells.add(current.toString().trim())
+    return cells
+}
+
+internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
+    val blocks = mutableListOf<MarkdownBlock>()
+    for (seg in splitCodeFences(markdown)) {
+        if (seg.isCode) {
+            blocks.add(MarkdownBlock.CodeBlock(code = seg.text, language = seg.language))
+            continue
+        }
+        val lines = seg.text.lines()
+        val proseBuf = mutableListOf<String>()
+
+        fun flushProse() {
+            val joined = proseBuf.joinToString("\n").trim()
+            if (joined.isNotEmpty()) blocks.add(MarkdownBlock.ProseBlock(joined))
+            proseBuf.clear()
+        }
+
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val next = lines.getOrNull(i + 1)
+
+            // GFM table: header with '|' followed by separator row
+            if (line.contains('|') && next != null && TABLE_SEPARATOR_REGEX.matches(next)) {
+                val headers = splitTableRow(line)
+                if (headers.size >= 2) {
+                    flushProse()
+                    val rows = mutableListOf<List<String>>()
+                    i += 2
+                    while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) {
+                        val cells = splitTableRow(lines[i])
+                        val normalized = List(headers.size) { col -> cells.getOrNull(col).orEmpty() }
+                        rows.add(normalized)
+                        i++
+                    }
+                    blocks.add(MarkdownBlock.TableBlock(headers = headers, rows = rows))
+                    continue
+                }
+            }
+
+            // Blockquote: consecutive lines starting with '>'
+            if (line.trimStart().startsWith(">")) {
+                flushProse()
+                val quoteLines = mutableListOf<String>()
+                while (i < lines.size && lines[i].trimStart().startsWith(">")) {
+                    quoteLines.add(lines[i].trimStart().removePrefix(">").removePrefix(" "))
+                    i++
+                }
+                val qText = quoteLines.joinToString("\n").trim()
+                if (qText.isNotEmpty()) blocks.add(MarkdownBlock.QuoteBlock(qText))
+                continue
+            }
+
+            proseBuf.add(line)
+            i++
+        }
+        flushProse()
+    }
+    return blocks
+}
+
+internal data class TextSegment(val text: String, val isCode: Boolean, val language: String = "")
+
+internal fun splitCodeFences(markdown: String): List<TextSegment> {
+    val result = mutableListOf<TextSegment>()
+    val regex = Regex("```([^\\r\\n]*)\\r?\\n([\\s\\S]*?)```")
+    var lastEnd = 0
+    for (m in regex.findAll(markdown)) {
+        if (m.range.first > lastEnd) {
+            val plain = markdown.substring(lastEnd, m.range.first).trim()
+            if (plain.isNotEmpty()) result.add(TextSegment(plain, isCode = false))
+        }
+        result.add(
+            TextSegment(
+                text = m.groupValues[2].trimEnd(),
+                isCode = true,
+                language = m.groupValues[1].trim()
+            )
+        )
+        lastEnd = m.range.last + 1
+    }
+    if (lastEnd < markdown.length) {
+        val tail = markdown.substring(lastEnd)
+        val unclosed = Regex("^([\\s\\S]*?)```([^\\r\\n]*)\\r?\\n([\\s\\S]*)$").matchEntire(tail)
+        if (unclosed != null) {
+            val before = unclosed.groupValues[1].trim()
+            if (before.isNotEmpty()) result.add(TextSegment(before, isCode = false))
+            result.add(
+                TextSegment(
+                    text = unclosed.groupValues[3].trimEnd(),
+                    isCode = true,
+                    language = unclosed.groupValues[2].trim()
+                )
+            )
+        } else {
+            val plain = tail.trim()
+            if (plain.isNotEmpty()) result.add(TextSegment(plain, isCode = false))
+        }
+    }
+    return result
+}
+
+internal fun formatK(n: Long): String = when {
+    n >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", n / 1_000_000.0)
+    n >= 1_000L -> String.format(java.util.Locale.US, "%.0fk", n / 1_000.0)
+    else -> n.toString()
+}
+

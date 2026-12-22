@@ -1,0 +1,1774 @@
+package io.github.rinceyuan.pilot.ui
+
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.core.graphics.scale
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.rinceyuan.pilot.auth.GitHubDeviceAuth
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.DeviceCodeResponse
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.PendingImageAttachment
+import io.github.rinceyuan.pilot.data.RemoteResourceEntry
+import io.github.rinceyuan.pilot.data.SessionAttention
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.TokenStore
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.data.applyDisposedSessionState
+import io.github.rinceyuan.pilot.data.computeSessionAttentionUpdates
+import io.github.rinceyuan.pilot.data.enrichSessionTitles
+import io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle
+import io.github.rinceyuan.pilot.data.newlyTriggeredAttention
+import io.github.rinceyuan.pilot.network.*
+import io.github.rinceyuan.pilot.service.CopilotIslandService
+import io.github.rinceyuan.pilot.service.IslandStatusSnapshot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+enum class AppScreen { LOGIN, SESSIONS, CHAT }
+enum class SessionFilter { ALL, LIVE, HISTORY }
+
+data class MainUiState(
+    val screen: AppScreen = AppScreen.LOGIN,
+    val userLogin: String = "",
+    val deviceCode: DeviceCodeResponse? = null,
+    val isAuthLoading: Boolean = false,
+    val authError: String? = null,
+    val isLoadingSessions: Boolean = false,
+    val sessionsError: String? = null,
+    val environments: List<EnvironmentInfo> = emptyList(),
+    val sessions: List<SessionSummary> = emptyList(),
+    val attentionSessions: Map<String, SessionAttention> = emptyMap(),
+    val pinnedTaskIds: Set<String> = emptySet(),
+    val localPinnedSessionIds: Set<String> = emptySet(),
+    val isNetworkOffline: Boolean = false,
+    val isBatteryOptimizationIgnored: Boolean = true,
+    val batteryPromptDismissed: Boolean = false,
+    val taskFeedConnected: Boolean = false,
+    val filter: SessionFilter = SessionFilter.LIVE,
+    val selectedHostFilterId: String? = null,
+    val activeSessionSummary: SessionSummary? = null,
+    val draftMessages: Map<String, String> = emptyMap(),
+    val pendingImages: List<PendingImageAttachment> = emptyList(),
+    val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
+    val completions: List<ChatCompletionItem> = emptyList(),
+    val directoryEntries: List<RemoteResourceEntry> = emptyList(),
+    val isLoadingDirectory: Boolean = false,
+    val toastMessage: String? = null
+) {
+    fun draftFor(key: String): String = draftMessages[key].orEmpty()
+
+    fun isPinned(session: SessionSummary): Boolean {
+        val tid = session.taskId
+        if (!tid.isNullOrBlank() && tid in pinnedTaskIds) return true
+        return session.id in localPinnedSessionIds
+    }
+
+    val onlineHosts: List<EnvironmentInfo>
+        get() = environments.filter { it.kind == "user-local" && it.status == "online" }
+
+    val onlineHost: EnvironmentInfo?
+        get() = onlineHosts.firstOrNull()
+
+    fun hostShortNameFor(envId: String?): String? {
+        if (envId.isNullOrBlank()) return null
+        return environments.firstOrNull { it.id == envId }?.shortHostName
+    }
+
+    val filteredSessions: List<SessionSummary>
+        get() {
+            val byHost = if (selectedHostFilterId.isNullOrBlank()) {
+                sessions
+            } else {
+                sessions.filter { it.environmentId == selectedHostFilterId }
+            }
+            val filtered = when (filter) {
+                SessionFilter.ALL -> byHost
+                SessionFilter.LIVE -> byHost.filter { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
+                SessionFilter.HISTORY -> byHost.filter { !it.isLiveCapable || (it.state != "in_progress" && it.state != "idle") }
+            }
+            return if (pinnedTaskIds.isEmpty() && localPinnedSessionIds.isEmpty()) filtered
+            else filtered.sortedByDescending { isPinned(it) }
+        }
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val restHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val wsHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
+        .build()
+
+    private val tokenStore = TokenStore(application)
+    private val deviceAuth = GitHubDeviceAuth(restHttp)
+    private val api = CmcApiClient(restHttp)
+    private val ahpClient = AhpSessionClient(wsHttp, api)
+    private val taskFeedClient = TaskFeedClient(wsHttp, api)
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+    val liveState: StateFlow<LiveSessionState> = ahpClient.state
+
+    private var authJob: Job? = null
+    private var refreshJob: Job? = null
+    private var feedDebounceJob: Job? = null
+    private var draftSyncJob: Job? = null
+    private var completionJob: Job? = null
+    private var directoryJob: Job? = null
+    private var attachJob: Job? = null
+    private var autoReconnectJob: Job? = null
+    private var probeJob: Job? = null
+    private var networkChangeJob: Job? = null
+    private var autoReconnectAttempts = 0
+    private var lastBackgroundedAtMs = 0L
+    private var activeNetworkHandle: Long? = null
+    private var networkCallbackRegistered = false
+    private val connectivityManager =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val defaultNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val handle = network.networkHandle
+            val prevHandle = activeNetworkHandle
+            val wasOffline = _uiState.value.isNetworkOffline
+            activeNetworkHandle = handle
+            if (wasOffline) {
+                _uiState.update { it.copy(isNetworkOffline = false) }
+            }
+            // Trigger immediate handoff recovery when network switches (Wi-Fi <-> 5G) or returns from offline
+            if (wasOffline || (prevHandle != null && prevHandle != handle)) {
+                handleNetworkTransition()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val currentActive = connectivityManager?.activeNetwork
+            if (currentActive == null || currentActive.networkHandle == network.networkHandle) {
+                if (connectivityManager?.activeNetwork == null) {
+                    _uiState.update { it.copy(isNetworkOffline = true) }
+                }
+            }
+        }
+    }
+    private val liveTitleCache = mutableMapOf<String, String>()
+    private val discoveredHostSessions = mutableMapOf<String, List<SessionSummary>>()
+    private val lastHostDiscoveryAtMs = mutableMapOf<String, Long>()
+    private val attentionLock = Any()
+    private val lastObservedSessionStates = mutableMapOf<String, String>()
+    @Volatile
+    private var isAppInForeground = true
+    private var pendingDeepLinkSessionId: String? = null
+
+    private data class PendingCrossHostAlert(
+        val sessionId: String,
+        val hostName: String?,
+        val sessionTitle: String,
+        val attention: SessionAttention
+    )
+
+    /**
+     * Computes session attention transitions outside [MutableStateFlow.update] CAS loops so
+     * [lastObservedSessionStates] is never mutated multiple times on retry and OS notifications
+     * are dispatched strictly once.
+     */
+    private fun reconcileSessionAttention(
+        updatedSessions: List<SessionSummary>,
+        environments: List<EnvironmentInfo>
+    ) {
+        val st = _uiState.value
+        val activeChatSessionId = if (st.screen == AppScreen.CHAT) st.activeSessionSummary?.id else null
+        val currentAttention = st.attentionSessions
+        val foreground = isAppInForeground
+
+        val nextAttention: Map<String, SessionAttention>
+        val cancelIds: List<String>
+        val toPost: List<PendingCrossHostAlert>
+
+        synchronized(attentionLock) {
+            nextAttention = computeSessionAttentionUpdates(
+                previousStates = lastObservedSessionStates,
+                updatedSessions = updatedSessions,
+                activeChatSessionId = activeChatSessionId,
+                currentAttention = currentAttention
+            )
+            for (s in updatedSessions) {
+                lastObservedSessionStates[s.id] = s.state
+            }
+            cancelIds = currentAttention.keys.filter { it !in nextAttention }
+            val shouldPostOsAlert = !foreground || activeChatSessionId != null
+            if (shouldPostOsAlert) {
+                val sessionsById = updatedSessions.associateBy { it.id }
+                val newlyTriggered = newlyTriggeredAttention(currentAttention, nextAttention)
+                toPost = newlyTriggered.mapNotNull { (sid, level) ->
+                    if (sid == activeChatSessionId && foreground) return@mapNotNull null
+                    val session = sessionsById[sid] ?: return@mapNotNull null
+                    val hostName = session.environmentId?.let { envId ->
+                        environments.firstOrNull { it.id == envId }?.shortHostName
+                    }
+                    PendingCrossHostAlert(
+                        sessionId = sid,
+                        hostName = hostName,
+                        sessionTitle = session.displayTitle,
+                        attention = level
+                    )
+                }
+            } else {
+                toPost = emptyList()
+            }
+        }
+
+        if (nextAttention != currentAttention) {
+            _uiState.update { it.copy(attentionSessions = nextAttention) }
+        }
+
+        val appCtx = getApplication<Application>()
+        for (prevId in cancelIds) {
+            CopilotIslandService.cancelCrossHostSessionAlert(appCtx, prevId)
+        }
+        for (alert in toPost) {
+            CopilotIslandService.notifyCrossHostSessionAttention(
+                context = appCtx,
+                sessionId = alert.sessionId,
+                hostName = alert.hostName,
+                sessionTitle = alert.sessionTitle,
+                attention = alert.attention
+            )
+        }
+    }
+
+    init {
+        ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris())
+        ahpClient.onOversizedChatDetected = { chatUri ->
+            tokenStore.markOversizedChatUri(chatUri)
+        }
+        ahpClient.onOversizedChatCleared = { chatUri ->
+            tokenStore.unmarkOversizedChatUri(chatUri)
+        }
+        _uiState.update {
+            it.copy(
+                quickPhrases = tokenStore.getQuickPhrases(),
+                localPinnedSessionIds = tokenStore.getLocalPinnedSessionIds(),
+                batteryPromptDismissed = tokenStore.isBatteryPromptDismissed(),
+                isBatteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+                isNetworkOffline = connectivityManager?.activeNetwork == null
+            )
+        }
+        runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(defaultNetworkCallback)
+            networkCallbackRegistered = true
+        }
+        CopilotIslandService.approvalActionHandler = { turnId, toolCallId, approved ->
+            viewModelScope.launch {
+                confirmToolCall(turnId, toolCallId, approved)
+            }
+        }
+        CopilotIslandService.directReplyHandler = { replyText ->
+            viewModelScope.launch {
+                handleNotificationDirectReply(replyText)
+            }
+        }
+        val savedToken = tokenStore.token
+        val savedClientId = tokenStore.clientId
+        if (!savedToken.isNullOrBlank()) {
+            if (savedClientId == GitHubDeviceAuth.CLIENT_ID || savedClientId == "manual") {
+                val cachedSnapshot = tokenStore.loadDashboardSnapshot()
+                if (cachedSnapshot != null) {
+                    synchronized(attentionLock) {
+                        for (s in cachedSnapshot.sessions) {
+                            lastObservedSessionStates[s.id] = s.state
+                        }
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        screen = AppScreen.SESSIONS,
+                        userLogin = tokenStore.login.orEmpty(),
+                        environments = cachedSnapshot?.environments.orEmpty(),
+                        sessions = cachedSnapshot?.sessions.orEmpty(),
+                        pinnedTaskIds = cachedSnapshot?.pinnedTaskIds.orEmpty()
+                    )
+                }
+                refreshDashboard()
+                taskFeedClient.start(viewModelScope, savedToken)
+            } else {
+                // Legacy token minted by passive-only client_id; require a one-time re-login for active write access
+                tokenStore.clear()
+                _uiState.update {
+                    it.copy(
+                        screen = AppScreen.LOGIN,
+                        authError = "已升级为可写控制授权模式，请重新登录一次以启用手机端发送回复"
+                    )
+                }
+            }
+        }
+
+        // Observe Mission Control real-time TaskFeed WebSocket
+        viewModelScope.launch {
+            taskFeedClient.isConnected.collect { connected ->
+                _uiState.update { it.copy(taskFeedConnected = connected) }
+            }
+        }
+        viewModelScope.launch {
+            taskFeedClient.events.collect { ev ->
+                var latestSessions: List<SessionSummary> = emptyList()
+                var latestEnvs: List<EnvironmentInfo> = emptyList()
+                _uiState.update { st ->
+                    val updated = st.sessions.mapNotNull { s ->
+                        if (s.taskId != ev.taskId) s
+                        else if (!ev.archivedAt.isNullOrBlank()) null
+                        else s.copy(
+                            state = ev.state?.takeIf { it.isNotBlank() } ?: s.state,
+                            lastUpdatedAt = ev.updatedAt?.takeIf { it.isNotBlank() } ?: s.lastUpdatedAt
+                        )
+                    }
+                    latestSessions = updated
+                    latestEnvs = st.environments
+                    st.copy(sessions = updated)
+                }
+                reconcileSessionAttention(latestSessions, latestEnvs)
+                feedDebounceJob?.cancel()
+                feedDebounceJob = viewModelScope.launch {
+                    delay(900L)
+                    refreshDashboard()
+                }
+            }
+        }
+
+        // React promptly when WebPubSub broadcasts host_offline / host_online envelopes
+        viewModelScope.launch {
+            ahpClient.hostStatusEvents.collect { evt ->
+                val newStatus = if (evt.isOnline) "online" else "offline"
+                _uiState.update { st ->
+                    val updatedEnvs = st.environments.map { env ->
+                        if (env.id == evt.environmentId) env.copy(status = newStatus) else env
+                    }
+                    st.copy(environments = updatedEnvs)
+                }
+                delay(1_200L)
+                refreshDashboard()
+            }
+        }
+
+        // Observe combined UI + live state for:
+        // 1. Syncing real AHP session titles back into the session list cache
+        // 2. Automatic backoff reconnect on transient Broken pipe / socket drops
+        // 3. Keeping Xiaomi HyperOS Super Island / Android 16-17 Live Update notification in sync
+        viewModelScope.launch {
+            combine(ahpClient.state, _uiState) { live, ui -> live to ui }.collect { (live, ui) ->
+                val liveSessionId = live.sessionUri
+                    ?.removePrefix("ahp-session:/")
+                    ?.takeIf { it.isNotBlank() }
+                if (liveSessionId != null && !isPlaceholderSessionTitle(live.sessionTitle)) {
+                    val cleanTitle = live.sessionTitle.trim()
+                    if (liveTitleCache[liveSessionId] != cleanTitle) {
+                        liveTitleCache[liveSessionId] = cleanTitle
+                        _uiState.update { st ->
+                            val updatedSessions = st.sessions.map { s ->
+                                if (s.id == liveSessionId && s.name != cleanTitle) s.copy(name = cleanTitle) else s
+                            }
+                            val updatedActive = st.activeSessionSummary?.let { cur ->
+                                if (cur.id == liveSessionId && cur.name != cleanTitle) cur.copy(name = cleanTitle) else cur
+                            }
+                            st.copy(sessions = updatedSessions, activeSessionSummary = updatedActive)
+                        }
+                    }
+                }
+
+                val activeSession = ui.activeSessionSummary
+                val inLiveChat = ui.screen == AppScreen.CHAT &&
+                    activeSession != null &&
+                    activeSession.isLiveCapable &&
+                    live.phase != ConnectionPhase.READ_ONLY_HISTORY
+
+                if (!inLiveChat) {
+                    autoReconnectJob?.cancel()
+                    probeJob?.cancel()
+                    autoReconnectAttempts = 0
+                    CopilotIslandService.stop(getApplication())
+                    return@collect
+                }
+
+                when (live.phase) {
+                    ConnectionPhase.CONNECTED -> {
+                        autoReconnectAttempts = 0
+                        autoReconnectJob?.cancel()
+                    }
+                    ConnectionPhase.ERROR, ConnectionPhase.DISCONNECTED -> {
+                        if (attachJob?.isActive != true) {
+                            maybeScheduleAutoReconnect(activeSession, live.errorMessage)
+                        }
+                    }
+                    else -> Unit
+                }
+
+                val activeTool = live.turns.lastOrNull()?.parts
+                    ?.filterIsInstance<ChatPart.ToolCall>()
+                    ?.lastOrNull { it.status == ToolCallStatus.RUNNING }
+                    ?.displayName
+
+                CopilotIslandService.update(
+                    getApplication(),
+                    IslandStatusSnapshot(
+                        sessionTitle = live.sessionTitle.ifBlank { activeSession.displayTitle },
+                        phase = live.phase,
+                        isGenerating = live.activeTurnId != null,
+                        isCompacting = live.compaction.isCompacting,
+                        isWaitingForApproval = live.hasPendingApproval,
+                        isWaitingForInput = live.hasPendingInput,
+                        hasTurns = live.turns.isNotEmpty(),
+                        activeToolName = activeTool,
+                        usagePercent = live.usageInfo?.usagePercent,
+                        isReconnecting = autoReconnectJob?.isActive == true
+                    )
+                )
+
+                // High-priority attention alert when Copilot pauses for tool approval, auth, or user input
+                val pendingApprovalPair = AhpParser.findPendingApprovalTool(live.turns)
+                val authRequiredPair = AhpParser.findAuthRequiredTool(live.turns)
+                val pendingInputReq = AhpParser.findPendingInputRequest(live.turns)
+                val sessionAlert = live.inputNeededAlerts.firstOrNull()
+                val titleForAlert = live.sessionTitle.ifBlank { activeSession.displayTitle }
+                when {
+                    pendingApprovalPair != null -> {
+                        val (turnIdForAlert, pendingTool) = pendingApprovalPair
+                        val isResultConfirm = pendingTool.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION
+                        CopilotIslandService.notifyAttentionNeeded(
+                            context = getApplication(),
+                            alertKey = "tool:${pendingTool.id}:${pendingTool.status}",
+                            title = "需要远程审批 · $titleForAlert",
+                            body = pendingTool.confirmationTitle.ifBlank { pendingTool.displayName },
+                            approvalTurnId = if (!isResultConfirm) turnIdForAlert else null,
+                            approvalToolCallId = if (!isResultConfirm) pendingTool.id else null
+                        )
+                    }
+                    authRequiredPair != null -> {
+                        val (_, authTool) = authRequiredPair
+                        CopilotIslandService.notifyAttentionNeeded(
+                            context = getApplication(),
+                            alertKey = "auth:${authTool.id}",
+                            title = "需要完成工具授权 · $titleForAlert",
+                            body = authTool.authDescription.ifBlank { "${authTool.displayName} 需要二次授权认证" }
+                        )
+                    }
+                    pendingInputReq != null -> {
+                        CopilotIslandService.notifyAttentionNeeded(
+                            context = getApplication(),
+                            alertKey = "input:${pendingInputReq.id}",
+                            title = "Copilot 正在等你回答 · $titleForAlert",
+                            body = pendingInputReq.message.ifBlank { "下拉可直接回复，或打开 App 查看选项" },
+                            allowDirectReply = true,
+                            replyPlaceholder = "直接回答 Copilot…"
+                        )
+                    }
+                    sessionAlert != null -> {
+                        CopilotIslandService.notifyAttentionNeeded(
+                            context = getApplication(),
+                            alertKey = "alert:${sessionAlert.id}",
+                            title = "需要远程介入 · $titleForAlert",
+                            body = sessionAlert.message.ifBlank { sessionAlert.title.ifBlank { "电脑端 Copilot 正在等待你的确认" } },
+                            allowDirectReply = true,
+                            replyPlaceholder = "发送快捷指令…"
+                        )
+                    }
+                    else -> CopilotIslandService.cancelAttentionAlert(getApplication())
+                }
+            }
+        }
+    }
+
+    private fun maybeScheduleAutoReconnect(session: SessionSummary, errorMessage: String?) {
+        val err = errorMessage.orEmpty()
+        val isNonRetryable = err.contains("HTTP 401") ||
+            err.contains("HTTP 403") ||
+            err.contains("passive") ||
+            isSessionNotFoundRpcError(err) ||
+            err.contains("未找到该活跃会话")
+        if (isNonRetryable || autoReconnectJob?.isActive == true || autoReconnectAttempts >= 4) return
+
+        val attempt = autoReconnectAttempts
+        autoReconnectAttempts += 1
+        val delayMs = when (attempt) {
+            0 -> 1_200L
+            1 -> 2_500L
+            2 -> 5_000L
+            else -> 8_000L
+        }
+        autoReconnectJob = viewModelScope.launch {
+            delay(delayMs)
+            val ui = _uiState.value
+            if (ui.screen == AppScreen.CHAT && ui.activeSessionSummary?.id == session.id) {
+                val phase = liveState.value.phase
+                if (phase == ConnectionPhase.ERROR || phase == ConnectionPhase.DISCONNECTED) {
+                    openSession(session, forceReconnect = true, fromAutoReconnect = true)
+                }
+            }
+        }
+    }
+
+    fun updateDraft(sessionKey: String, text: String) {
+        if (sessionKey.isBlank()) return
+        _uiState.update { st ->
+            val updated = st.draftMessages.toMutableMap()
+            if (text.isEmpty()) updated.remove(sessionKey) else updated[sessionKey] = text
+            st.copy(draftMessages = updated)
+        }
+        if (liveState.value.phase == ConnectionPhase.CONNECTED) {
+            draftSyncJob?.cancel()
+            draftSyncJob = viewModelScope.launch {
+                delay(700L)
+                runCatching { ahpClient.syncDraftToHost(text) }
+            }
+        }
+    }
+
+    fun applyRemoteDraft(sessionKey: String) {
+        val remote = liveState.value.remoteDraftText?.takeIf { it.isNotBlank() } ?: return
+        ahpClient.consumeRemoteDraft()
+        if (sessionKey.isBlank()) return
+        _uiState.update { st ->
+            val updated = st.draftMessages.toMutableMap()
+            updated[sessionKey] = remote
+            st.copy(draftMessages = updated)
+        }
+    }
+
+    fun dismissRemoteDraft() {
+        ahpClient.consumeRemoteDraft()
+    }
+
+    fun dismissAutoTierFailure() {
+        ahpClient.dismissAutoTierFailure()
+    }
+
+    fun renameCurrentSession(newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        val ok = runCatching { ahpClient.renameSession(clean) }.getOrDefault(false)
+        if (!ok) {
+            _uiState.update { it.copy(toastMessage = "连接已断开，重命名未发送") }
+            return
+        }
+        val activeId = _uiState.value.activeSessionSummary?.id
+            ?: liveState.value.sessionUri?.removePrefix("ahp-session:/")
+        if (!activeId.isNullOrBlank()) {
+            liveTitleCache[activeId] = clean
+            _uiState.update { st ->
+                st.copy(
+                    sessions = st.sessions.map { if (it.id == activeId) it.copy(name = clean) else it },
+                    activeSessionSummary = st.activeSessionSummary?.let { if (it.id == activeId) it.copy(name = clean) else it },
+                    toastMessage = "会话已重命名为：$clean"
+                )
+            }
+        }
+    }
+
+    fun refreshCheckpoints() {
+        viewModelScope.launch {
+            runCatchingActive { ahpClient.refreshCheckpoints() }
+        }
+    }
+
+    fun readCheckpoint(checkpointNumber: Int) {
+        viewModelScope.launch {
+            runCatchingActive { ahpClient.readCheckpoint(checkpointNumber) }
+        }
+    }
+
+    fun rejectPlanWithFeedback(requestId: String, feedback: String) {
+        completeInputRequest(requestId, "decline", emptyMap())
+        val trimmed = feedback.trim()
+        if (trimmed.isNotEmpty()) {
+            viewModelScope.launch {
+                delay(350L)
+                sendReply("请按以下意见修改计划：\n$trimmed", sendAsSteering = false)
+            }
+        }
+    }
+
+    fun startDeviceLogin() {
+        authJob?.cancel()
+        authJob = viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true, authError = null, deviceCode = null) }
+            try {
+                val dc = deviceAuth.requestDeviceCode()
+                _uiState.update { it.copy(deviceCode = dc, isAuthLoading = true) }
+                val token = deviceAuth.pollForAccessToken(dc)
+                completeLoginWithToken(token, GitHubDeviceAuth.CLIENT_ID)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = e.message ?: "登录失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelDeviceLogin() {
+        authJob?.cancel()
+        _uiState.update { it.copy(isAuthLoading = false, deviceCode = null, authError = null) }
+    }
+
+    fun loginWithManualToken(rawToken: String) {
+        val trimmed = rawToken.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(authError = "请输入有效的 GitHub OAuth Token") }
+            return
+        }
+        authJob?.cancel()
+        authJob = viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true, authError = null) }
+            try {
+                completeLoginWithToken(trimmed, "manual")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = e.message ?: "Token 校验失败"
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun completeLoginWithToken(token: String, clientId: String) {
+        val user = api.getCurrentUser(token)
+        tokenStore.saveSession(token, user, clientId)
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.SESSIONS,
+                userLogin = user.login,
+                isAuthLoading = false,
+                deviceCode = null,
+                authError = null
+            )
+        }
+        refreshDashboard()
+        taskFeedClient.start(viewModelScope, token)
+    }
+
+    fun logout() {
+        authJob?.cancel()
+        refreshJob?.cancel()
+        feedDebounceJob?.cancel()
+        completionJob?.cancel()
+        directoryJob?.cancel()
+        attachJob?.cancel()
+        autoReconnectJob?.cancel()
+        probeJob?.cancel()
+        autoReconnectAttempts = 0
+        liveTitleCache.clear()
+        discoveredHostSessions.clear()
+        lastHostDiscoveryAtMs.clear()
+        synchronized(attentionLock) {
+            lastObservedSessionStates.clear()
+        }
+        pendingDeepLinkSessionId = null
+        CopilotIslandService.cancelAllCrossHostAlerts(getApplication())
+        CopilotIslandService.stop(getApplication())
+        taskFeedClient.stop()
+        ahpClient.clearOversizedChatUris()
+        ahpClient.disconnect()
+        tokenStore.clear()
+        _uiState.value = MainUiState(screen = AppScreen.LOGIN)
+    }
+
+    fun setFilter(filter: SessionFilter) {
+        _uiState.update { it.copy(filter = filter) }
+    }
+
+    fun toggleHostFilter(hostId: String?) {
+        _uiState.update { st ->
+            val next = if (st.selectedHostFilterId == hostId) null else hostId
+            st.copy(selectedHostFilterId = next)
+        }
+    }
+
+    private fun mergeSessionsWithHostCache(
+        cloudSessions: List<SessionSummary>,
+        onlineHostIds: Set<String>
+    ): List<SessionSummary> {
+        val cachedHostList = discoveredHostSessions
+            .filterKeys { it in onlineHostIds }
+            .values
+            .flatten()
+        if (cachedHostList.isEmpty()) return cloudSessions
+        val existingById = cloudSessions.associateBy { it.id }
+        val missingFromCloud = cachedHostList.filter { it.id !in existingById }
+        val merged = missingFromCloud + cloudSessions.map { cur ->
+            val live = cachedHostList.firstOrNull { it.id == cur.id }
+            if (live != null && cur.state != "in_progress" && cur.state != "idle") {
+                cur.copy(
+                    state = live.state,
+                    environmentId = cur.environmentId ?: live.environmentId,
+                    ahpResourceUri = cur.ahpResourceUri ?: live.ahpResourceUri
+                )
+            } else cur
+        }
+        return enrichSessionTitles(merged, liveTitleCache)
+    }
+
+    fun refreshDashboard(forceHostDiscovery: Boolean = false) {
+        val token = tokenStore.token ?: return
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingSessions = true, sessionsError = null) }
+            try {
+                val (envs, sessions, pins) = coroutineScope {
+                    val envsDeferred = async { api.listEnvironments(token) }
+                    val sessionsDeferred = async { api.listSessions(token, pageSize = 50) }
+                    val pinsDeferred = async { runCatching { api.listPinnedTaskIds(token) }.getOrDefault(_uiState.value.pinnedTaskIds) }
+                    Triple(envsDeferred.await(), sessionsDeferred.await(), pinsDeferred.await())
+                }
+                val login = tokenStore.login.orEmpty().ifBlank {
+                    runCatching { api.getCurrentUser(token).login }.getOrDefault("")
+                }
+                val enrichedSessions = enrichSessionTitles(sessions, liveTitleCache)
+                val (normalizedSessions, revivedIds) = applyDisposedSessionState(
+                    enrichedSessions,
+                    tokenStore.getDisposedSessions()
+                )
+                if (revivedIds.isNotEmpty()) {
+                    tokenStore.unmarkDisposedSessions(revivedIds)
+                }
+                val onlineLocalHosts = envs.filter { it.kind == "user-local" && it.status == "online" }
+                val onlineHostIds = onlineLocalHosts.mapTo(HashSet()) { it.id }
+                discoveredHostSessions.keys.retainAll(onlineHostIds)
+                val mergedInitial = mergeSessionsWithHostCache(normalizedSessions, onlineHostIds)
+                tokenStore.saveDashboardSnapshot(envs, mergedInitial, pins)
+                _uiState.update { st ->
+                    val validHostFilter = st.selectedHostFilterId?.takeIf { id ->
+                        id in onlineHostIds
+                    }
+                    val updatedActive = st.activeSessionSummary?.let { cur ->
+                        mergedInitial.firstOrNull { it.id == cur.id } ?: cur
+                    }
+                    st.copy(
+                        userLogin = login,
+                        environments = envs,
+                        sessions = mergedInitial,
+                        pinnedTaskIds = pins,
+                        activeSessionSummary = updatedActive,
+                        selectedHostFilterId = validHostFilter,
+                        isLoadingSessions = false,
+                        sessionsError = null
+                    )
+                }
+                reconcileSessionAttention(mergedInitial, envs)
+
+                // Resolve any pending notification deep-link once sessions are loaded
+                val targetDeepLinkId = pendingDeepLinkSessionId
+                if (targetDeepLinkId != null) {
+                    val found = mergedInitial.firstOrNull { it.id == targetDeepLinkId }
+                    if (found != null) {
+                        pendingDeepLinkSessionId = null
+                        openSession(found)
+                    }
+                }
+
+                // Throttle host `listSessions` probes (30s cooldown; skip silent TaskFeed refreshes while in chat)
+                val now = System.currentTimeMillis()
+                val allowDiscovery = forceHostDiscovery || _uiState.value.screen == AppScreen.SESSIONS
+                if (allowDiscovery) {
+                    for (host in onlineLocalHosts) {
+                        val lastAt = lastHostDiscoveryAtMs[host.id] ?: 0L
+                        val hasCache = discoveredHostSessions.containsKey(host.id)
+                        if (!forceHostDiscovery && hasCache && now - lastAt < 30_000L) continue
+                        lastHostDiscoveryAtMs[host.id] = now
+                        viewModelScope.launch {
+                            val hostSessions = runCatchingActive {
+                                ahpClient.discoverHostSessions(token, host)
+                            }.getOrNull() ?: return@launch
+                            discoveredHostSessions[host.id] = hostSessions
+                            _uiState.update { st ->
+                                val currentOnlineIds = st.onlineHosts.mapTo(HashSet()) { it.id }
+                                val cloudBase = st.sessions.filterNot { s ->
+                                    s.taskId == null && s.environmentId == host.id && hostSessions.none { it.id == s.id }
+                                }
+                                st.copy(sessions = mergeSessionsWithHostCache(cloudBase, currentOnlineIds))
+                            }
+                            val pendingId = pendingDeepLinkSessionId
+                            if (pendingId != null) {
+                                val hostFound = hostSessions.firstOrNull { it.id == pendingId }
+                                if (hostFound != null) {
+                                    pendingDeepLinkSessionId = null
+                                    openSession(hostFound)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingSessions = false,
+                        sessionsError = e.message ?: "加载会话列表失败"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Deep-links directly into a specific session (e.g. from a cross-host OS notification).
+     * If sessions haven't loaded yet on cold start, queues the target ID for [refreshDashboard].
+     */
+    fun openSessionById(sessionId: String) {
+        if (sessionId.isBlank()) return
+        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), sessionId)
+        if (tokenStore.token.isNullOrBlank()) return
+        val st = _uiState.value
+        if (st.screen == AppScreen.CHAT && st.activeSessionSummary?.id == sessionId) {
+            _uiState.update { it.copy(attentionSessions = it.attentionSessions - sessionId) }
+            return
+        }
+        val existing = st.sessions.firstOrNull { it.id == sessionId }
+        if (existing != null) {
+            pendingDeepLinkSessionId = null
+            openSession(existing)
+        } else {
+            pendingDeepLinkSessionId = sessionId
+            refreshDashboard(forceHostDiscovery = true)
+        }
+    }
+
+    fun openSession(
+        session: SessionSummary,
+        forceReconnect: Boolean = false,
+        fromAutoReconnect: Boolean = false
+    ) {
+        val token = tokenStore.token ?: return
+        pendingDeepLinkSessionId = null
+        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), session.id)
+        if (!fromAutoReconnect) {
+            autoReconnectJob?.cancel()
+            autoReconnectAttempts = 0
+        }
+        probeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                screen = AppScreen.CHAT,
+                activeSessionSummary = session,
+                attentionSessions = it.attentionSessions - session.id
+            )
+        }
+
+        attachJob?.cancel()
+        attachJob = viewModelScope.launch {
+            // Refresh environments on forceReconnect, cold-start snapshot without HPKE keys, or empty list
+            var envs = _uiState.value.environments
+            val needsFreshEnvKeys = forceReconnect || envs.isEmpty() ||
+                (!session.environmentId.isNullOrBlank() &&
+                    envs.firstOrNull { it.id == session.environmentId }?.findAuthHpkeKey() == null)
+            if (needsFreshEnvKeys) {
+                val refreshed = runCatchingActive { api.listEnvironments(token) }.getOrNull()
+                if (refreshed != null) {
+                    envs = refreshed
+                    _uiState.update { it.copy(environments = refreshed) }
+                }
+            }
+
+            val matchingEnv = if (!session.environmentId.isNullOrBlank()) {
+                envs.firstOrNull { it.id == session.environmentId && it.status == "online" }
+            } else {
+                envs.firstOrNull { it.kind == "user-local" && it.status == "online" }
+            }
+
+            val canAttachLive = session.isLiveCapable && matchingEnv != null &&
+                (session.state == "in_progress" || session.state == "idle")
+
+            try {
+                if (canAttachLive) {
+                    ahpClient.attachToSession(
+                        token = token,
+                        env = matchingEnv,
+                        sessionUri = session.ahpResourceUri!!,
+                        fallbackTitle = session.displayTitle,
+                        forceReconnect = forceReconnect,
+                        historyTaskId = session.taskId
+                    )
+                } else if (!session.taskId.isNullOrBlank() && !fromAutoReconnect) {
+                    ahpClient.loadHistoricalSession(
+                        token = token,
+                        taskId = session.taskId,
+                        title = session.displayTitle
+                    )
+                } else if (fromAutoReconnect) {
+                    maybeScheduleAutoReconnect(session, "宿主机暂不可达")
+                } else {
+                    _uiState.update { it.copy(toastMessage = "该会话既无在线宿主机也无历史任务 ID") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SessionNotFoundOnHostException) {
+                autoReconnectJob?.cancel()
+                autoReconnectAttempts = 0
+                if (!session.taskId.isNullOrBlank()) {
+                    try {
+                        ahpClient.loadHistoricalSession(
+                            token = token,
+                            taskId = session.taskId,
+                            title = session.displayTitle,
+                            noticeMessage = "该会话已不在宿主机活跃列表中（宿主机可能已关闭或重启），已自动切换为云端历史回看。"
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (histErr: Exception) {
+                        _uiState.update { it.copy(toastMessage = "云端记录加载失败: ${histErr.message}") }
+                    }
+                } else {
+                    _uiState.update { it.copy(toastMessage = e.message ?: "宿主机上未找到该活跃会话") }
+                }
+            } catch (e: ChatSnapshotTooLargeException) {
+                autoReconnectJob?.cancel()
+                autoReconnectAttempts = 0
+                if (!session.taskId.isNullOrBlank()) {
+                    try {
+                        ahpClient.loadHistoricalSession(
+                            token = token,
+                            taskId = session.taskId,
+                            title = session.displayTitle,
+                            noticeMessage = "该会话实时快照超出宿主机 32MB 传输上限，已自动切换为云端只读回看（最近 80 轮）。如需继续远控，建议新建远程会话或在电脑端使用 /compact 精简会话。"
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (histErr: Exception) {
+                        _uiState.update { it.copy(toastMessage = "云端记录加载失败: ${histErr.message}") }
+                    }
+                } else {
+                    _uiState.update { it.copy(toastMessage = e.message ?: "会话实时快照超过 32MB 上限") }
+                }
+            } catch (e: Exception) {
+                if (canAttachLive) {
+                    // Transient reconnect failure on a live session: keep retrying instead of downgrading to read-only
+                    maybeScheduleAutoReconnect(session, e.message)
+                    if (!fromAutoReconnect) {
+                        _uiState.update { it.copy(toastMessage = "连接失败，正在自动重连: ${e.message}") }
+                    }
+                } else if (!session.taskId.isNullOrBlank()) {
+                    try {
+                        ahpClient.loadHistoricalSession(token, session.taskId, session.displayTitle)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        _uiState.update { it.copy(toastMessage = "连接失败: ${e.message}") }
+                    }
+                } else {
+                    _uiState.update { it.copy(toastMessage = "连接失败: ${e.message}") }
+                }
+            }
+        }
+    }
+
+    fun createNewRemoteSession(
+        targetEnvId: String? = null,
+        workingDirectory: String? = null,
+        mode: String? = "autopilot"
+    ) {
+        val token = tokenStore.token ?: return
+        val hosts = _uiState.value.onlineHosts
+        val host = if (targetEnvId == null) hosts.firstOrNull() else hosts.firstOrNull { it.id == targetEnvId }
+        if (host == null) {
+            val message = if (targetEnvId == null) "未检测到在线的 Copilot CLI 宿主机" else "所选宿主机已离线，无法新建会话"
+            _uiState.update { it.copy(toastMessage = message) }
+            return
+        }
+
+        autoReconnectJob?.cancel()
+        probeJob?.cancel()
+        autoReconnectAttempts = 0
+        _uiState.update { it.copy(screen = AppScreen.CHAT, activeSessionSummary = null) }
+        attachJob?.cancel()
+        attachJob = viewModelScope.launch {
+            try {
+                val uri = ahpClient.createAndAttachSession(
+                    token = token,
+                    env = host,
+                    workingDirectory = workingDirectory,
+                    mode = mode
+                )
+                val newId = uri.removePrefix("ahp-session:/")
+                _uiState.update {
+                    it.copy(
+                        activeSessionSummary = SessionSummary(
+                            id = newId,
+                            name = "新远程会话",
+                            state = "in_progress",
+                            environmentId = host.id,
+                            ahpResourceUri = uri
+                        )
+                    )
+                }
+                refreshDashboard()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        screen = AppScreen.SESSIONS,
+                        activeSessionSummary = null,
+                        toastMessage = "创建新会话失败: ${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectModel(modelId: String?) {
+        ahpClient.selectModel(modelId)
+    }
+
+    fun selectReasoningEffort(effort: String?) {
+        ahpClient.selectReasoningEffort(effort)
+    }
+
+    fun cancelActiveTurn() {
+        val sent = runCatching { ahpClient.cancelActiveTurn() }.getOrDefault(false)
+        _uiState.update {
+            it.copy(toastMessage = if (sent) "已发送中断指令" else "当前没有正在执行的轮次")
+        }
+    }
+
+    fun resumeTurn(turnId: String) {
+        val sent = runCatching { ahpClient.resumeTurn(turnId) }.getOrDefault(false)
+        _uiState.update {
+            it.copy(toastMessage = if (sent) "已发送恢复执行指令" else "连接已断开，无法恢复轮次")
+        }
+    }
+
+    fun toggleApproveAll() {
+        val enable = !liveState.value.isApproveAllEnabled
+        viewModelScope.launch {
+            val ok = runCatchingActive { ahpClient.setSessionApproveAll(enable) }.getOrDefault(false)
+            _uiState.update {
+                it.copy(
+                    toastMessage = when {
+                        !ok -> "连接已断开，免审批切换未发送"
+                        enable -> "已开启本会话免审批（自动放行）"
+                        else -> "已关闭免审批（恢复人工确认）"
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateSessionMode(mode: String) {
+        val ok = runCatching { ahpClient.updateSessionConfig("mode", mode) }.getOrDefault(false)
+        _uiState.update {
+            it.copy(toastMessage = if (ok) "已切换会话模式：$mode" else "连接已断开，模式切换未发送")
+        }
+    }
+
+    fun updateApprovalMode(approvalMode: String) {
+        val ok = runCatching { ahpClient.updateSessionConfig("approvalMode", approvalMode) }.getOrDefault(false)
+        _uiState.update {
+            it.copy(toastMessage = if (ok) "已切换审批策略：$approvalMode" else "连接已断开，审批策略未发送")
+        }
+    }
+
+    fun disposeCurrentSession() {
+        attachJob?.cancel()
+        autoReconnectJob?.cancel()
+        probeJob?.cancel()
+        val activeSummary = _uiState.value.activeSessionSummary
+        val targetId = activeSummary?.id
+            ?: liveState.value.sessionUri?.removePrefix("ahp-session:/")?.takeIf { it.isNotBlank() }
+        val targetUpdatedAt = activeSummary?.lastUpdatedAt
+        viewModelScope.launch {
+            try {
+                ahpClient.disposeCurrentSession()
+                if (!targetId.isNullOrBlank()) {
+                    tokenStore.markSessionDisposed(targetId, targetUpdatedAt)
+                }
+                _uiState.update { st ->
+                    val (normalized, _) = applyDisposedSessionState(
+                        st.sessions,
+                        tokenStore.getDisposedSessions()
+                    )
+                    st.copy(
+                        screen = AppScreen.SESSIONS,
+                        sessions = normalized,
+                        activeSessionSummary = null,
+                        toastMessage = "已关闭并销毁该远程会话"
+                    )
+                }
+                refreshDashboard()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toastMessage = "销毁会话失败: ${e.message}") }
+            }
+        }
+    }
+
+    fun createNewSessionOnActiveHost() {
+        val hostId = _uiState.value.activeSessionSummary?.environmentId?.takeIf { it.isNotBlank() }
+            ?: ahpClient.activeEnvironmentId
+        if (hostId == null) {
+            _uiState.update { it.copy(toastMessage = "当前宿主机不可用，请从会话列表选择宿主机") }
+            return
+        }
+        createNewRemoteSession(
+            targetEnvId = hostId,
+            workingDirectory = liveState.value.workingDirectory.takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun reconnectActiveSession() {
+        autoReconnectAttempts = 0
+        autoReconnectJob?.cancel()
+        val session = _uiState.value.activeSessionSummary ?: return
+        openSession(session, forceReconnect = true)
+    }
+
+    fun loadOlderTurns() {
+        viewModelScope.launch {
+            try {
+                ahpClient.loadOlderTurns(limit = 20)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toastMessage = "加载更早对话失败: ${e.message}") }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        lastBackgroundedAtMs = System.currentTimeMillis()
+    }
+
+    /**
+     * Called when the Activity returns to foreground:
+     * - If the socket already failed/disconnected, immediately reconnect with fresh retry budget.
+     * - If the app was backgrounded > 4s and still reports CONNECTED, probe with an AWPS ping
+     *   so any OS-frozen half-open TCP socket surfaces Broken pipe immediately and auto-heals.
+     */
+    fun onAppResumed() {
+        isAppInForeground = true
+        refreshBatteryOptimizationStatus()
+        val st = _uiState.value
+        if (st.screen != AppScreen.CHAT) return
+        val session = st.activeSessionSummary ?: return
+        if (!session.isLiveCapable) return
+
+        autoReconnectAttempts = 0
+        val phase = liveState.value.phase
+        when (phase) {
+            ConnectionPhase.DISCONNECTED, ConnectionPhase.ERROR -> {
+                autoReconnectJob?.cancel()
+                openSession(session, forceReconnect = true)
+            }
+            ConnectionPhase.CONNECTED -> {
+                val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
+                if (bgDuration >= 4_000L) {
+                    probeJob?.cancel()
+                    probeJob = viewModelScope.launch {
+                        val alive = ahpClient.verifyConnectionAlive(timeoutMs = 3_000L)
+                        val curUi = _uiState.value
+                        if (!alive && curUi.screen == AppScreen.CHAT && curUi.activeSessionSummary?.id == session.id) {
+                            openSession(session, forceReconnect = true, fromAutoReconnect = true)
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun backToSessions() {
+        pendingDeepLinkSessionId = null
+        attachJob?.cancel()
+        autoReconnectJob?.cancel()
+        probeJob?.cancel()
+        autoReconnectAttempts = 0
+        CopilotIslandService.stop(getApplication())
+        ahpClient.unsubscribeCurrent()
+        _uiState.update { it.copy(screen = AppScreen.SESSIONS) }
+        refreshDashboard()
+    }
+
+    fun sendReply(text: String, sendAsSteering: Boolean = false): Boolean {
+        val attachments = _uiState.value.pendingImages
+        val draftKey = _uiState.value.activeSessionSummary?.id
+            ?: liveState.value.sessionUri?.removePrefix("ahp-session:/").orEmpty()
+        return try {
+            val outcome = ahpClient.sendUserMessage(
+                text = text,
+                sendAsSteering = sendAsSteering,
+                attachments = attachments
+            )
+            if (attachments.isNotEmpty()) {
+                _uiState.update { it.copy(pendingImages = emptyList()) }
+            }
+            // Verify AWPS broker delivery ack asynchronously; restore draft & warn on timeout/rejection
+            viewModelScope.launch {
+                val ackErr = ahpClient.awaitLastUserMessageAck(timeoutMs = 5_000L)
+                if (ackErr != null) {
+                    _uiState.update { st ->
+                        val updatedDrafts = if (draftKey.isNotBlank() && st.draftFor(draftKey).isBlank()) {
+                            st.draftMessages + (draftKey to text)
+                        } else st.draftMessages
+                        st.copy(
+                            draftMessages = updatedDrafts,
+                            pendingImages = if (st.pendingImages.isEmpty()) attachments else st.pendingImages,
+                            toastMessage = ackErr
+                        )
+                    }
+                }
+            }
+            when (outcome) {
+                SendMessageOutcome.QUEUED ->
+                    _uiState.update { it.copy(toastMessage = "已加入队列，当前轮次完成后将自动发送") }
+                SendMessageOutcome.STEERING ->
+                    _uiState.update { it.copy(toastMessage = "已发送插队引导，Copilot 将在下一工具节点读取") }
+                SendMessageOutcome.STARTED -> Unit
+            }
+            true
+        } catch (e: Exception) {
+            _uiState.update { it.copy(toastMessage = "发送失败，已保留输入框内容: ${e.message}") }
+            false
+        }
+    }
+
+    fun addImageFromUri(uri: Uri) {
+        if (_uiState.value.pendingImages.size >= 3) {
+            _uiState.update { it.copy(toastMessage = "单条消息最多附带 3 张图片") }
+            return
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val encoded = runCatching {
+                val resolver = getApplication<Application>().contentResolver
+                val label = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }?.takeIf { it.isNotBlank() } ?: "image_${System.currentTimeMillis() % 10000}.jpg"
+
+                val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("无法读取所选图片")
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                    ?: error("图片格式不受支持")
+                val maxSide = 1280
+                val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
+                    val ratio = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
+                    decoded.scale(
+                        (decoded.width * ratio).toInt().coerceAtLeast(1),
+                        (decoded.height * ratio).toInt().coerceAtLeast(1),
+                        filter = true
+                    ).also { if (it !== decoded) decoded.recycle() }
+                } else {
+                    decoded
+                }
+                val out = java.io.ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                scaled.recycle()
+                val jpegBytes = out.toByteArray()
+                val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                PendingImageAttachment(
+                    id = java.util.UUID.randomUUID().toString(),
+                    label = if (label.endsWith(".jpg", true) || label.endsWith(".jpeg", true)) label else "$label.jpg",
+                    contentType = "image/jpeg",
+                    base64Data = b64,
+                    sizeBytes = jpegBytes.size
+                )
+            }
+            encoded.onSuccess { img ->
+                _uiState.update { st -> st.copy(pendingImages = st.pendingImages + img) }
+            }.onFailure { err ->
+                _uiState.update { st -> st.copy(toastMessage = "添加图片失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun removePendingImage(id: String) {
+        _uiState.update { st -> st.copy(pendingImages = st.pendingImages.filterNot { it.id == id }) }
+    }
+
+    fun refreshBackgroundStatus() {
+        viewModelScope.launch {
+            runCatchingActive { ahpClient.fetchBackgroundAndAutopilotStatus() }
+        }
+    }
+
+    fun reorderQueuedMessages(orderedQueuedIds: List<String>) {
+        val ok = runCatching { ahpClient.reorderQueuedMessages(orderedQueuedIds) }.getOrDefault(false)
+        if (!ok) {
+            _uiState.update { it.copy(toastMessage = "连接已断开，队列排序未发送") }
+        }
+    }
+
+    fun confirmToolCall(
+        turnId: String,
+        toolCallId: String,
+        approved: Boolean,
+        selectedOptionId: String? = null,
+        editedToolInput: String? = null,
+        userSuggestion: String? = null
+    ) {
+        val ok = runCatching {
+            ahpClient.confirmToolCall(
+                turnId = turnId,
+                toolCallId = toolCallId,
+                approved = approved,
+                selectedOptionId = selectedOptionId,
+                editedToolInput = editedToolInput,
+                userSuggestion = userSuggestion
+            )
+        }.getOrDefault(false)
+        if (!ok) {
+            _uiState.update { it.copy(toastMessage = "连接已断开，审批指令未发送") }
+        }
+    }
+
+    fun loadFullToolOutput(turnId: String, toolCallId: String, resourceUri: String) {
+        viewModelScope.launch {
+            ahpClient.loadFullToolOutput(turnId, toolCallId, resourceUri)
+        }
+    }
+
+    fun confirmToolCallResult(turnId: String, toolCallId: String, approved: Boolean) {
+        val ok = runCatching {
+            ahpClient.confirmToolCallResult(turnId, toolCallId, approved)
+        }.getOrDefault(false)
+        if (!ok) {
+            _uiState.update { it.copy(toastMessage = "连接已断开，结果确认未发送") }
+        }
+    }
+
+    fun completeInputRequest(
+        requestId: String,
+        response: String,
+        answers: Map<String, ChatInputAnswerPayload> = emptyMap()
+    ) {
+        val ok = runCatching {
+            ahpClient.completeInputRequest(requestId, response, answers)
+        }.getOrDefault(false)
+        if (!ok) {
+            _uiState.update { it.copy(toastMessage = "连接已断开，回复未发送") }
+        }
+    }
+
+    fun refreshSessionPlan() {
+        viewModelScope.launch {
+            runCatching { ahpClient.fetchSessionPlan() }
+        }
+    }
+
+    fun updateSessionPlan(content: String) {
+        viewModelScope.launch {
+            val ok = runCatchingActive { ahpClient.updateSessionPlan(content) }.getOrDefault(false)
+            if (ok) {
+                _uiState.update { it.copy(toastMessage = "任务计划已保存至宿主机") }
+            }
+        }
+    }
+
+    fun deleteSessionPlan() {
+        viewModelScope.launch {
+            val ok = runCatchingActive { ahpClient.deleteSessionPlan() }.getOrDefault(false)
+            if (ok) {
+                _uiState.update { it.copy(toastMessage = "任务计划已清空") }
+            }
+        }
+    }
+
+    fun dismissSteeringConsumedNotice() {
+        ahpClient.dismissSteeringConsumedNotice()
+    }
+
+    fun cancelPendingMessage(id: String, kind: String = "queued") {
+        val ok = runCatching { ahpClient.cancelPendingMessage(id, kind) }.getOrDefault(false)
+        if (!ok) {
+            _uiState.update { it.copy(toastMessage = "连接已断开，取消排队未发送") }
+        }
+    }
+
+    fun dismissError() {
+        ahpClient.dismissError()
+    }
+
+    fun dismissCompactionNotice() {
+        ahpClient.dismissCompactionNotice()
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    // --- Server-side Pin / Archive / Delete ---
+
+    fun togglePinSession(session: SessionSummary) {
+        val token = tokenStore.token ?: return
+        val taskId = session.taskId
+        if (taskId.isNullOrBlank()) {
+            // Host-direct live sessions without a cloud taskId use persistent local pinning
+            val wasLocalPinned = session.id in _uiState.value.localPinnedSessionIds
+            val nextLocal = tokenStore.toggleLocalPinnedSession(session.id)
+            _uiState.update {
+                it.copy(
+                    localPinnedSessionIds = nextLocal,
+                    toastMessage = if (wasLocalPinned) "已取消置顶" else "已本地置顶该会话"
+                )
+            }
+            return
+        }
+        val wasPinned = taskId in _uiState.value.pinnedTaskIds
+        _uiState.update { st ->
+            val next = if (wasPinned) st.pinnedTaskIds - taskId else st.pinnedTaskIds + taskId
+            st.copy(pinnedTaskIds = next)
+        }
+        viewModelScope.launch {
+            try {
+                if (wasPinned) api.unpinTask(token, taskId) else api.pinTask(token, taskId)
+                _uiState.update { it.copy(toastMessage = if (wasPinned) "已取消置顶" else "已置顶该会话") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Rollback on failure
+                _uiState.update { st ->
+                    val rollback = if (wasPinned) st.pinnedTaskIds + taskId else st.pinnedTaskIds - taskId
+                    st.copy(pinnedTaskIds = rollback, toastMessage = "置顶操作失败: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun archiveSession(session: SessionSummary) {
+        val token = tokenStore.token ?: return
+        val taskId = session.taskId ?: run {
+            _uiState.update { it.copy(toastMessage = "该会话无任务 ID，暂不支持归档") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.archiveTask(token, taskId)
+                _uiState.update { st ->
+                    st.copy(
+                        sessions = st.sessions.filterNot { it.id == session.id },
+                        pinnedTaskIds = st.pinnedTaskIds - taskId,
+                        toastMessage = "已归档会话"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toastMessage = "归档失败: ${e.message}") }
+            }
+        }
+    }
+
+    fun deleteSession(session: SessionSummary) {
+        val token = tokenStore.token ?: return
+        val taskId = session.taskId ?: run {
+            _uiState.update { it.copy(toastMessage = "该会话无任务 ID，暂不支持删除") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                api.deleteTask(token, taskId)
+                _uiState.update { st ->
+                    st.copy(
+                        sessions = st.sessions.filterNot { it.id == session.id },
+                        pinnedTaskIds = st.pinnedTaskIds - taskId,
+                        toastMessage = "已永久删除会话"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(toastMessage = "删除失败: ${e.message}") }
+            }
+        }
+    }
+
+    // --- Changeset Diff Viewer & Operations ---
+
+    fun openChangeset() {
+        viewModelScope.launch {
+            ahpClient.openChangeset()
+        }
+    }
+
+    fun loadChangesetFileDiff(fileId: String) {
+        viewModelScope.launch {
+            ahpClient.loadChangesetFileDiff(fileId)
+        }
+    }
+
+    fun invokeChangesetOperation(operationId: String, fileId: String? = null) {
+        viewModelScope.launch {
+            val ok = ahpClient.invokeChangesetOperation(operationId, selectionId = fileId, affirmativeConsent = true)
+            if (ok) {
+                _uiState.update { it.copy(toastMessage = "变更集操作已执行") }
+            }
+        }
+    }
+
+    fun closeChangeset() {
+        ahpClient.closeChangeset()
+    }
+
+    // --- Remote Projects, Directory Browser, File Preview & Completions ---
+
+    fun loadRemoteProjects(targetEnvId: String? = null) {
+        val token = tokenStore.token ?: return
+        val hosts = _uiState.value.onlineHosts
+        val host = targetEnvId?.let { id -> hosts.firstOrNull { it.id == id } } ?: hosts.firstOrNull() ?: return
+        viewModelScope.launch {
+            runCatching { ahpClient.fetchRemoteProjects(token, host) }
+        }
+    }
+
+    fun browseRemoteDirectory(targetEnvId: String? = null, path: String) {
+        val token = tokenStore.token ?: return
+        val hosts = _uiState.value.onlineHosts
+        val host = targetEnvId?.let { id -> hosts.firstOrNull { it.id == id } } ?: hosts.firstOrNull() ?: return
+        if (path.isBlank()) return
+        directoryJob?.cancel()
+        directoryJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingDirectory = true) }
+            val entries = runCatching { ahpClient.listRemoteDirectory(token, host, path) }
+                .onFailure { err ->
+                    _uiState.update { it.copy(toastMessage = "读取目录失败: ${err.message}") }
+                }
+                .getOrDefault(emptyList())
+            _uiState.update { it.copy(directoryEntries = entries, isLoadingDirectory = false) }
+        }
+    }
+
+    fun clearDirectoryEntries() {
+        directoryJob?.cancel()
+        _uiState.update { it.copy(directoryEntries = emptyList(), isLoadingDirectory = false) }
+    }
+
+    fun openRemoteFile(uriOrPath: String) {
+        viewModelScope.launch {
+            ahpClient.openRemoteFile(uriOrPath)
+        }
+    }
+
+    fun dismissRemoteFile() {
+        ahpClient.dismissRemoteFile()
+    }
+
+    fun updateCompletionsForInput(text: String) {
+        val token = extractCompletionTriggerToken(text)
+        if (token == null || liveState.value.phase != ConnectionPhase.CONNECTED) {
+            completionJob?.cancel()
+            if (_uiState.value.completions.isNotEmpty()) {
+                _uiState.update { it.copy(completions = emptyList()) }
+            }
+            return
+        }
+        completionJob?.cancel()
+        completionJob = viewModelScope.launch {
+            delay(200L)
+            val items = ahpClient.fetchCompletions(token)
+            _uiState.update { it.copy(completions = items.take(12)) }
+        }
+    }
+
+    fun clearCompletions() {
+        completionJob?.cancel()
+        if (_uiState.value.completions.isNotEmpty()) {
+            _uiState.update { it.copy(completions = emptyList()) }
+        }
+    }
+
+    fun addQuickPhrase(phrase: String) {
+        val trimmed = phrase.trim()
+        if (trimmed.isEmpty()) return
+        val next = (_uiState.value.quickPhrases + trimmed).distinct().take(20)
+        tokenStore.saveQuickPhrases(next)
+        _uiState.update { it.copy(quickPhrases = next) }
+    }
+
+    fun removeQuickPhrase(phrase: String) {
+        val next = _uiState.value.quickPhrases.filterNot { it == phrase }
+        tokenStore.saveQuickPhrases(next)
+        _uiState.update { it.copy(quickPhrases = next) }
+    }
+
+    fun resetQuickPhrases() {
+        val defaults = tokenStore.resetQuickPhrases()
+        _uiState.update { it.copy(quickPhrases = defaults, toastMessage = "已恢复默认快捷指令") }
+    }
+
+    /**
+     * Handles Android Notification RemoteInput direct reply from shade/lockscreen.
+     * Completes a simple pending `ask_user` prompt if one matches, otherwise sends a chat reply.
+     */
+    private fun handleNotificationDirectReply(replyText: String) {
+        val trimmed = replyText.trim()
+        if (trimmed.isBlank()) return
+        val live = ahpClient.state.value
+        val pendingInput = AhpParser.findPendingInputRequest(live.turns)
+        if (pendingInput != null) {
+            val singleQ = pendingInput.questions.singleOrNull()
+            when {
+                pendingInput.questions.isEmpty() -> {
+                    completeInputRequest(pendingInput.id, "accept", emptyMap())
+                    return
+                }
+                singleQ != null && singleQ.kind == "text" -> {
+                    completeInputRequest(
+                        pendingInput.id,
+                        "accept",
+                        mapOf(singleQ.id to ChatInputAnswerPayload.Text(trimmed))
+                    )
+                    return
+                }
+                singleQ != null && singleQ.kind == "single-select" && singleQ.allowFreeformInput -> {
+                    completeInputRequest(
+                        pendingInput.id,
+                        "accept",
+                        mapOf(singleQ.id to ChatInputAnswerPayload.Selected(optionId = null, freeform = trimmed))
+                    )
+                    return
+                }
+            }
+        }
+        sendReply(trimmed, sendAsSteering = false)
+    }
+
+    /**
+     * Triggers `extensions/repairSandbox` on the currently attached host session.
+     */
+    fun repairSandbox() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(toastMessage = "正在向宿主机发起沙箱修复…") }
+            val result = ahpClient.repairSandbox()
+            val message = result.getOrElse { err ->
+                "沙箱修复失败: ${err.message ?: "未知错误"}"
+            }
+            _uiState.update { it.copy(toastMessage = message) }
+        }
+    }
+
+    /**
+     * Force-disposes a stuck host terminal via `extensions/forceDisposeTerminal`.
+     */
+    fun forceDisposeTerminal(item: BackgroundWorkItem) {
+        viewModelScope.launch {
+            val result = ahpClient.forceDisposeTerminal(item)
+            val message = result.getOrElse { err ->
+                "强杀终端失败: ${err.message ?: "未知错误"}"
+            }
+            _uiState.update { it.copy(toastMessage = message) }
+            ahpClient.fetchBackgroundAndAutopilotStatus()
+        }
+    }
+
+    private fun checkBatteryOptimizationIgnored(): Boolean {
+        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return true
+        return runCatching { pm.isIgnoringBatteryOptimizations(getApplication<Application>().packageName) }
+            .getOrDefault(true)
+    }
+
+    fun refreshBatteryOptimizationStatus() {
+        val ignored = checkBatteryOptimizationIgnored()
+        if (_uiState.value.isBatteryOptimizationIgnored != ignored) {
+            _uiState.update { it.copy(isBatteryOptimizationIgnored = ignored) }
+        }
+    }
+
+    fun dismissBatteryPrompt() {
+        tokenStore.dismissBatteryPrompt()
+        _uiState.update { it.copy(batteryPromptDismissed = true) }
+    }
+
+    private fun handleNetworkTransition() {
+        networkChangeJob?.cancel()
+        networkChangeJob = viewModelScope.launch {
+            delay(350L)
+            if (tokenStore.token.isNullOrBlank()) return@launch
+            taskFeedClient.reconnectNow()
+            val st = _uiState.value
+            when (st.screen) {
+                AppScreen.CHAT -> {
+                    val session = st.activeSessionSummary ?: return@launch
+                    if (session.isLiveCapable && liveState.value.phase != ConnectionPhase.READ_ONLY_HISTORY) {
+                        autoReconnectAttempts = 0
+                        autoReconnectJob?.cancel()
+                        openSession(session, forceReconnect = true, fromAutoReconnect = true)
+                    }
+                }
+                AppScreen.SESSIONS -> {
+                    refreshDashboard(forceHostDiscovery = false)
+                }
+                AppScreen.LOGIN -> Unit
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        if (networkCallbackRegistered) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(defaultNetworkCallback) }
+            networkCallbackRegistered = false
+        }
+        networkChangeJob?.cancel()
+        CopilotIslandService.approvalActionHandler = null
+        CopilotIslandService.directReplyHandler = null
+        autoReconnectJob?.cancel()
+        probeJob?.cancel()
+        feedDebounceJob?.cancel()
+        draftSyncJob?.cancel()
+        completionJob?.cancel()
+        directoryJob?.cancel()
+        CopilotIslandService.stop(getApplication())
+        taskFeedClient.stop()
+        ahpClient.disconnect()
+    }
+}
+
+internal fun extractCompletionTriggerToken(input: String): String? {
+    if (input.isBlank()) return null
+    val lastWhitespace = input.indexOfLast { it.isWhitespace() }
+    val token = input.substring(lastWhitespace + 1)
+    if (token.startsWith("@") && token.length >= 1) return token
+    if (lastWhitespace < 0 && token.startsWith("/") && token.length >= 1) return token
+    return null
+}
+
+internal fun applyCompletionInsert(input: String, insertText: String): String {
+    val lastWhitespace = input.indexOfLast { it.isWhitespace() }
+    val prefix = if (lastWhitespace < 0) "" else input.substring(0, lastWhitespace + 1)
+    val suffix = if (insertText.endsWith(" ") || insertText.endsWith("/")) "" else " "
+    return "$prefix$insertText$suffix"
+}

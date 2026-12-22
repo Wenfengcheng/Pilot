@@ -1,0 +1,610 @@
+package io.github.rinceyuan.pilot.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import io.github.rinceyuan.pilot.MainActivity
+import io.github.rinceyuan.pilot.R
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.SessionAttention
+import java.util.concurrent.ConcurrentHashMap
+
+data class IslandStatusSnapshot(
+    val sessionTitle: String,
+    val phase: ConnectionPhase,
+    val isGenerating: Boolean,
+    val isCompacting: Boolean = false,
+    val isWaitingForApproval: Boolean = false,
+    val isWaitingForInput: Boolean = false,
+    val hasTurns: Boolean,
+    val activeToolName: String?,
+    val usagePercent: Int?,
+    val isReconnecting: Boolean
+)
+
+/**
+ * Foreground service that:
+ * 1. Keeps the AWPS WebSocket process alive when returning to Home (prevents HyperOS socket freeze / Broken pipe).
+ * 2. Publishes a live status capsule to Android 16/17 Promoted Ongoing Notifications (Live Updates)
+ *    AND Xiaomi HyperOS 3/4 Super Island (`miui.focus.param`).
+ */
+class CopilotIslandService : Service() {
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        startRequested = false
+        ensureChannel(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action == ACTION_APPROVE_TOOL || action == ACTION_DENY_TOOL) {
+            val turnId = intent.getStringExtra(EXTRA_TURN_ID).orEmpty()
+            val toolCallId = intent.getStringExtra(EXTRA_TOOL_CALL_ID).orEmpty()
+            val approved = action == ACTION_APPROVE_TOOL
+            if (turnId.isNotBlank() && toolCallId.isNotBlank()) {
+                runCatching { approvalActionHandler?.invoke(turnId, toolCallId, approved) }
+            }
+            cancelAttentionAlert(this)
+            if (!isRunning && latestSnapshot == null) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        } else if (action == ACTION_DIRECT_REPLY) {
+            val replyText = RemoteInput.getResultsFromIntent(intent)
+                ?.getCharSequence(KEY_DIRECT_REPLY)
+                ?.toString()
+                ?.trim()
+                .orEmpty()
+            if (replyText.isNotBlank()) {
+                runCatching { directReplyHandler?.invoke(replyText) }
+            }
+            cancelAttentionAlert(this)
+            if (!isRunning && latestSnapshot == null) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
+
+        val snap = latestSnapshot
+        val shouldStop = action == ACTION_STOP || snap == null
+        val displaySnap = snap ?: IslandStatusSnapshot(
+            sessionTitle = "Copilot CLI",
+            phase = ConnectionPhase.DISCONNECTED,
+            isGenerating = false,
+            hasTurns = false,
+            activeToolName = null,
+            usagePercent = null,
+            isReconnecting = false
+        )
+
+        // Always fulfill startForeground() contract after startForegroundService() before stopping
+        val notification = buildNotification(this, displaySnap)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        if (shouldStop) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6-hour rolling window for dataSync FGS; stop cleanly to avoid crash
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        startRequested = false
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "copilot_live_island"
+        private const val ALERT_CHANNEL_ID = "copilot_attention_alert"
+        private const val CROSS_HOST_DONE_CHANNEL_ID = "copilot_cross_host_done"
+        private const val NOTIFICATION_ID = 1001
+        private const val ALERT_NOTIFICATION_ID = 1002
+        private const val CROSS_HOST_ALERT_BASE_ID = 2000
+        private const val ACTION_UPDATE = "io.github.rinceyuan.pilot.action.UPDATE_ISLAND"
+        private const val ACTION_STOP = "io.github.rinceyuan.pilot.action.STOP_ISLAND"
+        private const val ACTION_APPROVE_TOOL = "io.github.rinceyuan.pilot.action.APPROVE_TOOL"
+        private const val ACTION_DENY_TOOL = "io.github.rinceyuan.pilot.action.DENY_TOOL"
+        private const val ACTION_DIRECT_REPLY = "io.github.rinceyuan.pilot.action.DIRECT_REPLY"
+        private const val KEY_DIRECT_REPLY = "key_direct_reply"
+        private const val EXTRA_TURN_ID = "extra_turn_id"
+        private const val EXTRA_TOOL_CALL_ID = "extra_tool_call_id"
+        const val EXTRA_TARGET_SESSION_ID = "extra_target_session_id"
+
+        @Volatile
+        var approvalActionHandler: ((turnId: String, toolCallId: String, approved: Boolean) -> Unit)? = null
+
+        @Volatile
+        var directReplyHandler: ((text: String) -> Unit)? = null
+
+        @Volatile
+        private var isRunning = false
+
+        @Volatile
+        private var startRequested = false
+
+        @Volatile
+        private var latestSnapshot: IslandStatusSnapshot? = null
+
+        @Volatile
+        private var lastAttentionAlertKey: String? = null
+
+        private val activeCrossHostAlerts = ConcurrentHashMap<String, String>()
+
+        @Volatile
+        private var sequenceCounter = 1
+
+        fun update(context: Context, snapshot: IslandStatusSnapshot) {
+            val appCtx = context.applicationContext
+            if (latestSnapshot == snapshot && (isRunning || startRequested)) return
+            latestSnapshot = snapshot
+            ensureChannel(appCtx)
+
+            if (isRunning) {
+                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                runCatching { nm.notify(NOTIFICATION_ID, buildNotification(appCtx, snapshot)) }
+                return
+            }
+
+            if (startRequested) return
+            startRequested = true
+            val intent = Intent(appCtx, CopilotIslandService::class.java).apply {
+                action = ACTION_UPDATE
+            }
+            val started = runCatching {
+                ContextCompat.startForegroundService(appCtx, intent)
+            }.isSuccess
+            if (!started) {
+                startRequested = false
+            }
+        }
+
+        fun stop(context: Context) {
+            val appCtx = context.applicationContext
+            latestSnapshot = null
+            cancelAttentionAlert(appCtx)
+            val nm = appCtx.getSystemService(NotificationManager::class.java)
+            runCatching { nm.cancel(NOTIFICATION_ID) }
+            if (isRunning || startRequested) {
+                startRequested = false
+                runCatching {
+                    appCtx.stopService(Intent(appCtx, CopilotIslandService::class.java))
+                }
+            }
+        }
+
+        fun notifyAttentionNeeded(
+            context: Context,
+            alertKey: String,
+            title: String,
+            body: String,
+            approvalTurnId: String? = null,
+            approvalToolCallId: String? = null,
+            allowDirectReply: Boolean = false,
+            replyPlaceholder: String = "快捷回复 Copilot…"
+        ) {
+            if (alertKey == lastAttentionAlertKey) return
+            lastAttentionAlertKey = alertKey
+            val appCtx = context.applicationContext
+            ensureAlertChannel(appCtx)
+            val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appCtx,
+                1,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = Notification.Builder(appCtx, ALERT_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+
+            if (!approvalTurnId.isNullOrBlank() && !approvalToolCallId.isNullOrBlank()) {
+                val approveIntent = Intent(appCtx, CopilotIslandService::class.java).apply {
+                    action = ACTION_APPROVE_TOOL
+                    putExtra(EXTRA_TURN_ID, approvalTurnId)
+                    putExtra(EXTRA_TOOL_CALL_ID, approvalToolCallId)
+                }
+                val denyIntent = Intent(appCtx, CopilotIslandService::class.java).apply {
+                    action = ACTION_DENY_TOOL
+                    putExtra(EXTRA_TURN_ID, approvalTurnId)
+                    putExtra(EXTRA_TOOL_CALL_ID, approvalToolCallId)
+                }
+                val approvePi = PendingIntent.getService(
+                    appCtx,
+                    201,
+                    approveIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val denyPi = PendingIntent.getService(
+                    appCtx,
+                    202,
+                    denyIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(appCtx, android.R.drawable.checkbox_on_background),
+                        "允许执行",
+                        approvePi
+                    ).build()
+                )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(appCtx, android.R.drawable.ic_menu_close_clear_cancel),
+                        "拒绝",
+                        denyPi
+                    ).build()
+                )
+            }
+
+            if (allowDirectReply) {
+                val replyIntent = Intent(appCtx, CopilotIslandService::class.java).apply {
+                    action = ACTION_DIRECT_REPLY
+                }
+                val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val replyPi = PendingIntent.getService(
+                    appCtx,
+                    203,
+                    replyIntent,
+                    replyFlags
+                )
+                val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
+                    .setLabel(replyPlaceholder)
+                    .build()
+                builder.addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(appCtx, android.R.drawable.ic_menu_send),
+                        "直接回复",
+                        replyPi
+                    ).addRemoteInput(remoteInput).build()
+                )
+            }
+
+            val nm = appCtx.getSystemService(NotificationManager::class.java)
+            runCatching { nm.notify(ALERT_NOTIFICATION_ID, builder.build()) }
+        }
+
+        fun cancelAttentionAlert(context: Context) {
+            if (lastAttentionAlertKey == null) return
+            lastAttentionAlertKey = null
+            val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+            runCatching { nm.cancel(ALERT_NOTIFICATION_ID) }
+        }
+
+        private fun crossHostNotificationId(sessionId: String): Int =
+            CROSS_HOST_ALERT_BASE_ID + ((sessionId.hashCode() and 0x7FFF) % 1000)
+
+        /**
+         * Posts a system notification for a background / cross-host session that just finished
+         * or paused waiting for approval/input. Tapping the notification deep-links directly
+         * into that specific session via [EXTRA_TARGET_SESSION_ID].
+         */
+        fun notifyCrossHostSessionAttention(
+            context: Context,
+            sessionId: String,
+            hostName: String?,
+            sessionTitle: String,
+            attention: SessionAttention
+        ) {
+            val alertKey = "$sessionId:${attention.name}"
+            if (activeCrossHostAlerts[sessionId] == alertKey) return
+            activeCrossHostAlerts[sessionId] = alertKey
+
+            val appCtx = context.applicationContext
+            val channelId = if (attention == SessionAttention.NEEDS_ATTENTION) {
+                ensureAlertChannel(appCtx)
+                ALERT_CHANNEL_ID
+            } else {
+                ensureCrossHostDoneChannel(appCtx)
+                CROSS_HOST_DONE_CHANNEL_ID
+            }
+
+            val notifId = crossHostNotificationId(sessionId)
+            val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_TARGET_SESSION_ID, sessionId)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appCtx,
+                notifId,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val hostPrefix = hostName?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+            val cleanTitle = sessionTitle.ifBlank { "Copilot 会话" }
+            val (title, body) = when (attention) {
+                SessionAttention.NEEDS_ATTENTION ->
+                    "${hostPrefix}待处理 · $cleanTitle" to "宿主机上的 Copilot 会话正在等待你的审批或回复 · 点击直达"
+                SessionAttention.COMPLETED ->
+                    "${hostPrefix}已完成 · $cleanTitle" to "后台会话已完成回复 · 点击直达查看结果"
+            }
+
+            val builder = Notification.Builder(appCtx, channelId)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setCategory(
+                    if (attention == SessionAttention.NEEDS_ATTENTION) Notification.CATEGORY_REMINDER
+                    else Notification.CATEGORY_STATUS
+                )
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+
+            val nm = appCtx.getSystemService(NotificationManager::class.java)
+            runCatching { nm.notify(notifId, builder.build()) }
+        }
+
+        fun cancelCrossHostSessionAlert(context: Context, sessionId: String) {
+            if (activeCrossHostAlerts.remove(sessionId) == null) return
+            val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+            runCatching { nm.cancel(crossHostNotificationId(sessionId)) }
+        }
+
+        fun cancelAllCrossHostAlerts(context: Context) {
+            val ids = activeCrossHostAlerts.keys.toList()
+            activeCrossHostAlerts.clear()
+            if (ids.isEmpty()) return
+            val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+            for (sid in ids) {
+                runCatching { nm.cancel(crossHostNotificationId(sid)) }
+            }
+        }
+
+        private fun ensureCrossHostDoneChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CROSS_HOST_DONE_CHANNEL_ID) != null) return
+            val channel = NotificationChannel(
+                CROSS_HOST_DONE_CHANNEL_ID,
+                "Copilot 后台会话完成提醒",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "其他宿主机上的 Copilot CLI 会话执行完毕时发送直达通知"
+                setShowBadge(true)
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        private fun ensureAlertChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(ALERT_CHANNEL_ID) != null) return
+            val channel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "Copilot 审批与提问强提醒",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "电脑端 Copilot CLI 需要人工审批或回答问题时立即震动提醒"
+                enableVibration(true)
+                setShowBadge(true)
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        private fun ensureChannel(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Copilot 实时会话状态",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "后台保持远程会话连接，并在超级岛/实况通知中显示执行状态"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(channel)
+        }
+
+        private fun buildNotification(context: Context, snap: IslandStatusSnapshot): Notification {
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentPendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val shortChip = when {
+                snap.isReconnecting || snap.phase == ConnectionPhase.CONNECTING -> "重连中"
+                snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED -> "已断开"
+                snap.isWaitingForApproval -> "待审批"
+                snap.isWaitingForInput -> "待回复"
+                snap.isCompacting -> "压缩中"
+                snap.isGenerating -> "执行中"
+                snap.hasTurns -> "已完成"
+                else -> "已连接"
+            }
+
+            val title = snap.sessionTitle.ifBlank { "Copilot CLI" }
+            val content = when {
+                snap.isReconnecting -> "网络波动，正在自动重连宿主机..."
+                snap.phase == ConnectionPhase.CONNECTING -> "正在通过 HPKE 隧道连接宿主机..."
+                snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED ->
+                    "连接已断开，点击返回重连"
+                snap.isWaitingForApproval ->
+                    "有工具调用等待权限审批 · 点击确认"
+                snap.isWaitingForInput ->
+                    "Copilot 正在等待你的输入/选择 · 点击回复"
+                snap.isCompacting ->
+                    "正在压缩对话历史，释放上下文窗口..."
+                snap.isGenerating && !snap.activeToolName.isNullOrBlank() ->
+                    "正在执行 · ${snap.activeToolName}"
+                snap.isGenerating ->
+                    "Copilot 正在思考并生成回复..."
+                snap.usagePercent != null ->
+                    "实时已连接 · 上下文 ${snap.usagePercent}% · 点击返回"
+                else ->
+                    "实时已连接 · 点击返回对话"
+            }
+
+            val builder = Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(content)
+                .setSubText("Copilot CLI")
+                .setContentIntent(contentPendingIntent)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+
+            val extras = Bundle()
+
+            // 1. Android 16/17 native Promoted Ongoing Notification (Live Updates / status bar chip)
+            if (Build.VERSION.SDK_INT >= 36) {
+                runCatching {
+                    Notification.Builder::class.java
+                        .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                        .invoke(builder, true)
+                }
+                builder.setShortCriticalText(shortChip)
+                val progressStyle = Notification.ProgressStyle()
+                if (snap.isCompacting || snap.isGenerating || snap.isReconnecting || snap.phase == ConnectionPhase.CONNECTING) {
+                    progressStyle.setProgressIndeterminate(true)
+                } else {
+                    val pct = (snap.usagePercent ?: 100).coerceIn(1, 100)
+                    progressStyle
+                        .addProgressSegment(Notification.ProgressStyle.Segment(100))
+                        .setProgress(pct)
+                }
+                builder.setStyle(progressStyle)
+            } else {
+                builder.setStyle(Notification.BigTextStyle().bigText(content))
+            }
+            extras.putBoolean("android.requestPromotedOngoing", true)
+            extras.putString("android.shortCriticalText", shortChip)
+
+            // 2. Xiaomi HyperOS 3/4 Super Island (焦点通知 / 超级岛)
+            if (isHyperOsIslandSupported(context)) {
+                val seq = sequenceCounter++
+                val islandJson = buildHyperOsIslandJson(
+                    title = title,
+                    content = content,
+                    shortChip = shortChip,
+                    sequence = seq
+                )
+                extras.putString("miui.focus.param", islandJson)
+                val pics = Bundle().apply {
+                    putParcelable(
+                        "miui.focus.pic_island_icon",
+                        Icon.createWithResource(context, R.mipmap.ic_launcher)
+                    )
+                }
+                extras.putBundle("miui.focus.pics", pics)
+            }
+
+            builder.addExtras(extras)
+            return builder.build()
+        }
+
+        private fun isHyperOsIslandSupported(context: Context): Boolean {
+            return runCatching {
+                Settings.System.getInt(context.contentResolver, "notification_focus_protocol", 0) >= 3
+            }.getOrDefault(false)
+        }
+
+        private fun buildHyperOsIslandJson(
+            title: String,
+            content: String,
+            shortChip: String,
+            sequence: Int
+        ): String {
+            return buildJsonObject {
+                putJsonObject("param_v2") {
+                    put("protocol", 1)
+                    put("enableFloat", false)
+                    put("updatable", true)
+                    put("sequence", sequence)
+                    put("ticker", "Pilot · $shortChip")
+                    put("aodTitle", "Pilot $shortChip")
+                    putJsonObject("param_island") {
+                        put("islandProperty", 1)
+                        putJsonObject("bigIslandArea") {
+                            putJsonObject("imageTextInfoLeft") {
+                                put("type", 1)
+                                putJsonObject("picInfo") {
+                                    put("type", 1)
+                                    put("pic", "miui.focus.pic_island_icon")
+                                }
+                                putJsonObject("textInfo") {
+                                    put("frontTitle", "Pilot")
+                                    put("title", shortChip)
+                                    put("content", content.take(36))
+                                    put("useHighLight", true)
+                                }
+                            }
+                        }
+                        putJsonObject("smallIslandArea") {
+                            putJsonObject("picInfo") {
+                                put("type", 1)
+                                put("pic", "miui.focus.pic_island_icon")
+                            }
+                        }
+                    }
+                    putJsonObject("baseInfo") {
+                        put("title", title.take(28))
+                        put("content", content.take(60))
+                        put("type", 2)
+                    }
+                }
+            }.toString()
+        }
+    }
+}

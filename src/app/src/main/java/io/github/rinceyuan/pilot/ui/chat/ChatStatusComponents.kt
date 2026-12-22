@@ -1,0 +1,1102 @@
+package io.github.rinceyuan.pilot.ui.chat
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import androidx.core.net.toUri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LaptopMac
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetOperationInfo
+import io.github.rinceyuan.pilot.data.ChangesetViewerState
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatInputRequest
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.ConnectStepState
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.ConnectionProgress
+import io.github.rinceyuan.pilot.data.PendingChatMessage
+import io.github.rinceyuan.pilot.data.PendingImageAttachment
+import io.github.rinceyuan.pilot.data.RemoteFileContent
+import io.github.rinceyuan.pilot.data.SessionPlanState
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.network.AhpParser
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.network.LiveSessionState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import io.github.rinceyuan.pilot.data.SessionAttention
+import io.github.rinceyuan.pilot.ui.GhColors
+
+@Composable
+internal fun LiveStatusStrip(
+    liveState: LiveSessionState,
+    onClickModel: () -> Unit,
+    onClickSessionInfo: () -> Unit,
+    onClickApproveAll: () -> Unit,
+    onClickPlan: () -> Unit,
+    onClickChanges: () -> Unit
+) {
+    Surface(
+        color = GhColors.Surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            LiveStatusPills(
+                liveState = liveState,
+                onClickModel = onClickModel,
+                onClickSessionInfo = onClickSessionInfo,
+                onClickApproveAll = onClickApproveAll,
+                onClickPlan = onClickPlan,
+                onClickChanges = onClickChanges,
+                compact = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            HorizontalDivider(color = GhColors.Border)
+        }
+    }
+}
+
+@Composable
+internal fun LiveStatusPills(
+    liveState: LiveSessionState,
+    onClickModel: () -> Unit,
+    onClickSessionInfo: () -> Unit,
+    onClickApproveAll: () -> Unit,
+    onClickPlan: () -> Unit,
+    onClickChanges: () -> Unit,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val modelLabel = remember(
+        liveState.selectedModelId,
+        liveState.selectedReasoningEffort,
+        liveState.availableModels,
+        liveState.autoModeResolution
+    ) {
+        val m = liveState.availableModels.firstOrNull { it.id == liveState.selectedModelId }
+        val base = m?.name ?: liveState.selectedModelId ?: "默认模型"
+        val chosenAutoModel = liveState.autoModeResolution?.chosenModel
+        val resolvedSuffix = if (liveState.selectedModelId.equals("auto", ignoreCase = true) &&
+            !chosenAutoModel.isNullOrBlank()
+        ) "→$chosenAutoModel" else ""
+        val effort = liveState.selectedReasoningEffort
+        if (!effort.isNullOrBlank()) "$base$resolvedSuffix · $effort" else "$base$resolvedSuffix"
+    }
+    val modeLabel = when (liveState.sessionMode) {
+        "autopilot" -> "自动模式"
+        "plan" -> "计划模式"
+        "interactive" -> "交互模式"
+        "" -> ""
+        else -> liveState.sessionMode
+    }
+    val usage = liveState.usageInfo
+    val changes = liveState.changes
+    val pillShape = RoundedCornerShape(6.dp)
+    val fontSize = if (compact) 10.sp else 10.5.sp
+    val lineHeight = if (compact) 12.sp else 13.sp
+    val hPad = if (compact) 5.dp else 6.dp
+    val vPad = if (compact) 1.5.dp else 2.dp
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Model & effort selector pill
+        Surface(
+            color = GhColors.SurfaceVariant,
+            shape = pillShape,
+            border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .clip(pillShape)
+                .clickable(onClick = onClickModel)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SmartToy,
+                    contentDescription = null,
+                    tint = GhColors.Primary,
+                    modifier = Modifier.size(if (compact) 11.dp else 12.dp)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = modelLabel,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    color = GhColors.TextPrimary
+                )
+            }
+        }
+
+        // Mode pill
+        if (modeLabel.isNotBlank()) {
+            Surface(
+                color = GhColors.SurfaceVariant,
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, GhColors.Border),
+                modifier = Modifier
+                    .clip(pillShape)
+                    .clickable(onClick = onClickSessionInfo)
+            ) {
+                Text(
+                    text = modeLabel,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    color = GhColors.TextSecondary,
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad)
+                )
+            }
+        }
+
+        // One-tap Approve-All toggle pill
+        run {
+            val approveAll = liveState.isApproveAllEnabled
+            val pillColor = if (approveAll) GhColors.Green else GhColors.TextSecondary
+            Surface(
+                color = if (approveAll) GhColors.Green.copy(alpha = 0.14f) else GhColors.SurfaceVariant,
+                shape = pillShape,
+                border = BorderStroke(
+                    0.8.dp,
+                    if (approveAll) GhColors.Green.copy(alpha = 0.45f) else GhColors.Border
+                ),
+                modifier = Modifier
+                    .clip(pillShape)
+                    .clickable(onClick = onClickApproveAll)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = null,
+                        tint = pillColor,
+                        modifier = Modifier.size(if (compact) 11.dp else 12.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = if (approveAll) "免审批" else "需审批",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        color = pillColor
+                    )
+                }
+            }
+        }
+
+        // Co-presence indicator when desktop CLI / other client is also active
+        if (!compact && liveState.otherActiveClients.isNotEmpty()) {
+            Surface(
+                color = GhColors.Primary.copy(alpha = 0.12f),
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LaptopMac,
+                        contentDescription = null,
+                        tint = GhColors.Primary,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "桌面同屏(${liveState.otherActiveClients.size})",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        color = GhColors.Primary
+                    )
+                }
+            }
+        }
+
+        // Plan & TODO pill
+        run {
+            val todos = liveState.planState.todos
+            val doneCount = todos.count { it.status == "done" }
+            val planLabel = if (todos.isNotEmpty()) "Plan $doneCount/${todos.size}" else "Plan"
+            Surface(
+                color = GhColors.SurfaceVariant,
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, GhColors.Border),
+                modifier = Modifier
+                    .clip(pillShape)
+                    .clickable(onClick = onClickPlan)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Checklist,
+                        contentDescription = null,
+                        tint = if (todos.isNotEmpty()) GhColors.Green else GhColors.TextSecondary,
+                        modifier = Modifier.size(if (compact) 11.dp else 12.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = planLabel,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        color = GhColors.TextPrimary
+                    )
+                }
+            }
+        }
+
+        // Running background tasks badge (tap to view details in SessionControlBottomSheet)
+        if (liveState.totalBackgroundTasksCount > 0) {
+            Surface(
+                color = GhColors.Yellow.copy(alpha = 0.14f),
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, GhColors.Yellow.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .clip(pillShape)
+                    .clickable(onClick = onClickSessionInfo)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Terminal,
+                        contentDescription = null,
+                        tint = GhColors.Yellow,
+                        modifier = Modifier.size(if (compact) 11.dp else 12.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "后台×${liveState.totalBackgroundTasksCount}",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        color = GhColors.Yellow
+                    )
+                }
+            }
+        }
+
+        // Compaction active badge
+        if (liveState.compaction.isCompacting) {
+            Surface(
+                color = GhColors.Yellow.copy(alpha = 0.16f),
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, GhColors.Yellow.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(if (compact) 9.dp else 10.dp),
+                        strokeWidth = 1.6.dp,
+                        color = GhColors.Yellow
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "压缩中",
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        color = GhColors.Yellow
+                    )
+                }
+            }
+        }
+
+        // Context window usage pill
+        if (usage != null && usage.tokenLimit > 0L) {
+            val pctColor = when {
+                usage.usagePercent >= 85 -> GhColors.Red
+                usage.usagePercent >= 65 -> GhColors.Yellow
+                else -> GhColors.Green
+            }
+            Surface(
+                color = pctColor.copy(alpha = 0.14f),
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, pctColor.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .clip(pillShape)
+                    .clickable(onClick = onClickSessionInfo)
+            ) {
+                Text(
+                    text = if (compact) "${usage.usagePercent}%" else "${usage.usagePercent}% · ${formatK(usage.currentTokens)}/${formatK(usage.tokenLimit)}",
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    color = pctColor,
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad)
+                )
+            }
+        }
+
+        // Changes summary pill (tap to open Changeset Diff Viewer)
+        val hasChanges = (changes != null && (changes.files > 0 || changes.additions > 0 || changes.deletions > 0)) ||
+            liveState.changesets.isNotEmpty()
+        if (!compact && hasChanges) {
+            val pillLabel = if (changes != null && (changes.files > 0 || changes.additions > 0 || changes.deletions > 0)) {
+                "+${changes.additions} -${changes.deletions} · ${changes.files}文件"
+            } else {
+                "变更 Diff"
+            }
+            Surface(
+                color = GhColors.Green.copy(alpha = 0.10f),
+                shape = pillShape,
+                border = BorderStroke(0.8.dp, GhColors.Green.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .clip(pillShape)
+                    .clickable(onClick = onClickChanges)
+            ) {
+                Text(
+                    text = pillLabel,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    color = GhColors.Green,
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PendingMessagesStrip(
+    pendingMessages: List<PendingChatMessage>,
+    isLandscape: Boolean,
+    onCancelPending: (String, String) -> Unit,
+    onReorderQueued: (List<String>) -> Unit
+) {
+    val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    val queuedIds = remember(pendingMessages) {
+        pendingMessages.filter { it.kind != "steering" }.map { it.id }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isLandscape) Modifier.windowInsetsPadding(horizontalCutout) else Modifier)
+            .horizontalScroll(rememberScrollState())
+            .padding(
+                horizontal = if (isLandscape) 8.dp else 12.dp,
+                vertical = if (isLandscape) 3.dp else 4.dp
+            ),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        pendingMessages.forEach { pm ->
+            val isSteering = pm.kind == "steering"
+            val label = if (isSteering) "插队引导" else "排队中"
+            val accent = if (isSteering) GhColors.Yellow else GhColors.Primary
+            val qIdx = if (isSteering) -1 else queuedIds.indexOf(pm.id)
+            val canMoveLeft = !isSteering && qIdx > 0
+            val canMoveRight = !isSteering && qIdx >= 0 && qIdx < queuedIds.lastIndex
+
+            Surface(
+                color = accent.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(0.8.dp, accent.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 7.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$label · ${pm.text.replace('\n', ' ').take(32)}",
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = GhColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (canMoveLeft) {
+                        Spacer(Modifier.width(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    val reordered = queuedIds.toMutableList()
+                                    val tmp = reordered[qIdx - 1]
+                                    reordered[qIdx - 1] = reordered[qIdx]
+                                    reordered[qIdx] = tmp
+                                    onReorderQueued(reordered)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "前移排队顺序",
+                                tint = GhColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    if (canMoveRight) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    val reordered = queuedIds.toMutableList()
+                                    val tmp = reordered[qIdx + 1]
+                                    reordered[qIdx + 1] = reordered[qIdx]
+                                    reordered[qIdx] = tmp
+                                    onReorderQueued(reordered)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "后移排队顺序",
+                                tint = GhColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .clickable { onCancelPending(pm.id, pm.kind) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "取消排队消息",
+                            tint = GhColors.TextSecondary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal val QuickReplyPhrases = listOf("继续", "可以", "暂停", "确认", "再排查下")
+
+@Composable
+internal fun QuickReplyBar(
+    canSend: Boolean,
+    onQuickSend: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    phrases: List<String> = QuickReplyPhrases,
+    onManagePhrases: () -> Unit = {},
+    inline: Boolean = false
+) {
+    val rowModifier = if (inline) {
+        modifier.horizontalScroll(rememberScrollState())
+    } else {
+        modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 1.dp)
+    }
+    Row(
+        modifier = rowModifier,
+        horizontalArrangement = Arrangement.spacedBy(if (inline) 4.dp else 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val textColor = if (canSend) GhColors.TextPrimary else GhColors.TextSecondary
+        phrases.forEach { phrase ->
+            val shape = RoundedCornerShape(if (inline) 6.dp else 7.dp)
+            Surface(
+                color = GhColors.SurfaceVariant,
+                shape = shape,
+                border = BorderStroke(0.75.dp, GhColors.Border),
+                modifier = Modifier
+                    .clip(shape)
+                    .clickable { onQuickSend(phrase) }
+            ) {
+                Text(
+                    text = phrase,
+                    fontSize = if (inline) 10.sp else 10.5.sp,
+                    lineHeight = if (inline) 12.sp else 13.sp,
+                    color = textColor,
+                    modifier = Modifier.padding(
+                        horizontal = if (inline) 6.dp else 7.dp,
+                        vertical = if (inline) 2.5.dp else 2.dp
+                    )
+                )
+            }
+        }
+        val addShape = RoundedCornerShape(if (inline) 6.dp else 7.dp)
+        Surface(
+            color = GhColors.Primary.copy(alpha = 0.12f),
+            shape = addShape,
+            border = BorderStroke(0.75.dp, GhColors.Primary.copy(alpha = 0.4f)),
+            modifier = Modifier
+                .clip(addShape)
+                .clickable(onClick = onManagePhrases)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = "自定义快捷指令",
+                tint = GhColors.Primary,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp).size(13.dp)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ManageQuickPhrasesDialog(
+    phrases: List<String>,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newPhrase by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text("自定义快捷指令", color = GhColors.TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newPhrase,
+                        onValueChange = { newPhrase = it },
+                        placeholder = { Text("如：/compact 或 跑单测并修复", fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = GhColors.Primary,
+                            unfocusedBorderColor = GhColors.Border,
+                            focusedTextColor = GhColors.TextPrimary,
+                            unfocusedTextColor = GhColors.TextPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (newPhrase.isNotBlank()) {
+                                onAdd(newPhrase)
+                                newPhrase = ""
+                            }
+                        },
+                        enabled = newPhrase.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = GhColors.Primary),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("添加", fontSize = 12.sp, color = GhColors.Bg)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    phrases.forEach { p ->
+                        Surface(
+                            color = GhColors.Bg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.8.dp, GhColors.Border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = p,
+                                    color = GhColors.TextPrimary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onRemove(p) },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "删除",
+                                        tint = GhColors.Red,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("完成", color = GhColors.Primary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onReset) {
+                Text("恢复默认", color = GhColors.TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun ConnectionProgressCard(
+    progress: ConnectionProgress,
+    compact: Boolean,
+    onRetry: () -> Unit
+) {
+    val startMs = remember(progress.startedAtMs) {
+        if (progress.startedAtMs > 0L) progress.startedAtMs else System.currentTimeMillis()
+    }
+    var elapsedMs by remember(startMs) { mutableLongStateOf(0L) }
+    LaunchedEffect(startMs) {
+        while (true) {
+            elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            delay(200L)
+        }
+    }
+
+    val elapsedSec = elapsedMs / 1000.0
+    val elapsedText = String.format(java.util.Locale.US, "%.1fs", elapsedSec)
+    val steps = progress.steps
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 360.dp),
+        colors = CardDefaults.cardColors(containerColor = GhColors.Surface),
+        border = BorderStroke(1.dp, GhColors.Border),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 14.dp else 18.dp,
+                vertical = if (compact) 12.dp else 16.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = GhColors.Primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = progress.title.ifBlank { "正在建立实时连接" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GhColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = elapsedText,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (elapsedSec >= 8.0) GhColors.Yellow else GhColors.TextSecondary
+                )
+            }
+
+            if (steps.isNotEmpty()) {
+                LinearProgressIndicator(
+                    progress = { progress.fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = GhColors.Primary,
+                    trackColor = GhColors.SurfaceVariant
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp)) {
+                    steps.forEach { step ->
+                        val isDone = step.state == ConnectStepState.DONE
+                        val isActive = step.state == ConnectStepState.ACTIVE
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(
+                                modifier = Modifier.size(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when (step.state) {
+                                    ConnectStepState.DONE -> Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = GhColors.Green,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    ConnectStepState.ACTIVE -> CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = GhColors.Primary
+                                    )
+                                    ConnectStepState.PENDING -> Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(GhColors.Border)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = step.label,
+                                    fontSize = if (compact) 12.sp else 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        isActive -> GhColors.TextPrimary
+                                        isDone -> GhColors.TextSecondary
+                                        else -> GhColors.TextSecondary.copy(alpha = 0.55f)
+                                    }
+                                )
+                                if (isActive && step.detail.isNotBlank()) {
+                                    Text(
+                                        text = step.detail,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        color = GhColors.Primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "正在准备加密通道...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary
+                )
+            }
+
+            if (elapsedSec >= 6.0) {
+                HorizontalDivider(color = GhColors.Border)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (progress.activeStep?.label == "同步对话记录") {
+                            "会话历史较长，正在持续拉取..."
+                        } else {
+                            "连接耗时偏长，可尝试重新握手"
+                        },
+                        fontSize = 11.5.sp,
+                        color = GhColors.TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("重试", color = GhColors.Primary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SteeringToggleChip(
+    sendAsSteering: Boolean,
+    onToggle: () -> Unit,
+    compact: Boolean
+) {
+    val shape = RoundedCornerShape(6.dp)
+    val accent = if (sendAsSteering) GhColors.Yellow else GhColors.TextSecondary
+    Surface(
+        color = if (sendAsSteering) GhColors.Yellow.copy(alpha = 0.18f) else GhColors.SurfaceVariant,
+        shape = shape,
+        border = BorderStroke(0.8.dp, if (sendAsSteering) GhColors.Yellow.copy(alpha = 0.7f) else GhColors.Border),
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClick = onToggle)
+    ) {
+        Text(
+            text = if (sendAsSteering) "插队引导" else "排队",
+            fontSize = if (compact) 10.5.sp else 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = if (sendAsSteering) FontWeight.SemiBold else FontWeight.Normal,
+            color = accent,
+            modifier = Modifier.padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+internal fun PendingApprovalStickyBar(
+    tool: ChatPart.ToolCall,
+    isLandscape: Boolean,
+    onApprove: (String?) -> Unit,
+    onDeny: (String?) -> Unit
+) {
+    val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    val firstApproveOption = tool.confirmationOptions.firstOrNull { opt ->
+        !opt.id.contains("deny", ignoreCase = true) &&
+            !opt.id.contains("reject", ignoreCase = true) &&
+            !opt.id.contains("cancel", ignoreCase = true)
+    }
+    val firstDenyOption = tool.confirmationOptions.firstOrNull { opt ->
+        opt.id.contains("deny", ignoreCase = true) ||
+            opt.id.contains("reject", ignoreCase = true) ||
+            opt.id.contains("cancel", ignoreCase = true)
+    }
+    Surface(
+        color = GhColors.Yellow.copy(alpha = 0.15f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isLandscape) Modifier.windowInsetsPadding(horizontalCutout) else Modifier)
+                .padding(horizontal = if (isLandscape) 8.dp else 12.dp, vertical = if (isLandscape) 4.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.GppMaybe,
+                contentDescription = null,
+                tint = GhColors.Yellow,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "待审批: ${tool.displayName}",
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = GhColors.Yellow,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                color = GhColors.Green,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onApprove(firstApproveOption?.id) }
+            ) {
+                Text(
+                    text = if (tool.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION) "放行" else "允许",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GhColors.Bg,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            Surface(
+                color = GhColors.Red.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(0.8.dp, GhColors.Red.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onDeny(firstDenyOption?.id) }
+            ) {
+                Text(
+                    text = "拒绝",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GhColors.Red,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompletionsStrip(
+    completions: List<ChatCompletionItem>,
+    isLandscape: Boolean,
+    onSelect: (ChatCompletionItem) -> Unit
+) {
+    val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isLandscape) Modifier.windowInsetsPadding(horizontalCutout) else Modifier)
+            .background(GhColors.Bg.copy(alpha = 0.7f))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = if (isLandscape) 8.dp else 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        completions.forEach { item ->
+            val shape = RoundedCornerShape(7.dp)
+            Surface(
+                color = GhColors.SurfaceVariant,
+                shape = shape,
+                border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .clip(shape)
+                    .clickable { onSelect(item) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = item.label,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = GhColors.Primary,
+                        maxLines = 1
+                    )
+                    if (!item.detail.isNullOrBlank()) {
+                        Text(
+                            text = item.detail,
+                            fontSize = 10.sp,
+                            color = GhColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

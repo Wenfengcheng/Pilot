@@ -1,0 +1,601 @@
+package io.github.rinceyuan.pilot.network
+
+import android.util.JsonReader
+import android.util.JsonToken
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.ConnectResponse
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.EnvironmentsEnvelope
+import io.github.rinceyuan.pilot.data.GitHubUser
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.SessionsEnvelope
+import io.github.rinceyuan.pilot.data.TaskFeedConnectResponse
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+internal suspend inline fun <T> runCatchingActive(block: () -> T): Result<T> {
+    val result = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure<T>(e)
+    }
+    currentCoroutineContext().ensureActive()
+    return result
+}
+
+class CmcApiClient(
+    private val http: OkHttpClient,
+    private val json: Json = Json { ignoreUnknownKeys = true }
+) {
+    private val emptyJsonBody = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+
+    private fun Request.Builder.githubHeaders(token: String, accept: String = "application/vnd.github+json") = this
+        .header("Authorization", "Bearer $token")
+        .header("Accept", accept)
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("User-Agent", "Pilot-Android/1.0")
+
+    private suspend fun executeJson(req: Request): String = withContext(Dispatchers.IO) {
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) {
+                val prefix = when (resp.code) {
+                    401 -> "GitHub 登录凭据已失效 (HTTP 401)，请退出重新登录"
+                    403 -> "GitHub 权限不足或被企业策略拒绝 (HTTP 403)"
+                    else -> "GitHub API 错误 (HTTP ${resp.code})"
+                }
+                throw IllegalStateException("$prefix: ${raw.take(200)}")
+            }
+            raw
+        }
+    }
+
+    private suspend fun getJson(url: String, token: String): String {
+        val req = Request.Builder().url(url).githubHeaders(token).get().build()
+        return executeJson(req)
+    }
+
+    suspend fun getCurrentUser(token: String): GitHubUser {
+        val raw = getJson("https://api.github.com/user", token)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun listEnvironments(token: String): List<EnvironmentInfo> {
+        val raw = getJson("https://api.github.com/cmc_internal/api/agents/environments", token)
+        val el = json.parseToJsonElement(raw)
+        return when (el) {
+            is JsonArray -> json.decodeFromString(raw)
+            is JsonObject -> json.decodeFromString<EnvironmentsEnvelope>(raw).environments
+            else -> emptyList()
+        }
+    }
+
+    suspend fun listSessions(token: String, pageSize: Int = 50): List<SessionSummary> {
+        val raw = getJson(
+            "https://api.github.com/cmc_internal/api/agents/sessions?page_size=$pageSize",
+            token
+        )
+        val el = json.parseToJsonElement(raw)
+        return when (el) {
+            is JsonArray -> json.decodeFromString(raw)
+            is JsonObject -> json.decodeFromString<SessionsEnvelope>(raw).sessions
+            else -> emptyList()
+        }
+    }
+
+    suspend fun connectEnvironment(token: String, environmentId: String): ConnectResponse {
+        val raw = getJson(
+            "https://api.github.com/cmc_internal/api/agents/environments/$environmentId/connect",
+            token
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun reconnectEnvironment(
+        token: String,
+        environmentId: String,
+        clientId: String
+    ): ConnectResponse {
+        val encodedClientId = java.net.URLEncoder.encode(clientId, "UTF-8")
+        val raw = getJson(
+            "https://api.github.com/cmc_internal/api/agents/environments/$environmentId/reconnect?client_id=$encodedClientId",
+            token
+        )
+        return json.decodeFromString(raw)
+    }
+
+    // --- Mission Control Task Feed & Server-side Pins / Archive / Delete ---
+
+    suspend fun connectTaskFeed(token: String): TaskFeedConnectResponse {
+        val raw = getJson("https://api.github.com/cmc_internal/api/agents/feed/connect", token)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun listPinnedTaskIds(token: String): Set<String> {
+        val raw = getJson("https://api.github.com/cmc_internal/api/agents/pins", token)
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptySet()
+        val items = root["items"] as? JsonArray ?: return emptySet()
+        val ids = mutableSetOf<String>()
+        for (el in items) {
+            val obj = el as? JsonObject ?: continue
+            val task = obj["task"] as? JsonObject
+            val id = task?.get("id")?.jsonPrimitive?.contentOrNull
+                ?: obj["task_id"]?.jsonPrimitive?.contentOrNull
+                ?: obj["id"]?.jsonPrimitive?.contentOrNull
+            if (!id.isNullOrBlank()) ids += id
+        }
+        return ids
+    }
+
+    suspend fun pinTask(token: String, taskId: String) {
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/pin")
+            .githubHeaders(token)
+            .put(emptyJsonBody)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun unpinTask(token: String, taskId: String) {
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/pin")
+            .githubHeaders(token)
+            .delete()
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun archiveTask(token: String, taskId: String) {
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/archive")
+            .githubHeaders(token)
+            .post(emptyJsonBody)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun unarchiveTask(token: String, taskId: String) {
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/unarchive")
+            .githubHeaders(token)
+            .post(emptyJsonBody)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun deleteTask(token: String, taskId: String) {
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId")
+            .githubHeaders(token)
+            .delete()
+            .build()
+        executeJson(req)
+    }
+
+    /**
+     * Historical event viewer via REST `/tasks/{taskId}/events`.
+     * Prefers the official native AHP replay format (`Accept: application/vnd.github.ahp+json`),
+     * which preserves reasoning, tool inputs/outputs, errors, and structured parts via `AhpParser.reduceAction`.
+     * Automatically falls back to the legacy raw JSONL event stream when AHP events are empty or unavailable.
+     */
+    suspend fun fetchHistoricalTaskTurns(token: String, taskId: String): List<ChatTurn> = withContext(Dispatchers.IO) {
+        val streamHttp = http.newBuilder()
+            .readTimeout(90, TimeUnit.SECONDS)
+            .build()
+
+        val ahpTurns = runCatchingActive {
+            val ahpReq = Request.Builder()
+                .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/events")
+                .githubHeaders(token, accept = "application/vnd.github.ahp+json")
+                .get()
+                .build()
+            streamHttp.newCall(ahpReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList<ChatTurn>()
+                val reader = JsonReader(BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8), 64 * 1024))
+                reader.use { jr -> parseAhpHistoryEvents(jr, maxTurns = 80) }
+            }
+        }.getOrDefault(emptyList())
+
+        if (ahpTurns.isNotEmpty()) {
+            return@withContext ahpTurns
+        }
+
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$taskId/events")
+            .githubHeaders(token)
+            .get()
+            .build()
+
+        streamHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val err = resp.body.string().take(200)
+                throw IllegalStateException("加载历史会话失败 (HTTP ${resp.code}): $err")
+            }
+            val reader = JsonReader(BufferedReader(InputStreamReader(resp.body.byteStream(), Charsets.UTF_8), 64 * 1024))
+            reader.use { jr ->
+                parseHistoricalTaskEvents(jr, maxTurns = 80)
+            }
+        }
+    }
+
+    /**
+     * Streams `Accept: application/vnd.github.ahp+json` events (`events[].payload.data.action`)
+     * and replays chat actions directly through [AhpParser.reduceAction].
+     */
+    internal fun parseAhpHistoryEvents(jr: JsonReader, maxTurns: Int = 80): List<ChatTurn> {
+        var turns = emptyList<ChatTurn>()
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) return emptyList()
+        jr.beginObject()
+        while (jr.hasNext()) {
+            if (jr.nextName() == "events" && jr.peek() == JsonToken.BEGIN_ARRAY) {
+                jr.beginArray()
+                while (jr.hasNext()) {
+                    if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+                        jr.skipValue()
+                        continue
+                    }
+                    var rootChatUri: String? = null
+                    var channel: String? = null
+                    var actionObj: JsonObject? = null
+                    jr.beginObject()
+                    while (jr.hasNext()) {
+                        when (jr.nextName()) {
+                            "root_chat_uri" -> rootChatUri = nextStringOrNull(jr)
+                            "payload" -> {
+                                if (jr.peek() == JsonToken.BEGIN_OBJECT) {
+                                    jr.beginObject()
+                                    while (jr.hasNext()) {
+                                        if (jr.nextName() == "data" && jr.peek() == JsonToken.BEGIN_OBJECT) {
+                                            jr.beginObject()
+                                            while (jr.hasNext()) {
+                                                when (jr.nextName()) {
+                                                    "channel" -> channel = nextStringOrNull(jr)
+                                                    "action" -> {
+                                                        actionObj = readJsonElement(jr, maxStringLen = 20_000) as? JsonObject
+                                                    }
+                                                    else -> jr.skipValue()
+                                                }
+                                            }
+                                            jr.endObject()
+                                        } else {
+                                            jr.skipValue()
+                                        }
+                                    }
+                                    jr.endObject()
+                                } else {
+                                    jr.skipValue()
+                                }
+                            }
+                            else -> jr.skipValue()
+                        }
+                    }
+                    jr.endObject()
+
+                    turns = reduceAhpHistoryRecord(turns, rootChatUri, channel, actionObj, maxTurns)
+                }
+                jr.endArray()
+            } else {
+                jr.skipValue()
+            }
+        }
+        jr.endObject()
+        // Historical replay turns are completed snapshots, never spinning active
+        return turns.map { t -> if (t.isActive) t.copy(isActive = false) else t }
+    }
+
+    companion object {
+        private val historyJson = Json { ignoreUnknownKeys = true }
+
+        internal fun reduceAhpHistoryRecord(
+            turns: List<ChatTurn>,
+            rootChatUri: String?,
+            channel: String?,
+            actionObj: JsonObject?,
+            maxTurns: Int = 80
+        ): List<ChatTurn> {
+            val act = actionObj ?: return turns
+            val actType = act["type"]?.jsonPrimitive?.contentOrNull ?: return turns
+            if (!actType.startsWith("chat/")) return turns
+            // When root_chat_uri is present, filter out subagent chats so main conversation stays clean
+            if (!rootChatUri.isNullOrBlank() && !channel.isNullOrBlank() && channel != rootChatUri) return turns
+            val updated = AhpParser.reduceAction(turns, act)
+            return if (updated.size > maxTurns) updated.takeLast(maxTurns) else updated
+        }
+
+        internal fun parseAhpHistoryEnvelope(raw: String, maxTurns: Int = 80): List<ChatTurn> {
+            val root = historyJson.parseToJsonElement(raw).jsonObject
+            val events = root["events"] as? JsonArray ?: return emptyList()
+            var turns = emptyList<ChatTurn>()
+            for (item in events) {
+                val obj = item as? JsonObject ?: continue
+                val rootChatUri = obj["root_chat_uri"]?.jsonPrimitive?.contentOrNull
+                val data = (obj["payload"] as? JsonObject)?.get("data") as? JsonObject
+                val channel = data?.get("channel")?.jsonPrimitive?.contentOrNull
+                val actionObj = data?.get("action") as? JsonObject
+                turns = reduceAhpHistoryRecord(turns, rootChatUri, channel, actionObj, maxTurns)
+            }
+            return turns.map { t -> if (t.isActive) t.copy(isActive = false) else t }
+        }
+    }
+
+    private fun readJsonElement(jr: JsonReader, maxStringLen: Int = 20_000, depth: Int = 0): JsonElement {
+        if (depth > 16) {
+            jr.skipValue()
+            return JsonNull
+        }
+        return when (jr.peek()) {
+            JsonToken.BEGIN_OBJECT -> {
+                val map = linkedMapOf<String, JsonElement>()
+                jr.beginObject()
+                while (jr.hasNext()) {
+                    val key = jr.nextName()
+                    // Skip giant inline binary payloads (base64 screenshots) to protect heap
+                    if (key == "data" && depth >= 2 && jr.peek() == JsonToken.STRING) {
+                        val s = jr.nextString()
+                        map[key] = JsonPrimitive(if (s.length > 256) "" else s)
+                    } else {
+                        map[key] = readJsonElement(jr, maxStringLen, depth + 1)
+                    }
+                }
+                jr.endObject()
+                JsonObject(map)
+            }
+            JsonToken.BEGIN_ARRAY -> {
+                val list = mutableListOf<JsonElement>()
+                jr.beginArray()
+                while (jr.hasNext()) {
+                    list.add(readJsonElement(jr, maxStringLen, depth + 1))
+                }
+                jr.endArray()
+                JsonArray(list)
+            }
+            JsonToken.STRING -> {
+                val s = jr.nextString()
+                JsonPrimitive(if (s.length > maxStringLen) s.take(maxStringLen) else s)
+            }
+            JsonToken.NUMBER -> {
+                val raw = jr.nextString()
+                raw.toLongOrNull()?.let { JsonPrimitive(it) }
+                    ?: raw.toDoubleOrNull()?.let { JsonPrimitive(it) }
+                    ?: JsonPrimitive(raw)
+            }
+            JsonToken.BOOLEAN -> JsonPrimitive(jr.nextBoolean())
+            JsonToken.NULL -> {
+                jr.nextNull()
+                JsonNull
+            }
+            else -> {
+                jr.skipValue()
+                JsonNull
+            }
+        }
+    }
+
+    internal fun parseHistoricalTaskEvents(jr: JsonReader, maxTurns: Int = 80): List<ChatTurn> {
+        val turns = ArrayDeque<ChatTurn>(maxTurns)
+        var currentTurn: ChatTurn? = null
+        var partCounter = 0
+        var activeModelId: String? = null
+
+        fun pushTurn(turn: ChatTurn) {
+            if (turns.size >= maxTurns) turns.removeFirst()
+            turns.addLast(turn)
+        }
+
+        if (jr.peek() != JsonToken.BEGIN_OBJECT) return emptyList()
+        jr.beginObject()
+        while (jr.hasNext()) {
+            if (jr.nextName() == "events" && jr.peek() == JsonToken.BEGIN_ARRAY) {
+                jr.beginArray()
+                while (jr.hasNext()) {
+                    if (jr.peek() != JsonToken.BEGIN_OBJECT) {
+                        jr.skipValue()
+                        continue
+                    }
+                    var evType: String? = null
+                    var evId: String? = null
+                    var evTs: String? = null
+                    var userText: String? = null
+                    var assistantContent: String? = null
+                    var assistantReasoning: String? = null
+                    var toolCallId: String? = null
+                    var toolName: String? = null
+                    var toolSuccess: Boolean? = null
+                    var toolResultContent: String? = null
+                    var taskSummary: String? = null
+                    var eventModel: String? = null
+                    var selectedModel: String? = null
+                    var newModel: String? = null
+
+                    jr.beginObject()
+                    while (jr.hasNext()) {
+                        when (jr.nextName()) {
+                            "type" -> evType = nextStringOrNull(jr)
+                            "id" -> evId = nextStringOrNull(jr)
+                            "timestamp" -> evTs = nextStringOrNull(jr)
+                            "data" -> {
+                                if (jr.peek() == JsonToken.BEGIN_OBJECT) {
+                                    jr.beginObject()
+                                    while (jr.hasNext()) {
+                                        when (jr.nextName()) {
+                                            "content" -> {
+                                                val s = nextStringOrNull(jr)
+                                                if (userText == null) userText = s
+                                                if (assistantContent == null) assistantContent = s
+                                            }
+                                            "text" -> {
+                                                val s = nextStringOrNull(jr)
+                                                if (userText.isNullOrBlank()) userText = s
+                                            }
+                                            "reasoningText" -> assistantReasoning = nextStringOrNull(jr)
+                                            "summary" -> taskSummary = nextStringOrNull(jr)?.take(16000)
+                                            "model" -> eventModel = nextStringOrNull(jr)?.trim()?.ifBlank { null }
+                                            "selectedModel" -> selectedModel = nextStringOrNull(jr)?.trim()?.ifBlank { null }
+                                            "newModel" -> newModel = nextStringOrNull(jr)?.trim()?.ifBlank { null }
+                                            "toolCallId" -> toolCallId = nextStringOrNull(jr)
+                                            "toolName" -> toolName = nextStringOrNull(jr)
+                                            "success" -> {
+                                                if (jr.peek() == JsonToken.BOOLEAN) toolSuccess = jr.nextBoolean()
+                                                else jr.skipValue()
+                                            }
+                                            "result" -> {
+                                                if (jr.peek() == JsonToken.BEGIN_OBJECT) {
+                                                    jr.beginObject()
+                                                    while (jr.hasNext()) {
+                                                        if (jr.nextName() == "content") {
+                                                            toolResultContent = nextStringOrNull(jr)?.take(16000)
+                                                        } else jr.skipValue()
+                                                    }
+                                                    jr.endObject()
+                                                } else jr.skipValue()
+                                            }
+                                            else -> jr.skipValue()
+                                        }
+                                    }
+                                    jr.endObject()
+                                } else jr.skipValue()
+                            }
+                            else -> jr.skipValue()
+                        }
+                    }
+                    jr.endObject()
+
+                    val id = evId ?: "ev-${partCounter++}"
+                    when (evType) {
+                        "session.start" -> {
+                            (selectedModel ?: eventModel)?.let { activeModelId = it }
+                        }
+                        "session.model_change" -> {
+                            (newModel ?: eventModel)?.let { activeModelId = it }
+                        }
+                        "assistant.usage" -> {
+                            eventModel?.let { m ->
+                                activeModelId = m
+                                currentTurn = currentTurn?.let { t ->
+                                    if (t.modelId.isNullOrBlank()) t.copy(modelId = m) else t
+                                }
+                            }
+                        }
+                        "user.message" -> {
+                            currentTurn?.let(::pushTurn)
+                            currentTurn = ChatTurn(
+                                id = id,
+                                startedAt = evTs,
+                                userText = userText.orEmpty().trim().take(8000),
+                                modelId = activeModelId
+                            )
+                        }
+                        "assistant.message" -> {
+                            eventModel?.let { activeModelId = it }
+                            val turn = currentTurn ?: ChatTurn(id = "turn-$id", startedAt = evTs, modelId = activeModelId)
+                            val newParts = turn.parts.toMutableList()
+                            val reasoning = assistantReasoning.orEmpty()
+                            val content = assistantContent.orEmpty()
+                            if (reasoning.isNotBlank()) {
+                                newParts.add(ChatPart.Reasoning(id = "$id-r", content = reasoning.take(8000)))
+                            }
+                            if (content.isNotBlank()) {
+                                newParts.add(ChatPart.Markdown(id = "$id-m", content = content.take(16000)))
+                            }
+                            currentTurn = turn.copy(
+                                modelId = eventModel ?: turn.modelId ?: activeModelId,
+                                parts = newParts
+                            )
+                        }
+                        "tool.execution_start" -> {
+                            val turn = currentTurn ?: ChatTurn(id = "turn-$id", startedAt = evTs, modelId = activeModelId)
+                            val callId = toolCallId ?: id
+                            val name = toolName ?: "tool"
+                            val newParts = turn.parts.toMutableList()
+                            newParts.add(
+                                ChatPart.ToolCall(
+                                    id = callId,
+                                    toolName = name,
+                                    displayName = name,
+                                    status = ToolCallStatus.COMPLETED
+                                )
+                            )
+                            currentTurn = turn.copy(parts = newParts)
+                        }
+                        "tool.execution_complete" -> {
+                            val turn = currentTurn ?: continue
+                            val callId = toolCallId ?: continue
+                            val ok = toolSuccess != false
+                            val updated = turn.parts.map { p ->
+                                if (p is ChatPart.ToolCall && p.id == callId) {
+                                    val limit = if (p.toolName == "task_complete") 16000 else 1500
+                                    p.copy(
+                                        status = if (ok) ToolCallStatus.COMPLETED else ToolCallStatus.FAILED,
+                                        output = toolResultContent.orEmpty().take(limit)
+                                    )
+                                } else p
+                            }
+                            currentTurn = turn.copy(parts = updated)
+                        }
+                        "session.task_complete" -> {
+                            val summary = taskSummary.orEmpty().trim()
+                            if (summary.isNotBlank()) {
+                                val turn = currentTurn ?: ChatTurn(id = "turn-$id", startedAt = evTs, modelId = activeModelId)
+                                val alreadyHasTaskComplete = turn.parts.any {
+                                    it is ChatPart.ToolCall && AhpParser.isTaskCompleteTool(it) && it.output.isNotBlank()
+                                }
+                                if (!alreadyHasTaskComplete) {
+                                    val newParts = turn.parts + ChatPart.ToolCall(
+                                        id = "$id-tc",
+                                        toolName = "task_complete",
+                                        displayName = "Task complete",
+                                        output = summary,
+                                        status = if (toolSuccess == false) ToolCallStatus.FAILED else ToolCallStatus.COMPLETED
+                                    )
+                                    currentTurn = turn.copy(parts = newParts)
+                                }
+                            }
+                        }
+                    }
+                }
+                jr.endArray()
+            } else {
+                jr.skipValue()
+            }
+        }
+        jr.endObject()
+        currentTurn?.let(::pushTurn)
+        return turns.toList()
+    }
+
+    private fun nextStringOrNull(jr: JsonReader): String? = when (jr.peek()) {
+        JsonToken.NULL -> {
+            jr.nextNull()
+            null
+        }
+        JsonToken.STRING, JsonToken.NUMBER, JsonToken.BOOLEAN -> jr.nextString()
+        else -> {
+            jr.skipValue()
+            null
+        }
+    }
+}

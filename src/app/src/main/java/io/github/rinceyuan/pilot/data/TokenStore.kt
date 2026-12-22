@@ -1,0 +1,235 @@
+package io.github.rinceyuan.pilot.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import kotlinx.serialization.json.Json
+import io.github.rinceyuan.pilot.crypto.TinkAeadTokenCipher
+import io.github.rinceyuan.pilot.crypto.TokenCipher
+
+class TokenStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val cipher: TokenCipher?
+) {
+    constructor(context: Context) : this(
+        prefs = context.getSharedPreferences("pilot_auth", Context.MODE_PRIVATE),
+        cipher = TinkAeadTokenCipher.createAndroidKeystoreCipher(context)
+    )
+
+    private val snapshotJson = Json { ignoreUnknownKeys = true }
+
+    var token: String?
+        get() {
+            val encrypted = prefs.getString(KEY_OAUTH_TOKEN_ENC, null)
+            if (!encrypted.isNullOrBlank()) {
+                val decrypted = cipher?.decrypt(encrypted)
+                if (!decrypted.isNullOrBlank()) return decrypted
+            }
+            val legacyPlaintext = prefs.getString(KEY_OAUTH_TOKEN_LEGACY, null)
+            if (!legacyPlaintext.isNullOrBlank()) {
+                // Transparently migrate existing plaintext token to Tink Keystore encryption
+                val reEncrypted = cipher?.encrypt(legacyPlaintext)
+                if (!reEncrypted.isNullOrBlank()) {
+                    prefs.edit {
+                        putString(KEY_OAUTH_TOKEN_ENC, reEncrypted)
+                        remove(KEY_OAUTH_TOKEN_LEGACY)
+                    }
+                }
+                return legacyPlaintext
+            }
+            return null
+        }
+        set(value) {
+            prefs.edit {
+                writeTokenLocked(this, value)
+            }
+        }
+
+    var login: String?
+        get() = prefs.getString("user_login", null)
+        set(value) {
+            prefs.edit { putString("user_login", value) }
+        }
+
+    var displayName: String?
+        get() = prefs.getString("user_name", null)
+        set(value) {
+            prefs.edit { putString("user_name", value) }
+        }
+
+    var clientId: String?
+        get() = prefs.getString("auth_client_id", null)
+        set(value) {
+            prefs.edit { putString("auth_client_id", value) }
+        }
+
+    fun saveSession(token: String, user: GitHubUser, clientId: String) {
+        prefs.edit {
+            writeTokenLocked(this, token)
+            putString("user_login", user.login)
+            putString("user_name", user.name)
+            putString("auth_client_id", clientId)
+        }
+    }
+
+    private fun writeTokenLocked(editor: SharedPreferences.Editor, value: String?) {
+        if (value.isNullOrBlank()) {
+            editor.remove(KEY_OAUTH_TOKEN_ENC)
+            editor.remove(KEY_OAUTH_TOKEN_LEGACY)
+            return
+        }
+        val encrypted = cipher?.encrypt(value)
+        if (!encrypted.isNullOrBlank()) {
+            editor.putString(KEY_OAUTH_TOKEN_ENC, encrypted)
+            editor.remove(KEY_OAUTH_TOKEN_LEGACY)
+        } else {
+            editor.remove(KEY_OAUTH_TOKEN_ENC)
+            editor.putString(KEY_OAUTH_TOKEN_LEGACY, value)
+        }
+    }
+
+    fun loadDashboardSnapshot(): DashboardSnapshot? {
+        val raw = prefs.getString(KEY_DASHBOARD_SNAPSHOT, null) ?: return null
+        if (raw.isBlank()) return null
+        return runCatching { snapshotJson.decodeFromString<DashboardSnapshot>(raw) }.getOrNull()
+    }
+
+    fun saveDashboardSnapshot(
+        environments: List<EnvironmentInfo>,
+        sessions: List<SessionSummary>,
+        pinnedTaskIds: Set<String>
+    ) {
+        // Strip HPKE public keys from cold-start cache so live attach always uses fresh keys
+        val compactEnvs = environments.map { it.copy(encryptionKeys = emptyList()) }
+        val snapshot = DashboardSnapshot(
+            environments = compactEnvs,
+            sessions = sessions.take(60),
+            pinnedTaskIds = pinnedTaskIds,
+            savedAtEpochMs = System.currentTimeMillis()
+        )
+        runCatching {
+            val encoded = snapshotJson.encodeToString(snapshot)
+            prefs.edit { putString(KEY_DASHBOARD_SNAPSHOT, encoded) }
+        }
+    }
+
+    fun getDisposedSessions(): Map<String, String> {
+        val raw = prefs.getString("disposed_sessions", null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (line in raw.lineSequence()) {
+            if (line.isBlank()) continue
+            val tab = line.indexOf('\t')
+            if (tab > 0) {
+                result[line.substring(0, tab)] = line.substring(tab + 1)
+            } else {
+                result[line] = ""
+            }
+        }
+        return result
+    }
+
+    fun markSessionDisposed(sessionId: String, lastUpdatedAt: String?) {
+        if (sessionId.isBlank()) return
+        val map = getDisposedSessions().toMutableMap()
+        map[sessionId] = lastUpdatedAt?.trim().orEmpty()
+        // Keep bounded to the most recent 100 disposed sessions
+        val trimmed = if (map.size > 100) {
+            map.entries.toList().takeLast(100).associate { it.key to it.value }
+        } else {
+            map
+        }
+        saveDisposedSessions(trimmed)
+    }
+
+    fun unmarkDisposedSessions(sessionIds: Collection<String>) {
+        if (sessionIds.isEmpty()) return
+        val map = getDisposedSessions().toMutableMap()
+        var changed = false
+        for (id in sessionIds) {
+            if (map.remove(id) != null) changed = true
+        }
+        if (changed) saveDisposedSessions(map)
+    }
+
+    private fun saveDisposedSessions(map: Map<String, String>) {
+        val serialized = map.entries.joinToString("\n") { (id, ts) -> "$id\t$ts" }
+        prefs.edit { putString("disposed_sessions", serialized) }
+    }
+
+    fun getQuickPhrases(): List<String> {
+        val raw = prefs.getString("custom_quick_phrases", null)
+        if (raw == null) return DEFAULT_QUICK_PHRASES
+        return raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+    }
+
+    fun saveQuickPhrases(phrases: List<String>) {
+        val cleaned = phrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20)
+        prefs.edit { putString("custom_quick_phrases", cleaned.joinToString("\n")) }
+    }
+
+    fun resetQuickPhrases(): List<String> {
+        prefs.edit { remove("custom_quick_phrases") }
+        return DEFAULT_QUICK_PHRASES
+    }
+
+    fun getLocalPinnedSessionIds(): Set<String> {
+        return prefs.getStringSet("local_pinned_sessions", emptySet())?.toSet().orEmpty()
+    }
+
+    fun toggleLocalPinnedSession(sessionId: String): Set<String> {
+        if (sessionId.isBlank()) return getLocalPinnedSessionIds()
+        val next = getLocalPinnedSessionIds().toMutableSet()
+        if (!next.add(sessionId)) {
+            next.remove(sessionId)
+        }
+        prefs.edit { putStringSet("local_pinned_sessions", next) }
+        return next
+    }
+
+    fun isBatteryPromptDismissed(): Boolean {
+        return prefs.getBoolean("battery_prompt_dismissed", false)
+    }
+
+    fun dismissBatteryPrompt() {
+        prefs.edit { putBoolean("battery_prompt_dismissed", true) }
+    }
+
+    fun getOversizedChatUris(): Set<String> {
+        return prefs.getStringSet(KEY_OVERSIZED_CHAT_URIS, emptySet())?.toSet().orEmpty()
+    }
+
+    fun markOversizedChatUri(chatUri: String) {
+        val clean = chatUri.trim()
+        if (clean.isBlank()) return
+        val next = LinkedHashSet<String>()
+        next.add(clean)
+        next.addAll(getOversizedChatUris())
+        val capped = next.take(50).toSet()
+        prefs.edit { putStringSet(KEY_OVERSIZED_CHAT_URIS, capped) }
+    }
+
+    fun unmarkOversizedChatUri(chatUri: String) {
+        val clean = chatUri.trim()
+        if (clean.isBlank()) return
+        val current = getOversizedChatUris()
+        if (clean !in current) return
+        val next = current - clean
+        prefs.edit {
+            if (next.isEmpty()) remove(KEY_OVERSIZED_CHAT_URIS)
+            else putStringSet(KEY_OVERSIZED_CHAT_URIS, next)
+        }
+    }
+
+    fun clear() {
+        prefs.edit { clear() }
+    }
+
+    companion object {
+        internal const val KEY_OAUTH_TOKEN_ENC = "oauth_token_enc"
+        internal const val KEY_OAUTH_TOKEN_LEGACY = "oauth_token"
+        internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
+        internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
+        val DEFAULT_QUICK_PHRASES = listOf("继续", "可以", "暂停", "确认", "再排查下", "/compact")
+    }
+}

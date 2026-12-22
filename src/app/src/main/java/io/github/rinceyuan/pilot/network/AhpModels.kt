@@ -1,0 +1,211 @@
+package io.github.rinceyuan.pilot.network
+
+import android.util.Log
+import io.github.rinceyuan.pilot.crypto.HpkeSealer
+import io.github.rinceyuan.pilot.data.ActiveClientInfo
+import io.github.rinceyuan.pilot.data.AutoModeResolution
+import io.github.rinceyuan.pilot.data.AutoTierFailureNotice
+import io.github.rinceyuan.pilot.data.AutopilotObjectiveInfo
+import io.github.rinceyuan.pilot.data.BackgroundWorkItem
+import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetDescriptor
+import io.github.rinceyuan.pilot.data.ChangesetFileDiff
+import io.github.rinceyuan.pilot.data.ChangesetViewerState
+import io.github.rinceyuan.pilot.data.ChatCompletionItem
+import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.CheckpointSummary
+import io.github.rinceyuan.pilot.data.CompactionStatus
+import io.github.rinceyuan.pilot.data.ConnectResponse
+import io.github.rinceyuan.pilot.data.ConnectStepItem
+import io.github.rinceyuan.pilot.data.ConnectStepState
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.ConnectionProgress
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.GitHubReferenceItem
+import io.github.rinceyuan.pilot.data.McpServerInfo
+import io.github.rinceyuan.pilot.data.ModelOption
+import io.github.rinceyuan.pilot.data.PendingChatMessage
+import io.github.rinceyuan.pilot.data.PendingImageAttachment
+import io.github.rinceyuan.pilot.data.RemoteFileContent
+import io.github.rinceyuan.pilot.data.RemoteProjectInfo
+import io.github.rinceyuan.pilot.data.RemoteResourceEntry
+import io.github.rinceyuan.pilot.data.SessionChangesSummary
+import io.github.rinceyuan.pilot.data.SessionInputNeededAlert
+import io.github.rinceyuan.pilot.data.SessionPlanState
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.SessionUsageInfo
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+
+enum class SendMessageOutcome {
+    STARTED,
+    QUEUED,
+    STEERING
+}
+
+class RelayClosedException(message: String) : IllegalStateException(message)
+
+class ChatSnapshotTooLargeException(message: String) : IllegalStateException(message)
+
+class SessionNotFoundOnHostException(message: String) : IllegalStateException(message)
+
+internal fun isSessionNotFoundRpcError(message: String?): Boolean {
+    val msg = message.orEmpty()
+    return msg.contains("-32008") ||
+        msg.contains("-32001") ||
+        msg.contains("not found", ignoreCase = true) ||
+        msg.contains("session removed", ignoreCase = true)
+}
+
+internal suspend fun ChangesetFileDiff.loadDiff(read: suspend (String) -> JsonObject): ChangesetFileDiff {
+    suspend fun resolve(side: ChangesetContent?): String? = when (side) {
+        null -> null
+        ChangesetContent.Unavailable -> error("缺少文件内容")
+        is ChangesetContent.Inline -> side.text
+        is ChangesetContent.Reference -> {
+            val response = read(side.uri)
+            val data = response["data"]?.jsonPrimitive?.contentOrNull ?: error("未返回文件内容")
+            when (response["encoding"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                null, "utf-8", "utf8" -> data
+                "base64" -> String(Base64.getDecoder().decode(data.replace("\r", "").replace("\n", "")), Charsets.UTF_8)
+                else -> error("不支持的文件编码")
+            }
+        }
+    }
+
+    return runCatchingActive {
+        val text = AhpParser.computeSimpleUnifiedDiff(resolve(beforeContent), resolve(afterContent), path)
+        copy(diff = text.ifBlank { "(暂无可展示的文本差异)" }, diffError = null)
+    }.getOrElse { copy(diff = "", diffError = "无法读取文件差异，请重试") }
+}
+
+data class LiveSessionState(
+    val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
+    val environmentName: String = "",
+    val defaultDirectory: String = "",
+    val sessionUri: String? = null,
+    val chatUri: String? = null,
+    val sessionTitle: String = "",
+    val workingDirectory: String = "",
+    val turns: List<ChatTurn> = emptyList(),
+    val pendingMessages: List<PendingChatMessage> = emptyList(),
+    val availableModels: List<ModelOption> = emptyList(),
+    val selectedModelId: String? = null,
+    val selectedReasoningEffort: String? = null,
+    val sessionMode: String = "",
+    val approvalMode: String = "",
+    val effectiveApprovalMode: String = "",
+    val usageInfo: SessionUsageInfo? = null,
+    val autoModeResolution: AutoModeResolution? = null,
+    val autoTierFailure: AutoTierFailureNotice? = null,
+    val checkpoints: List<CheckpointSummary> = emptyList(),
+    val githubReferences: List<GitHubReferenceItem> = emptyList(),
+    val steeringConsumedNotice: String? = null,
+    val remoteDraftText: String? = null,
+    val changes: SessionChangesSummary? = null,
+    val changesets: List<ChangesetDescriptor> = emptyList(),
+    val changesetViewer: ChangesetViewerState = ChangesetViewerState(),
+    val remoteFilePreview: RemoteFileContent? = null,
+    val remoteProjects: List<RemoteProjectInfo> = emptyList(),
+    val mcpServers: List<McpServerInfo> = emptyList(),
+    val compaction: CompactionStatus = CompactionStatus(),
+    val activityStatus: String = "",
+    val planState: SessionPlanState = SessionPlanState(),
+    val backgroundWork: List<BackgroundWorkItem> = emptyList(),
+    val backgroundTaskHintCount: Int = 0,
+    val autopilotObjective: AutopilotObjectiveInfo? = null,
+    val inputNeededAlerts: List<SessionInputNeededAlert> = emptyList(),
+    val connectionProgress: ConnectionProgress = ConnectionProgress(),
+    val turnsNextCursor: String? = null,
+    val isLoadingOlderTurns: Boolean = false,
+    val projectionStoppedReason: String? = null,
+    val modelCallFailure: String? = null,
+    val activeClients: List<ActiveClientInfo> = emptyList(),
+    val localClientId: String? = null,
+    val hostActiveSessionUris: Map<String, Set<String>> = emptyMap(),
+    val errorMessage: String? = null
+) {
+    val activeTurnId: String?
+        get() = turns.lastOrNull { it.isActive }?.id
+
+    val otherActiveClients: List<ActiveClientInfo>
+        get() = activeClients.filter { it.clientId != localClientId }
+
+    val hasPendingApproval: Boolean
+        get() = AhpParser.findPendingApprovalTool(turns) != null ||
+            inputNeededAlerts.any { it.kind.contains("approval", ignoreCase = true) || it.kind.contains("tool", ignoreCase = true) }
+
+    val hasPendingInput: Boolean
+        get() = AhpParser.findPendingInputRequest(turns) != null ||
+            inputNeededAlerts.any { !it.kind.contains("approval", ignoreCase = true) && !it.kind.contains("tool", ignoreCase = true) }
+
+    val totalBackgroundTasksCount: Int
+        get() = maxOf(backgroundWork.count { it.status == "running" || it.status == "in_progress" }, backgroundTaskHintCount)
+
+    val isApproveAllEnabled: Boolean
+        get() {
+            val eff = effectiveApprovalMode.ifBlank { approvalMode }.lowercase()
+            return eff == "auto" || eff == "all" || eff == "allow-all" || eff == "approve-all"
+        }
+}
+
+data class HostStatusEvent(
+    val environmentId: String,
+    val isOnline: Boolean
+)
+
+internal data class Subscription(
+    val envId: String,
+    val sessionUri: String,
+    val chatUri: String
+)
+
+internal data class PendingSendAck(
+    val acks: List<Pair<Int, CompletableDeferred<Unit>>>,
+    val msgId: String,
+    val wasPending: Boolean,
+    val prevPending: List<PendingChatMessage>
+)
