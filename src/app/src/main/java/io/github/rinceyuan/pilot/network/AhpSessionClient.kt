@@ -556,6 +556,37 @@ class AhpSessionClient(
     }
 
     /**
+     * Suspends the active WebSocket cleanly while the device screen is off so remote streaming
+     * deltas and keepalive timers do not continuously wake the Wi-Fi radio (`WIFI_WAKE_SUMMARY`).
+     * Preserves rendered turns and AHP reconnect metadata (`lastReconnectClientId` + `lastSeenServerSeq`)
+     * for fast delta replay when the user returns to the app.
+     */
+    fun suspendForScreenOff() {
+        stopAhpKeepAliveTimer()
+        cancelHistoryBackfill(clearBackfilled = false)
+        val ws = webSocket
+        webSocket = null
+        connectedEnvId = null
+        currentClientId = null
+        toHostGroup = null
+        awpsConnectionId = null
+        awpsReconnectionToken = null
+        dispatchedSeqs.clear()
+        reassembler.clear()
+        failAllPending(IllegalStateException("息屏休眠暂停实时通道"))
+        runCatching { ws?.close(1000, "screen off sleep") }
+        _state.update { s ->
+            if (s.phase == ConnectionPhase.CONNECTED || s.phase == ConnectionPhase.CONNECTING) {
+                s.copy(
+                    phase = ConnectionPhase.DISCONNECTED,
+                    connectionProgress = ConnectionProgress(),
+                    errorMessage = null
+                )
+            } else s
+        }
+    }
+
+    /**
      * Sends an AWPS keepalive ping and awaits any inbound frame (e.g., `pong`) within [timeoutMs].
      * Detects both EPIPE (`Broken pipe`) and silent NAT/mobile-carrier zombie half-open sockets.
      */

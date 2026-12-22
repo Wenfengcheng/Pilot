@@ -13,6 +13,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.buildJsonObject
@@ -36,6 +37,91 @@ data class IslandStatusSnapshot(
     val usagePercent: Int?,
     val isReconnecting: Boolean
 )
+
+internal data class RenderedIslandVisualState(
+    val title: String,
+    val shortChip: String,
+    val content: String,
+    val isIndeterminate: Boolean,
+    val progressPercent: Int?,
+    val coarseStatusKey: String
+)
+
+internal fun renderIslandVisualState(
+    snap: IslandStatusSnapshot,
+    isScreenInteractive: Boolean
+): RenderedIslandVisualState {
+    val (shortChip, coarseStatusKey) = when {
+        snap.isReconnecting || snap.phase == ConnectionPhase.CONNECTING -> "重连中" to "RECONNECTING"
+        snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED -> "已断开" to "DISCONNECTED"
+        snap.isWaitingForApproval -> "待审批" to "APPROVAL"
+        snap.isWaitingForInput -> "待回复" to "INPUT"
+        snap.isCompacting -> "压缩中" to "COMPACTING"
+        snap.isGenerating -> "执行中" to "GENERATING"
+        snap.hasTurns -> "已完成" to "COMPLETED"
+        else -> "已连接" to "CONNECTED"
+    }
+
+    val title = snap.sessionTitle.ifBlank { "Copilot CLI" }
+    val isIndeterminate = snap.isCompacting ||
+        snap.isGenerating ||
+        snap.isReconnecting ||
+        snap.phase == ConnectionPhase.CONNECTING
+
+    // While screen is off, collapse rapid tool-name flip-flops and usage ticks so Super Island / AOD / SubScreen
+    // are never woken for micro-updates; only coarse status transitions re-post.
+    val visibleToolName = if (isScreenInteractive) snap.activeToolName?.takeIf { it.isNotBlank() } else null
+    val visibleUsagePercent = if (isScreenInteractive && !isIndeterminate) snap.usagePercent else null
+
+    val content = when {
+        snap.isReconnecting -> "网络波动，正在自动重连宿主机..."
+        snap.phase == ConnectionPhase.CONNECTING -> "正在通过 HPKE 隧道连接宿主机..."
+        snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED ->
+            "连接已断开，点击返回重连"
+        snap.isWaitingForApproval ->
+            "有工具调用等待权限审批 · 点击确认"
+        snap.isWaitingForInput ->
+            "Copilot 正在等待你的输入/选择 · 点击回复"
+        snap.isCompacting ->
+            "正在压缩对话历史，释放上下文窗口..."
+        snap.isGenerating && visibleToolName != null ->
+            "正在执行 · $visibleToolName"
+        snap.isGenerating ->
+            if (isScreenInteractive) "Copilot 正在思考并生成回复..." else "Copilot 正在执行任务..."
+        visibleUsagePercent != null ->
+            "实时已连接 · 上下文 $visibleUsagePercent% · 点击返回"
+        else ->
+            "实时已连接 · 点击返回对话"
+    }
+
+    val progressPercent = if (isIndeterminate) {
+        null
+    } else {
+        (visibleUsagePercent ?: 100).coerceIn(1, 100)
+    }
+
+    return RenderedIslandVisualState(
+        title = title,
+        shortChip = shortChip,
+        content = content,
+        isIndeterminate = isIndeterminate,
+        progressPercent = progressPercent,
+        coarseStatusKey = coarseStatusKey
+    )
+}
+
+internal fun shouldDispatchIslandUpdate(
+    previous: RenderedIslandVisualState?,
+    next: RenderedIslandVisualState,
+    lastNotifyAtMs: Long,
+    nowMs: Long,
+    minCosmeticIntervalMs: Long = 3_000L
+): Boolean {
+    if (previous == null) return true
+    if (previous == next) return false
+    if (previous.coarseStatusKey != next.coarseStatusKey) return true
+    return nowMs - lastNotifyAtMs >= minCosmeticIntervalMs
+}
 
 /**
  * Foreground service that:
@@ -66,7 +152,7 @@ class CopilotIslandService : Service() {
             if (turnId.isNotBlank() && toolCallId.isNotBlank()) {
                 runCatching { approvalActionHandler?.invoke(turnId, toolCallId, approved) }
             }
-            cancelAttentionAlert(this)
+            cancelAttentionAlert(this, force = true)
         } else if (action == ACTION_DIRECT_REPLY) {
             val replyText = RemoteInput.getResultsFromIntent(intent)
                 ?.getCharSequence(KEY_DIRECT_REPLY)
@@ -76,7 +162,7 @@ class CopilotIslandService : Service() {
             if (replyText.isNotBlank()) {
                 runCatching { directReplyHandler?.invoke(replyText) }
             }
-            cancelAttentionAlert(this)
+            cancelAttentionAlert(this, force = true)
         }
 
         // Notification actions are fired via PendingIntent.getService() (not startForegroundService()).
@@ -103,7 +189,9 @@ class CopilotIslandService : Service() {
         )
 
         // Always fulfill startForeground() contract after startForegroundService() before stopping
-        val notification = buildNotification(this, displaySnap)
+        val nowMs = System.currentTimeMillis()
+        val rendered = renderIslandVisualState(displaySnap, isScreenInteractive(this))
+        val notification = buildNotification(this, rendered, whenMs = nowMs)
         val startedForeground = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -115,6 +203,11 @@ class CopilotIslandService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             inForeground = true
+            if (!shouldStop) {
+                lastRenderedVisualState = rendered
+                lastNotifyAtMs = nowMs
+                lastNotificationWhenMs = nowMs
+            }
             true
         }.getOrElse {
             stopSelf(startId)
@@ -126,6 +219,7 @@ class CopilotIslandService : Service() {
 
         if (shouldStop) {
             inForeground = false
+            lastRenderedVisualState = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -135,6 +229,7 @@ class CopilotIslandService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15+ enforces a 6-hour rolling window for dataSync FGS; stop cleanly to avoid crash
         inForeground = false
+        lastRenderedVisualState = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -143,6 +238,7 @@ class CopilotIslandService : Service() {
         isRunning = false
         inForeground = false
         startRequested = false
+        lastRenderedVisualState = null
         super.onDestroy()
     }
 
@@ -182,26 +278,58 @@ class CopilotIslandService : Service() {
         private var latestSnapshot: IslandStatusSnapshot? = null
 
         @Volatile
+        private var lastRenderedVisualState: RenderedIslandVisualState? = null
+
+        @Volatile
+        private var lastNotifyAtMs: Long = 0L
+
+        @Volatile
+        private var lastNotificationWhenMs: Long = 0L
+
+        @Volatile
         private var lastAttentionAlertKey: String? = null
+
+        @Volatile
+        private var hasPostedAttentionAlert: Boolean = false
 
         private val activeCrossHostAlerts = ConcurrentHashMap<String, String>()
 
         @Volatile
         private var sequenceCounter = 1
 
+        private fun isScreenInteractive(context: Context): Boolean {
+            val pm = context.getSystemService(PowerManager::class.java) ?: return true
+            return runCatching { pm.isInteractive }.getOrDefault(true)
+        }
+
         fun update(context: Context, snapshot: IslandStatusSnapshot) {
             val appCtx = context.applicationContext
-            if (latestSnapshot == snapshot && (isRunning || startRequested)) return
-            latestSnapshot = snapshot
-            ensureChannel(appCtx)
-
-            if (isRunning) {
-                val nm = appCtx.getSystemService(NotificationManager::class.java)
-                runCatching { nm.notify(NOTIFICATION_ID, buildNotification(appCtx, snapshot)) }
+            val nowMs = System.currentTimeMillis()
+            val rendered = renderIslandVisualState(snapshot, isScreenInteractive(appCtx))
+            if (isRunning || startRequested) {
+                latestSnapshot = snapshot
+                if (isRunning) {
+                    val prev = lastRenderedVisualState
+                    if (!shouldDispatchIslandUpdate(prev, rendered, lastNotifyAtMs, nowMs)) {
+                        return
+                    }
+                    val whenMs = if (prev == null || prev.coarseStatusKey != rendered.coarseStatusKey) {
+                        nowMs
+                    } else {
+                        lastNotificationWhenMs.takeIf { it > 0L } ?: nowMs
+                    }
+                    lastRenderedVisualState = rendered
+                    lastNotifyAtMs = nowMs
+                    lastNotificationWhenMs = whenMs
+                    ensureChannel(appCtx)
+                    val nm = appCtx.getSystemService(NotificationManager::class.java)
+                    runCatching { nm.notify(NOTIFICATION_ID, buildNotification(appCtx, rendered, whenMs)) }
+                }
                 return
             }
 
-            if (startRequested) return
+            latestSnapshot = snapshot
+            ensureChannel(appCtx)
             startRequested = true
             val intent = Intent(appCtx, CopilotIslandService::class.java).apply {
                 action = ACTION_UPDATE
@@ -216,8 +344,13 @@ class CopilotIslandService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
+            val hadServiceOrSnapshot = isRunning || startRequested || latestSnapshot != null || lastRenderedVisualState != null
             latestSnapshot = null
+            lastRenderedVisualState = null
+            lastNotifyAtMs = 0L
+            lastNotificationWhenMs = 0L
             cancelAttentionAlert(appCtx)
+            if (!hadServiceOrSnapshot) return
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(NOTIFICATION_ID) }
             if (isRunning) {
@@ -241,8 +374,9 @@ class CopilotIslandService : Service() {
             allowDirectReply: Boolean = false,
             replyPlaceholder: String = "快捷回复 Copilot…"
         ) {
-            if (alertKey == lastAttentionAlertKey) return
+            if (alertKey == lastAttentionAlertKey && hasPostedAttentionAlert) return
             lastAttentionAlertKey = alertKey
+            hasPostedAttentionAlert = true
             val appCtx = context.applicationContext
             ensureAlertChannel(appCtx)
             val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -336,8 +470,11 @@ class CopilotIslandService : Service() {
             runCatching { nm.notify(ALERT_NOTIFICATION_ID, builder.build()) }
         }
 
-        fun cancelAttentionAlert(context: Context) {
+        fun cancelAttentionAlert(context: Context, force: Boolean = false) {
+            val hadAlert = hasPostedAttentionAlert || lastAttentionAlertKey != null
             lastAttentionAlertKey = null
+            hasPostedAttentionAlert = false
+            if (!hadAlert && !force) return
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(ALERT_NOTIFICATION_ID) }
         }
@@ -410,8 +547,9 @@ class CopilotIslandService : Service() {
             runCatching { nm.notify(notifId, builder.build()) }
         }
 
-        fun cancelCrossHostSessionAlert(context: Context, sessionId: String) {
-            activeCrossHostAlerts.remove(sessionId)
+        fun cancelCrossHostSessionAlert(context: Context, sessionId: String, force: Boolean = false) {
+            val removed = activeCrossHostAlerts.remove(sessionId) != null
+            if (!removed && !force) return
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(crossHostNotificationId(sessionId)) }
         }
@@ -472,7 +610,11 @@ class CopilotIslandService : Service() {
             nm.createNotificationChannel(channel)
         }
 
-        private fun buildNotification(context: Context, snap: IslandStatusSnapshot): Notification {
+        private fun buildNotification(
+            context: Context,
+            visual: RenderedIslandVisualState,
+            whenMs: Long
+        ): Notification {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -483,38 +625,9 @@ class CopilotIslandService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val shortChip = when {
-                snap.isReconnecting || snap.phase == ConnectionPhase.CONNECTING -> "重连中"
-                snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED -> "已断开"
-                snap.isWaitingForApproval -> "待审批"
-                snap.isWaitingForInput -> "待回复"
-                snap.isCompacting -> "压缩中"
-                snap.isGenerating -> "执行中"
-                snap.hasTurns -> "已完成"
-                else -> "已连接"
-            }
-
-            val title = snap.sessionTitle.ifBlank { "Copilot CLI" }
-            val content = when {
-                snap.isReconnecting -> "网络波动，正在自动重连宿主机..."
-                snap.phase == ConnectionPhase.CONNECTING -> "正在通过 HPKE 隧道连接宿主机..."
-                snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED ->
-                    "连接已断开，点击返回重连"
-                snap.isWaitingForApproval ->
-                    "有工具调用等待权限审批 · 点击确认"
-                snap.isWaitingForInput ->
-                    "Copilot 正在等待你的输入/选择 · 点击回复"
-                snap.isCompacting ->
-                    "正在压缩对话历史，释放上下文窗口..."
-                snap.isGenerating && !snap.activeToolName.isNullOrBlank() ->
-                    "正在执行 · ${snap.activeToolName}"
-                snap.isGenerating ->
-                    "Copilot 正在思考并生成回复..."
-                snap.usagePercent != null ->
-                    "实时已连接 · 上下文 ${snap.usagePercent}% · 点击返回"
-                else ->
-                    "实时已连接 · 点击返回对话"
-            }
+            val shortChip = visual.shortChip
+            val title = visual.title
+            val content = visual.content
 
             val builder = Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -526,7 +639,7 @@ class CopilotIslandService : Service() {
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setWhen(System.currentTimeMillis())
+                .setWhen(whenMs)
                 .setShowWhen(true)
 
             val extras = Bundle()
@@ -540,10 +653,10 @@ class CopilotIslandService : Service() {
                 }
                 builder.setShortCriticalText(shortChip)
                 val progressStyle = Notification.ProgressStyle()
-                if (snap.isCompacting || snap.isGenerating || snap.isReconnecting || snap.phase == ConnectionPhase.CONNECTING) {
+                if (visual.isIndeterminate) {
                     progressStyle.setProgressIndeterminate(true)
                 } else {
-                    val pct = (snap.usagePercent ?: 100).coerceIn(1, 100)
+                    val pct = (visual.progressPercent ?: 100).coerceIn(1, 100)
                     progressStyle
                         .addProgressSegment(Notification.ProgressStyle.Segment(100))
                         .setProgress(pct)

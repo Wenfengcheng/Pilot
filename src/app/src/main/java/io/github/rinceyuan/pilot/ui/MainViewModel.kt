@@ -1,7 +1,10 @@
 package io.github.rinceyuan.pilot.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
@@ -10,6 +13,7 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -143,7 +147,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
     private val tokenStore = TokenStore(application)
@@ -166,10 +170,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
     private var networkChangeJob: Job? = null
+    private var screenOffSuspendJob: Job? = null
     private var autoReconnectAttempts = 0
     private var lastBackgroundedAtMs = 0L
     private var activeNetworkHandle: Long? = null
     private var networkCallbackRegistered = false
+    private var screenReceiverRegistered = false
+    @Volatile
+    private var isScreenInteractive = true
+    @Volatile
+    private var ahpSuspendedForScreenOff = false
+    @Volatile
+    private var taskFeedSuspendedForScreenOff = false
+    private val powerManager =
+        application.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> onScreenTurnedOff()
+                Intent.ACTION_SCREEN_ON -> onScreenTurnedOn()
+                Intent.ACTION_USER_PRESENT -> onUserUnlockedDevice()
+            }
+        }
+    }
     private val connectivityManager =
         application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val defaultNetworkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -227,9 +250,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         environments: List<EnvironmentInfo>
     ) {
         val st = _uiState.value
-        val activeChatSessionId = if (st.screen == AppScreen.CHAT) st.activeSessionSummary?.id else null
-        val currentAttention = st.attentionSessions
         val foreground = isAppInForeground
+        val activeChatSessionId = if (foreground && st.screen == AppScreen.CHAT) st.activeSessionSummary?.id else null
+        val currentAttention = st.attentionSessions
 
         val nextAttention: Map<String, SessionAttention>
         val cancelIds: List<String>
@@ -305,6 +328,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isNetworkOffline = connectivityManager?.activeNetwork == null
             )
         }
+        isScreenInteractive = checkScreenInteractive()
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                application,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenReceiverRegistered = true
+        }
         runCatching {
             connectivityManager?.registerDefaultNetworkCallback(defaultNetworkCallback)
             networkCallbackRegistered = true
@@ -378,10 +416,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     st.copy(sessions = updated)
                 }
                 reconcileSessionAttention(latestSessions, latestEnvs)
+                if (!isScreenInteractive || taskFeedSuspendedForScreenOff) return@collect
                 feedDebounceJob?.cancel()
                 feedDebounceJob = viewModelScope.launch {
                     delay(900L)
-                    refreshDashboard()
+                    if (isScreenInteractive && !taskFeedSuspendedForScreenOff) {
+                        refreshDashboard()
+                    }
                 }
             }
         }
@@ -480,6 +521,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     probeJob?.cancel()
                     autoReconnectAttempts = 0
                     CopilotIslandService.stop(getApplication())
+                    return@collect
+                }
+
+                // While suspended for screen-off power saving, do not auto-reconnect or restart the FGS.
+                if (ahpSuspendedForScreenOff) {
                     return@collect
                 }
 
@@ -779,6 +825,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         attachJob?.cancel()
         autoReconnectJob?.cancel()
         probeJob?.cancel()
+        screenOffSuspendJob?.cancel()
+        ahpSuspendedForScreenOff = false
+        taskFeedSuspendedForScreenOff = false
         autoReconnectAttempts = 0
         liveTitleCache.clear()
         discoveredHostSessions.clear()
@@ -1040,7 +1089,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun openSessionById(sessionId: String) {
         if (sessionId.isBlank()) return
-        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), sessionId)
+        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), sessionId, force = true)
         if (tokenStore.token.isNullOrBlank()) return
         val st = _uiState.value
         if (st.screen == AppScreen.CHAT && st.activeSessionSummary?.id == sessionId) {
@@ -1076,7 +1125,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val token = tokenStore.token ?: return
         pendingDeepLinkSessionId = null
-        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), session.id)
+        ahpSuspendedForScreenOff = false
+        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), session.id, force = true)
         if (!fromAutoReconnect) {
             autoReconnectJob?.cancel()
             autoReconnectAttempts = 0
@@ -1231,6 +1281,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         autoReconnectJob?.cancel()
         probeJob?.cancel()
+        ahpSuspendedForScreenOff = false
         autoReconnectAttempts = 0
         clearTransientChatUi()
         _uiState.update { it.copy(screen = AppScreen.CHAT, activeSessionSummary = null) }
@@ -1387,6 +1438,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reconnectActiveSession() {
+        ahpSuspendedForScreenOff = false
         autoReconnectAttempts = 0
         autoReconnectJob?.cancel()
         val session = _uiState.value.activeSessionSummary ?: return
@@ -1408,6 +1460,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppBackgrounded() {
         isAppInForeground = false
         lastBackgroundedAtMs = System.currentTimeMillis()
+        if (!checkScreenInteractive() && !ahpSuspendedForScreenOff && screenOffSuspendJob?.isActive != true) {
+            onScreenTurnedOff()
+        }
     }
 
     /**
@@ -1418,20 +1473,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun onAppResumed() {
         isAppInForeground = true
+        isScreenInteractive = checkScreenInteractive()
+        screenOffSuspendJob?.cancel()
+        val wasAhpSuspended = ahpSuspendedForScreenOff
+        val wasFeedSuspended = taskFeedSuspendedForScreenOff
+        ahpSuspendedForScreenOff = false
+        taskFeedSuspendedForScreenOff = false
         refreshBatteryOptimizationStatus()
         val st = _uiState.value
         val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
-        if (tokenStore.token != null && !taskFeedClient.isConnected.value) {
-            taskFeedClient.reconnectNow()
+        val savedToken = tokenStore.token
+        if (!savedToken.isNullOrBlank()) {
+            if (wasFeedSuspended) {
+                taskFeedClient.start(viewModelScope, savedToken)
+            } else if (!taskFeedClient.isConnected.value) {
+                taskFeedClient.start(viewModelScope, savedToken)
+                taskFeedClient.reconnectNow()
+            }
         }
         if (st.screen == AppScreen.SESSIONS) {
-            if (tokenStore.token != null && bgDuration >= 4_000L) {
+            if (!savedToken.isNullOrBlank() && (wasFeedSuspended || bgDuration >= 4_000L)) {
                 refreshDashboard()
             }
             return
         }
         if (st.screen != AppScreen.CHAT) return
         val session = st.activeSessionSummary ?: return
+        CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), session.id, force = true)
+        if (session.id in st.attentionSessions) {
+            _uiState.update { it.copy(attentionSessions = it.attentionSessions - session.id) }
+        }
         if (!session.isLiveCapable) return
 
         autoReconnectAttempts = 0
@@ -1442,7 +1513,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openSession(session, forceReconnect = true)
             }
             ConnectionPhase.CONNECTED -> {
-                if (bgDuration >= 4_000L) {
+                if (wasAhpSuspended || bgDuration >= 4_000L) {
                     probeJob?.cancel()
                     probeJob = viewModelScope.launch {
                         val alive = ahpClient.verifyConnectionAlive(timeoutMs = 3_000L)
@@ -1459,6 +1530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun backToSessions() {
         pendingDeepLinkSessionId = null
+        ahpSuspendedForScreenOff = false
         attachJob?.cancel()
         autoReconnectJob?.cancel()
         probeJob?.cancel()
@@ -1994,19 +2066,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(batteryPromptDismissed = true) }
     }
 
+    private fun checkScreenInteractive(): Boolean {
+        val pm = powerManager ?: return true
+        return runCatching { pm.isInteractive }.getOrDefault(true)
+    }
+
+    private fun onScreenTurnedOff() {
+        isScreenInteractive = false
+        screenOffSuspendJob?.cancel()
+        screenOffSuspendJob = viewModelScope.launch {
+            // Brief grace window avoids tearing down WebSockets on accidental screen locks
+            delay(SCREEN_OFF_SUSPEND_DELAY_MS)
+            if (checkScreenInteractive()) {
+                isScreenInteractive = true
+                return@launch
+            }
+            enterScreenOffSleep()
+        }
+    }
+
+    private fun onScreenTurnedOn() {
+        isScreenInteractive = true
+        screenOffSuspendJob?.cancel()
+    }
+
+    private fun onUserUnlockedDevice() {
+        isScreenInteractive = true
+        screenOffSuspendJob?.cancel()
+        if (!taskFeedSuspendedForScreenOff) return
+        taskFeedSuspendedForScreenOff = false
+        val token = tokenStore.token
+        if (token.isNullOrBlank()) return
+        taskFeedClient.start(viewModelScope, token)
+        if (!isAppInForeground) {
+            refreshDashboard(forceHostDiscovery = false)
+        }
+    }
+
+    private fun enterScreenOffSleep() {
+        if (ahpSuspendedForScreenOff && taskFeedSuspendedForScreenOff) return
+        ahpSuspendedForScreenOff = true
+        taskFeedSuspendedForScreenOff = true
+        autoReconnectJob?.cancel()
+        probeJob?.cancel()
+        feedDebounceJob?.cancel()
+        networkChangeJob?.cancel()
+        attachJob?.cancel()
+        refreshJob?.cancel()
+        autoReconnectAttempts = 0
+        taskFeedClient.stop()
+        ahpClient.suspendForScreenOff()
+        CopilotIslandService.stop(getApplication())
+        android.util.Log.i("MainViewModel", "Entered screen-off sleep mode (WebSockets & FGS suspended)")
+    }
+
     private fun handleNetworkTransition() {
+        if (ahpSuspendedForScreenOff && taskFeedSuspendedForScreenOff) return
         networkChangeJob?.cancel()
         networkChangeJob = viewModelScope.launch {
             delay(350L)
             if (_uiState.value.isNetworkOffline) return@launch
+            if (ahpSuspendedForScreenOff && taskFeedSuspendedForScreenOff) return@launch
             // Evict idle keep-alive sockets on IO dispatcher (Conscrypt TLS close_notify does network I/O)
             // so subsequent REST / WebSocket reconnects never stall on zombie pooled connections.
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { restHttp.connectionPool.evictAll() }
                 runCatching { wsHttp.connectionPool.evictAll() }
             }
-            if (tokenStore.token.isNullOrBlank()) return@launch
-            taskFeedClient.reconnectNow()
+            val token = tokenStore.token
+            if (token.isNullOrBlank()) return@launch
+            if (!taskFeedSuspendedForScreenOff) {
+                taskFeedClient.start(viewModelScope, token)
+                taskFeedClient.reconnectNow()
+            }
+            if (ahpSuspendedForScreenOff) return@launch
             val st = _uiState.value
             when (st.screen) {
                 AppScreen.CHAT -> {
@@ -2027,10 +2160,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        if (screenReceiverRegistered) {
+            runCatching { getApplication<Application>().unregisterReceiver(screenStateReceiver) }
+            screenReceiverRegistered = false
+        }
         if (networkCallbackRegistered) {
             runCatching { connectivityManager?.unregisterNetworkCallback(defaultNetworkCallback) }
             networkCallbackRegistered = false
         }
+        screenOffSuspendJob?.cancel()
         networkChangeJob?.cancel()
         CopilotIslandService.approvalActionHandler = null
         CopilotIslandService.directReplyHandler = null
@@ -2043,6 +2181,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CopilotIslandService.stop(getApplication())
         taskFeedClient.stop()
         ahpClient.disconnect()
+    }
+
+    companion object {
+        private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
     }
 }
 
