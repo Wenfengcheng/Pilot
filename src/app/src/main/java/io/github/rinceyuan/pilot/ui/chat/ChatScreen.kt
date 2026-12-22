@@ -36,8 +36,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -199,6 +200,7 @@ fun ChatScreen(
     onDeletePlan: () -> Unit = {},
     onDismissSteeringConsumedNotice: () -> Unit = {},
     onOpenChangeset: () -> Unit = {},
+    onSelectChangeset: (String, String) -> Unit = { _, _ -> },
     onLoadChangesetFileDiff: (String) -> Unit = {},
     onInvokeChangesetOperation: (String, String?) -> Unit = { _, _ -> },
     onCloseChangeset: () -> Unit = {},
@@ -241,12 +243,11 @@ fun ChatScreen(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onConfirmToolCall(tId, cId, approved, optId, edited, sugg)
     }
-    val listState = rememberLazyListState()
-
     // Windowed history pagination: render only the latest turns initially, load older on scroll-to-top
     val initialWindow = 8
     val loadStep = 12
     val sessionKey = liveState.sessionUri ?: liveState.sessionTitle
+    val listState = remember(sessionKey) { LazyListState() }
     var visibleCount by remember(sessionKey) { mutableIntStateOf(initialWindow) }
     var didInitialJump by remember(sessionKey) { mutableStateOf(false) }
     var userHasDragged by remember(sessionKey) { mutableStateOf(false) }
@@ -299,11 +300,15 @@ fun ChatScreen(
     }
 
     // Instant jump to newest message bottom on first load; only follow streaming when already near bottom
-    LaunchedEffect(totalTurns, lastTurnPartCount, lastTurnContentLen) {
+    LaunchedEffect(sessionKey, totalTurns, lastTurnPartCount, lastTurnContentLen) {
         if (visibleTurns.isEmpty() || pendingAnchorIndex != null) return@LaunchedEffect
         // Last item in LazyColumn is the bottom_anchor sentinel so tall turns still scroll all the way to the bottom
         val bottomAnchorIndex = (if (hasOlderHeader) 1 else 0) + visibleTurns.size
         if (!didInitialJump) {
+            // Wait one frame when LazyColumn has not measured items yet so scrollToItem reliably lands on bottom_anchor
+            if (listState.layoutInfo.totalItemsCount == 0) {
+                withFrameNanos { }
+            }
             listState.scrollToItem(bottomAnchorIndex)
             didInitialJump = true
         } else {
@@ -391,7 +396,19 @@ fun ChatScreen(
     if (showChangesetSheet) {
         ChangesetBottomSheet(
             viewerState = liveState.changesetViewer,
-            onRefresh = onOpenChangeset,
+            availableChangesets = liveState.changesets,
+            onSelectChangeset = { descriptor ->
+                onSelectChangeset(descriptor.uriTemplate, descriptor.label)
+            },
+            onRefresh = {
+                val activeUri = liveState.changesetViewer.uri
+                val activeLabel = liveState.changesetViewer.label
+                if (!activeUri.isNullOrBlank()) {
+                    onSelectChangeset(activeUri, activeLabel)
+                } else {
+                    onOpenChangeset()
+                }
+            },
             onLoadFileDiff = onLoadChangesetFileDiff,
             onOpenFullFile = onOpenRemoteFile,
             onInvokeOperation = onInvokeChangesetOperation,

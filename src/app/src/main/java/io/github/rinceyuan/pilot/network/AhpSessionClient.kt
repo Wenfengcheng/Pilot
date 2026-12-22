@@ -131,6 +131,10 @@ class AhpSessionClient(
     @Volatile
     internal var currentChangesetUri: String? = null
     @Volatile
+    internal var sessionChangesetDescriptors: List<ChangesetDescriptor> = emptyList()
+    @Volatile
+    internal var chatChangesetDescriptors: List<ChangesetDescriptor> = emptyList()
+    @Volatile
     internal var isPassiveConnection: Boolean = false
 
     // Retained across socket drops for AWPS native reliable resume + AHP `reconnect` RPC
@@ -575,6 +579,8 @@ class AhpSessionClient(
         currentSessionUri = null
         currentChatUri = null
         currentChangesetUri = null
+        sessionChangesetDescriptors = emptyList()
+        chatChangesetDescriptors = emptyList()
         isPassiveConnection = false
         if (!preserveAwpsResume) {
             awpsConnectionId = null
@@ -948,7 +954,7 @@ class AhpSessionClient(
         if (batch.isEmpty()) return
         val actions = batch.map { it.second }
         _state.update { s ->
-            val nextTurns = AhpParser.reduceActionsBatch(s.turns, actions)
+            var nextTurns = AhpParser.reduceActionsBatch(s.turns, actions)
             var nextPending = s.pendingMessages
             var shouldClearStaleError = false
             var nextActivity = s.activityStatus
@@ -957,6 +963,9 @@ class AhpSessionClient(
             var nextBgWork = s.backgroundWork
             var nextTitle = s.sessionTitle
             var nextRemoteDraft = s.remoteDraftText
+            var nextTurnsNextCursor = s.turnsNextCursor
+            var nextLoadingOlderTurns = s.isLoadingOlderTurns
+            var nextChangesets = s.changesets
 
             for ((params, action) in batch) {
                 val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -968,6 +977,23 @@ class AhpSessionClient(
                     shouldClearStaleError = true
                 }
                 when (actionType) {
+                    "chat/turnsLoaded" -> {
+                        val loadedTurns = AhpParser.parseChatSnapshot(action)
+                        if (loadedTurns.isNotEmpty()) {
+                            val existingIds = nextTurns.mapTo(HashSet()) { it.id }
+                            val freshOlder = loadedTurns.filter { it.id !in existingIds }
+                            if (freshOlder.isNotEmpty()) {
+                                nextTurns = freshOlder + nextTurns
+                            }
+                        }
+                        nextTurnsNextCursor = action["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                        nextLoadingOlderTurns = false
+                    }
+                    "chat/changesetsChanged" -> {
+                        val chatDescs = AhpParser.parseChangesetDescriptors(action["changesets"] as? JsonArray)
+                        chatChangesetDescriptors = chatDescs
+                        nextChangesets = AhpParser.mergeChangesetDescriptors(sessionChangesetDescriptors, chatDescs)
+                    }
                     "chat/usage" -> {
                         val uObj = (action["usage"] as? JsonObject) ?: (action["usageInfo"] as? JsonObject) ?: action
                         AhpParser.parseUsageInfo(uObj)?.let { nextUsage = it }
@@ -1026,12 +1052,15 @@ class AhpSessionClient(
             s.copy(
                 sessionTitle = nextTitle,
                 turns = nextTurns,
+                turnsNextCursor = nextTurnsNextCursor,
+                isLoadingOlderTurns = nextLoadingOlderTurns,
                 pendingMessages = nextPending,
                 activityStatus = nextActivity,
                 compaction = nextCompaction,
                 usageInfo = nextUsage,
                 backgroundWork = nextBgWork,
                 remoteDraftText = nextRemoteDraft,
+                changesets = nextChangesets,
                 errorMessage = if (shouldClearStaleError) null else s.errorMessage
             )
         }
@@ -1274,7 +1303,10 @@ class AhpSessionClient(
                 }
                 "session/changesetsChanged" -> {
                     val list = AhpParser.parseChangesetDescriptors(action["changesets"] as? JsonArray)
-                    _state.update { it.copy(changesets = list) }
+                    sessionChangesetDescriptors = list
+                    _state.update {
+                        it.copy(changesets = AhpParser.mergeChangesetDescriptors(list, chatChangesetDescriptors))
+                    }
                 }
                 "session/activeClientSet" -> {
                     val clientObj = (action["activeClient"] as? JsonObject) ?: return

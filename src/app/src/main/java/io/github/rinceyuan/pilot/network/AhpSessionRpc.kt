@@ -1150,44 +1150,91 @@ suspend fun AhpSessionClient.openChangeset(uriOverride: String? = null, labelOve
     val sessionUri = currentSessionUri ?: return
     val sessionId = sessionUri.removePrefix("ahp-session:/").trim()
     val concreteDescs = _state.value.changesets.filter { !it.uriTemplate.contains("{") }
-    val preferredDesc = concreteDescs.firstOrNull { it.changeKind == "all" }
-        ?: concreteDescs.firstOrNull { it.changeKind == "session" }
-        ?: concreteDescs.firstOrNull()
-    val targetUri = uriOverride?.takeIf { it.isNotBlank() }
-        ?: preferredDesc?.uriTemplate?.let { resolveChangesetUri(sessionUri, it) }
-        ?: "ahp-changeset:/$sessionId/session"
-    val label = labelOverride?.takeIf { it.isNotBlank() } ?: preferredDesc?.label ?: "会话文件变更"
 
-    closeChangeset()
-    _state.update {
-        it.copy(
-            changesetViewer = ChangesetViewerState(
-                isLoading = true,
-                loaded = false,
-                uri = targetUri,
-                label = label
-            )
-        )
-    }
-    try {
+    suspend fun subscribeOne(targetUri: String, label: String): ChangesetViewerState {
         val snapResp = rpcCall("subscribe", buildJsonObject { put("channel", targetUri) }, timeoutMs = 15_000).jsonObject
         if (currentSessionUri != sessionUri) {
             runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", targetUri) }) }
-            return
+            throw kotlinx.coroutines.CancellationException("Session switched while subscribing changeset")
         }
         val snapObj = snapResp["snapshot"] as? JsonObject
         updateServerSeq(snapObj?.get("fromSeq")?.jsonPrimitive?.longOrNull)
         val stateObj = snapObj?.get("state") as? JsonObject ?: buildJsonObject {}
         currentChangesetUri = targetUri
         val parsed = AhpParser.parseChangesetSnapshot(targetUri, label, stateObj)
-        _state.update { s -> if (s.sessionUri == sessionUri) s.copy(changesetViewer = parsed) else s }
+        Log.d("AhpClient", "openChangeset($targetUri) status=${parsed.status} files=${parsed.files.size}")
+        return parsed
+    }
+
+    val candidates: List<Pair<String, String>> = if (!uriOverride.isNullOrBlank()) {
+        val matchedLabel = labelOverride?.takeIf { it.isNotBlank() }
+            ?: concreteDescs.firstOrNull { resolveChangesetUri(sessionUri, it.uriTemplate) == uriOverride }?.label
+            ?: "会话文件变更"
+        listOf(resolveChangesetUri(sessionUri, uriOverride) to matchedLabel)
+    } else if (concreteDescs.isNotEmpty()) {
+        val kindPriority = listOf("session", "uncommitted", "branch", "all")
+        val ordered = concreteDescs.sortedBy { desc ->
+            val idx = kindPriority.indexOf(desc.changeKind.lowercase())
+            if (idx >= 0) idx else kindPriority.size
+        }
+        ordered.map { resolveChangesetUri(sessionUri, it.uriTemplate) to it.label.ifBlank { "会话文件变更" } }
+    } else {
+        listOf("ahp-changeset:/$sessionId/session" to (labelOverride?.takeIf { it.isNotBlank() } ?: "会话文件变更"))
+    }
+
+    val firstCandidate = candidates.first()
+    closeChangeset()
+    _state.update {
+        it.copy(
+            changesetViewer = ChangesetViewerState(
+                isLoading = true,
+                loaded = false,
+                uri = firstCandidate.first,
+                label = firstCandidate.second
+            )
+        )
+    }
+    try {
+        var parsed = subscribeOne(firstCandidate.first, firstCandidate.second)
+        // If user opened the sheet via default chip and the preferred changeset is ready but empty
+        // while the session has other concrete changesets (e.g. Uncommitted/Branch Changes), probe them.
+        if (uriOverride.isNullOrBlank() && parsed.files.isEmpty() && parsed.status != "computing" && candidates.size > 1) {
+            for (alt in candidates.drop(1)) {
+                val prevUri = currentChangesetUri
+                val switched = runCatchingActive {
+                    val altParsed = subscribeOne(alt.first, alt.second)
+                    if (altParsed.files.isNotEmpty() || altParsed.status == "computing") {
+                        if (!prevUri.isNullOrBlank() && prevUri != alt.first) {
+                            runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", prevUri) }) }
+                        }
+                        parsed = altParsed
+                        true
+                    } else {
+                        runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", alt.first) }) }
+                        currentChangesetUri = prevUri
+                        false
+                    }
+                }.getOrDefault(false)
+                if (switched) break
+            }
+        }
+        _state.update { s ->
+            if (s.sessionUri != sessionUri) return@update s
+            val cur = s.changesetViewer
+            val merged = if (cur.uri == parsed.uri && cur.files.isNotEmpty() && parsed.files.isEmpty()) {
+                parsed.copy(isLoading = false, files = cur.files, operations = cur.operations.ifEmpty { parsed.operations })
+            } else {
+                parsed
+            }
+            s.copy(changesetViewer = merged)
+        }
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
         if (currentSessionUri != sessionUri) return
         val rawMsg = t.message.orEmpty()
         val friendlyMsg = if (rawMsg.contains("-32008") || rawMsg.contains("not found", ignoreCase = true)) {
-            "当前工作目录未提供实时变更集通道（非 Git 仓库或宿主机未暴露变更集：$targetUri）"
+            "当前工作目录未提供实时变更集通道（非 Git 仓库或宿主机未暴露变更集：${firstCandidate.first}）"
         } else {
             rawMsg.ifBlank { "读取变更集失败" }
         }
@@ -1403,16 +1450,18 @@ fun AhpSessionClient.dismissRemoteFile() {
     _state.update { it.copy(remoteFilePreview = null) }
 }
 
-suspend fun AhpSessionClient.fetchCompletions(query: String): List<ChatCompletionItem> {
+suspend fun AhpSessionClient.fetchCompletions(text: String, offset: Int = text.length): List<ChatCompletionItem> {
     val chatUri = currentChatUri ?: return emptyList()
     if (webSocket == null) return emptyList()
+    val clampedOffset = offset.coerceIn(0, text.length)
     return try {
         val res = rpcCall(
             "completions",
             buildJsonObject {
                 put("channel", chatUri)
-                put("useCase", "userMessage")
-                put("query", query)
+                put("kind", "userMessage")
+                put("text", text)
+                put("offset", clampedOffset)
             },
             timeoutMs = 4_000
         ).jsonObject
@@ -1420,7 +1469,7 @@ suspend fun AhpSessionClient.fetchCompletions(query: String): List<ChatCompletio
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        Log.d("AhpClient", "completions($query) unavailable: ${t.message}")
+        Log.d("AhpClient", "completions($text) unavailable: ${t.message}")
         emptyList()
     }
 }

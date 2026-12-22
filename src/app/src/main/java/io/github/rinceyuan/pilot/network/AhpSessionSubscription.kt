@@ -572,7 +572,6 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     "fetchTurns",
                     buildJsonObject {
                         put("channel", chatUri)
-                        put("limit", 20)
                     },
                     timeoutMs = 8_000
                 ).jsonObject
@@ -641,7 +640,10 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 steeringConsumedNotice = null,
                 remoteDraftText = null,
                 changes = parsedMeta.changes,
-                changesets = initialChangesets,
+                changesets = initialChangesets.also {
+                    sessionChangesetDescriptors = it
+                    chatChangesetDescriptors = emptyList()
+                },
                 mcpServers = parsedMeta.mcpServers,
                 compaction = parsedMeta.compaction,
                 activityStatus = parsedMeta.activityLabel,
@@ -695,7 +697,6 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                                 "fetchTurns",
                                 buildJsonObject {
                                     put("channel", chatUri)
-                                    put("limit", 20)
                                 },
                                 timeoutMs = 8_000
                             ).jsonObject
@@ -801,6 +802,10 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
         ?: ""
     val parsedMeta = AhpParser.parseSessionMeta(sessionState)
     val changesets = AhpParser.parseChangesetDescriptors(sessionState["changesets"] as? JsonArray)
+    if (changesets.isNotEmpty()) {
+        sessionChangesetDescriptors = changesets
+    }
+    val mergedChangesets = AhpParser.mergeChangesetDescriptors(sessionChangesetDescriptors, chatChangesetDescriptors)
     val activeClients = AhpParser.parseActiveClients(sessionState["activeClients"] as? JsonArray)
     _state.update { s ->
         val prevContentByNum = s.checkpoints.associate { it.number to it.content }
@@ -822,7 +827,7 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
             backgroundTaskHintCount = parsedMeta.backgroundTaskHintCount,
             inputNeededAlerts = parsedMeta.inputNeeded,
             changes = parsedMeta.changes ?: s.changes,
-            changesets = if (changesets.isNotEmpty()) changesets else s.changesets,
+            changesets = if (mergedChangesets.isNotEmpty()) mergedChangesets else s.changesets,
             mcpServers = parsedMeta.mcpServers.ifEmpty { s.mcpServers },
             compaction = parsedMeta.compaction,
             activityStatus = parsedMeta.activityLabel.ifBlank { s.activityStatus },
@@ -881,6 +886,11 @@ internal fun AhpSessionClient.withdrawActiveClient(sessionUri: String) {
 
 internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: JsonObject) {
     val turns = AhpParser.parseChatSnapshot(chatState)
+    val chatChangesets = AhpParser.parseChangesetDescriptors(chatState["changesets"] as? JsonArray)
+    if (chatChangesets.isNotEmpty() || chatState.containsKey("changesets")) {
+        chatChangesetDescriptors = chatChangesets
+    }
+    val mergedChangesets = AhpParser.mergeChangesetDescriptors(sessionChangesetDescriptors, chatChangesetDescriptors)
     val pendingMessages = AhpParser.parsePendingMessages(chatState)
     val turnsNextCursor = chatState["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
     val (chatActivityLabel, chatActivityCompacting) = AhpParser.parseActivitySignal(chatState["activity"])
@@ -901,7 +911,8 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
             selectedModelId = modelId,
             selectedReasoningEffort = effort,
             compaction = resolvedCompaction,
-            activityStatus = chatActivityLabel.ifBlank { s.activityStatus }
+            activityStatus = chatActivityLabel.ifBlank { s.activityStatus },
+            changesets = if (mergedChangesets.isNotEmpty()) mergedChangesets else s.changesets
         )
     }
 }
@@ -953,7 +964,6 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                         "fetchTurns",
                         buildJsonObject {
                             put("channel", chatUri)
-                            put("limit", 20)
                         },
                         timeoutMs = 8_000
                     ).jsonObject
@@ -1289,6 +1299,11 @@ suspend fun AhpSessionClient.attachToSession(
             !io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(chatTitle)
         ) chatTitle else title
         val turns = AhpParser.parseChatSnapshot(chatState)
+        val chatChangesets = AhpParser.parseChangesetDescriptors(chatState["changesets"] as? JsonArray)
+        sessionChangesetDescriptors = initialChangesets
+        chatChangesetDescriptors = chatChangesets
+        val mergedChangesets = AhpParser.mergeChangesetDescriptors(initialChangesets, chatChangesets)
+        Log.d("AhpClient", "chatSnap changesets=${chatState["changesets"]?.toString()?.take(500)} merged=${mergedChangesets.size}")
         val pendingMessages = AhpParser.parsePendingMessages(chatState)
         val (chatActivityLabel, chatActivityCompacting) = AhpParser.parseActivitySignal(chatState["activity"])
         val resolvedCompaction = if (chatActivityCompacting == true && !parsedMeta.compaction.isCompacting) {
@@ -1330,7 +1345,7 @@ suspend fun AhpSessionClient.attachToSession(
                 steeringConsumedNotice = null,
                 remoteDraftText = null,
                 changes = parsedMeta.changes,
-                changesets = initialChangesets,
+                changesets = mergedChangesets,
                 mcpServers = parsedMeta.mcpServers,
                 compaction = resolvedCompaction,
                 activityStatus = resolvedActivity,
@@ -1418,12 +1433,13 @@ suspend fun AhpSessionClient.loadHistoricalSession(
 /**
  * Loads older turns from the host via AHP `fetchTurns` using `turnsNextCursor`.
  */
-suspend fun AhpSessionClient.loadOlderTurns(limit: Int = 20): Int {
+suspend fun AhpSessionClient.loadOlderTurns(): Int {
     val subscription = lastSubscription ?: return 0
     val sessionUri = subscription.sessionUri
     val chatUri = subscription.chatUri
     val cursor = _state.value.turnsNextCursor?.takeIf { it.isNotBlank() } ?: return 0
     if (_state.value.isLoadingOlderTurns) return 0
+    val turnsCountBefore = _state.value.turns.size
     _state.update { it.copy(isLoadingOlderTurns = true) }
     return try {
         val result = rpcCall(
@@ -1431,27 +1447,28 @@ suspend fun AhpSessionClient.loadOlderTurns(limit: Int = 20): Int {
             buildJsonObject {
                 put("channel", chatUri)
                 put("cursor", cursor)
-                put("limit", limit)
             },
             timeoutMs = 25_000
         ).jsonObject
-        val olderTurns = AhpParser.parseChatSnapshot(result)
-        val rawNextCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-            ?: result["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-        val nextCursor = rawNextCursor?.takeIf { it != cursor }
-        var addedCount = 0
-        _state.update { s ->
-            if (s.sessionUri != sessionUri || s.chatUri != chatUri) return@update s
-            val existingIds = s.turns.mapTo(HashSet()) { it.id }
-            val freshOlder = olderTurns.filter { it.id !in existingIds }
-            addedCount = freshOlder.size
-            s.copy(
-                turns = freshOlder + s.turns,
-                turnsNextCursor = nextCursor,
-                isLoadingOlderTurns = false
-            )
+        val directOlderTurns = AhpParser.parseChatSnapshot(result)
+        var addedCount = (_state.value.turns.size - turnsCountBefore).coerceAtLeast(0)
+        if (directOlderTurns.isNotEmpty()) {
+            val rawNextCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                ?: result["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+            val nextCursor = rawNextCursor?.takeIf { it != cursor }
+            _state.update { s ->
+                if (s.sessionUri != sessionUri || s.chatUri != chatUri) return@update s
+                val existingIds = s.turns.mapTo(HashSet()) { it.id }
+                val freshOlder = directOlderTurns.filter { it.id !in existingIds }
+                addedCount += freshOlder.size
+                s.copy(
+                    turns = freshOlder + s.turns,
+                    turnsNextCursor = nextCursor,
+                    isLoadingOlderTurns = false
+                )
+            }
         }
-        Log.d("AhpClient", "fetchTurns loaded $addedCount older turns, hasMore=${nextCursor != null}")
+        Log.d("AhpClient", "fetchTurns loaded $addedCount older turns, hasMore=${_state.value.turnsNextCursor != null}")
         addedCount
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce

@@ -607,11 +607,16 @@ internal fun SessionControlBottomSheet(
                     .clickable(onClick = onOpenChangeset)
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Code,
                             contentDescription = null,
@@ -619,15 +624,23 @@ internal fun SessionControlBottomSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("查看本会话代码变更 (Diff)", style = MaterialTheme.typography.labelMedium, color = GhColors.TextPrimary)
+                        Text(
+                            text = "代码变更 (Diff)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GhColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Text(
                         text = if (ch != null) {
-                            if (ch.files > 0) "+${ch.additions} / -${ch.deletions} · ${ch.files} 文件"
+                            if (ch.files > 0) "+${ch.additions} / -${ch.deletions} · ${ch.files}文件"
                             else "+${ch.additions} / -${ch.deletions}"
                         } else "打开",
                         style = MaterialTheme.typography.labelMedium,
-                        color = GhColors.Green
+                        color = GhColors.Green,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

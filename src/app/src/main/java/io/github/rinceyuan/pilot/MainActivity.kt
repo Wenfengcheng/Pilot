@@ -165,8 +165,10 @@ class MainActivity : ComponentActivity() {
                             onRejectPlanWithFeedback = vm::rejectPlanWithFeedback,
                             onApplyCompletion = { item ->
                                 val next = io.github.rinceyuan.pilot.ui.applyCompletionInsert(
-                                    uiState.draftFor(draftKey),
-                                    item.insertText
+                                    input = uiState.draftFor(draftKey),
+                                    insertText = item.insertText,
+                                    rangeStart = item.rangeStart,
+                                    rangeEnd = item.rangeEnd
                                 )
                                 vm.updateDraft(draftKey, next)
                                 vm.clearCompletions()
@@ -190,7 +192,8 @@ class MainActivity : ComponentActivity() {
                             onUpdatePlan = vm::updateSessionPlan,
                             onDeletePlan = vm::deleteSessionPlan,
                             onDismissSteeringConsumedNotice = vm::dismissSteeringConsumedNotice,
-                            onOpenChangeset = vm::openChangeset,
+                            onOpenChangeset = { vm.openChangeset() },
+                            onSelectChangeset = { uri, label -> vm.openChangeset(uri, label) },
                             onLoadChangesetFileDiff = vm::loadChangesetFileDiff,
                             onInvokeChangesetOperation = vm::invokeChangesetOperation,
                             onCloseChangeset = vm::closeChangeset,

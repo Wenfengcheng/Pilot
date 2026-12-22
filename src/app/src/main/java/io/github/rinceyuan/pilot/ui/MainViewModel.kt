@@ -1319,7 +1319,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadOlderTurns() {
         viewModelScope.launch {
             try {
-                ahpClient.loadOlderTurns(limit = 20)
+                ahpClient.loadOlderTurns()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1712,9 +1712,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Changeset Diff Viewer & Operations ---
 
-    fun openChangeset() {
+    fun openChangeset(uriOverride: String? = null, labelOverride: String? = null) {
         viewModelScope.launch {
-            ahpClient.openChangeset()
+            ahpClient.openChangeset(uriOverride, labelOverride)
         }
     }
 
@@ -1792,7 +1792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         completionJob?.cancel()
         completionJob = viewModelScope.launch {
             delay(200L)
-            val items = ahpClient.fetchCompletions(token)
+            val items = ahpClient.fetchCompletions(text = text, offset = text.length)
             _uiState.update { it.copy(completions = items.take(12)) }
         }
     }
@@ -1968,9 +1968,20 @@ internal fun extractCompletionTriggerToken(input: String): String? {
     return null
 }
 
-internal fun applyCompletionInsert(input: String, insertText: String): String {
+internal fun applyCompletionInsert(
+    input: String,
+    insertText: String,
+    rangeStart: Int? = null,
+    rangeEnd: Int? = null
+): String {
+    val suffix = if (insertText.endsWith(" ") || insertText.endsWith("/")) "" else " "
+    if (rangeStart != null && rangeEnd != null && rangeStart in 0..input.length && rangeEnd in rangeStart..input.length) {
+        val before = input.substring(0, rangeStart)
+        val after = input.substring(rangeEnd)
+        val trailingSpace = if (after.startsWith(" ")) "" else suffix
+        return "$before$insertText$trailingSpace$after"
+    }
     val lastWhitespace = input.indexOfLast { it.isWhitespace() }
     val prefix = if (lastWhitespace < 0) "" else input.substring(0, lastWhitespace + 1)
-    val suffix = if (insertText.endsWith(" ") || insertText.endsWith("/")) "" else " "
     return "$prefix$insertText$suffix"
 }

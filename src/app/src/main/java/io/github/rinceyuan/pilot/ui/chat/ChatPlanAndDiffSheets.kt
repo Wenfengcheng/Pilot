@@ -128,6 +128,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rinceyuan.pilot.data.BackgroundWorkItem
 import io.github.rinceyuan.pilot.data.ChangesetContent
+import io.github.rinceyuan.pilot.data.ChangesetDescriptor
 import io.github.rinceyuan.pilot.data.ChangesetOperationInfo
 import io.github.rinceyuan.pilot.data.ChangesetViewerState
 import io.github.rinceyuan.pilot.data.ChatCompletionItem
@@ -426,14 +427,19 @@ internal fun PlanBottomSheet(
 @Composable
 internal fun ChangesetBottomSheet(
     viewerState: ChangesetViewerState,
+    availableChangesets: List<ChangesetDescriptor> = emptyList(),
+    onSelectChangeset: (ChangesetDescriptor) -> Unit = {},
     onRefresh: () -> Unit,
     onLoadFileDiff: (String) -> Unit,
     onOpenFullFile: (String) -> Unit,
     onInvokeOperation: (String, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var expandedFileId by remember { mutableStateOf<String?>(null) }
+    var expandedFileId by remember(viewerState.uri) { mutableStateOf<String?>(null) }
     var pendingConfirmOp by remember { mutableStateOf<Pair<ChangesetOperationInfo, String?>?>(null) }
+    val concreteChangesets = remember(availableChangesets) {
+        availableChangesets.filter { it.uriTemplate.isNotBlank() && !it.uriTemplate.contains('{') }
+    }
 
     pendingConfirmOp?.let { (op, fileId) ->
         AlertDialog(
@@ -502,7 +508,10 @@ internal fun ChangesetBottomSheet(
                         color = GhColors.TextPrimary
                     )
                     Text(
-                        text = "${viewerState.files.size} 个文件 · +$totalAdded -$totalRemoved",
+                        text = buildString {
+                            append("${viewerState.files.size} 个文件 · +$totalAdded -$totalRemoved")
+                            if (viewerState.status == "recomputing") append(" · 正在刷新…")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = GhColors.TextSecondary
                     )
@@ -514,6 +523,39 @@ internal fun ChangesetBottomSheet(
                         tint = GhColors.Primary,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+
+            if (concreteChangesets.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    concreteChangesets.forEach { desc ->
+                        val activeUri = viewerState.uri
+                        val selected = !activeUri.isNullOrBlank() && (
+                            desc.uriTemplate == activeUri ||
+                                activeUri.endsWith("/${desc.uriTemplate.trimStart('/')}")
+                            )
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                if (!selected) {
+                                    expandedFileId = null
+                                    onSelectChangeset(desc)
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = desc.label.ifBlank { desc.changeKind.ifBlank { "变更集" } },
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
@@ -545,7 +587,8 @@ internal fun ChangesetBottomSheet(
                 }
             }
 
-            if (viewerState.isLoading) {
+            val isComputing = viewerState.isLoading || viewerState.status == "computing"
+            if (isComputing) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -555,7 +598,11 @@ internal fun ChangesetBottomSheet(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GhColors.Primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("正在拉取文件变更集...", style = MaterialTheme.typography.bodySmall, color = GhColors.TextSecondary)
+                    Text(
+                        text = if (viewerState.status == "computing") "正在计算文件变更集..." else "正在拉取文件变更集...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhColors.TextSecondary
+                    )
                 }
             }
 
@@ -567,9 +614,13 @@ internal fun ChangesetBottomSheet(
                 )
             }
 
-            if (!viewerState.isLoading && viewerState.files.isEmpty() && viewerState.errorMessage.isNullOrBlank()) {
+            if (!isComputing && viewerState.files.isEmpty() && viewerState.errorMessage.isNullOrBlank()) {
                 Text(
-                    text = "当前会话暂无文件变更记录。",
+                    text = if (concreteChangesets.size > 1) {
+                        "当前变更集暂无文件变更记录，可切换上方其他变更集视图查看。"
+                    } else {
+                        "当前会话暂无文件变更记录。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = GhColors.TextSecondary,
                     modifier = Modifier.padding(vertical = 8.dp)

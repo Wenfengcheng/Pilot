@@ -75,6 +75,18 @@ fun AhpParser.parseChangesetDescriptors(arr: JsonArray?): List<ChangesetDescript
     }
 }
 
+fun AhpParser.mergeChangesetDescriptors(
+    primary: List<ChangesetDescriptor>,
+    secondary: List<ChangesetDescriptor>
+): List<ChangesetDescriptor> {
+    if (primary.isEmpty()) return secondary
+    if (secondary.isEmpty()) return primary
+    val seen = LinkedHashMap<String, ChangesetDescriptor>()
+    for (d in primary) seen[d.uriTemplate] = d
+    for (d in secondary) seen[d.uriTemplate] = d
+    return seen.values.toList()
+}
+
 fun AhpParser.parseChangesetSnapshot(
     uri: String,
     label: String,
@@ -85,15 +97,21 @@ fun AhpParser.parseChangesetSnapshot(
         (el as? JsonObject)?.let(::parseChangesetFile)
     }.orEmpty()
     val ops = parseChangesetOperations(state["operations"] as? JsonArray)
+    val errObj = state["error"] as? JsonObject
+    val errMsg = if (status == "error") {
+        errObj?.get("message")?.jsonPrimitive?.contentOrNull?.ifBlank { "变更集计算失败" } ?: "变更集计算失败"
+    } else {
+        null
+    }
     return ChangesetViewerState(
-        isLoading = false,
+        isLoading = status == "computing" && files.isEmpty(),
         loaded = true,
         uri = uri,
         label = label.ifBlank { "文件变更" },
         status = status,
         files = files,
         operations = ops,
-        errorMessage = null
+        errorMessage = errMsg
     )
 }
 
@@ -171,6 +189,48 @@ fun AhpParser.reduceChangesetAction(
     action: JsonObject
 ): ChangesetViewerState {
     return when (action["type"]?.jsonPrimitive?.contentOrNull) {
+        "changeset/contentChanged" -> {
+            val prevById = current.files.associateBy { it.id }
+            val files = (action["files"] as? JsonArray)?.mapNotNull { el ->
+                (el as? JsonObject)?.let(::parseChangesetFile)?.let { parsed ->
+                    val prev = prevById[parsed.id]
+                    if (prev != null && prev.beforeContent == parsed.beforeContent && prev.afterContent == parsed.afterContent) {
+                        parsed.copy(diff = prev.diff, diffError = prev.diffError)
+                    } else {
+                        parsed
+                    }
+                }
+            }.orEmpty()
+            val ops = if (action.containsKey("operations")) {
+                parseChangesetOperations(action["operations"] as? JsonArray)
+            } else {
+                current.operations
+            }
+            current.copy(
+                isLoading = false,
+                loaded = true,
+                files = files,
+                operations = ops
+            )
+        }
+        "changeset/cleared" -> {
+            current.copy(
+                isLoading = false,
+                loaded = true,
+                files = emptyList()
+            )
+        }
+        "changeset/filesReviewChanged" -> {
+            val ids = (action["files"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                ?.toSet()
+                .orEmpty()
+            val reviewed = action["reviewed"]?.jsonPrimitive?.booleanOrNull ?: return current
+            if (ids.isEmpty()) return current
+            current.copy(
+                files = current.files.map { f -> if (f.id in ids) f.copy(reviewed = reviewed) else f }
+            )
+        }
         "changeset/fileSet" -> {
             val fileObj = (action["file"] as? JsonObject) ?: action
             val parsed = parseChangesetFile(fileObj) ?: return current
@@ -184,7 +244,7 @@ fun AhpParser.reduceChangesetAction(
             } else {
                 current.files + parsed
             }
-            current.copy(files = updated)
+            current.copy(isLoading = false, loaded = true, files = updated)
         }
         "changeset/fileRemoved" -> {
             val fileId = action["fileId"]?.jsonPrimitive?.contentOrNull
@@ -208,7 +268,17 @@ fun AhpParser.reduceChangesetAction(
         }
         "changeset/statusChanged" -> {
             val status = action["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            current.copy(status = status)
+            val errObj = action["error"] as? JsonObject
+            val errMsg = if (status == "error") {
+                errObj?.get("message")?.jsonPrimitive?.contentOrNull?.ifBlank { "变更集计算失败" } ?: "变更集计算失败"
+            } else {
+                null
+            }
+            current.copy(
+                status = status,
+                isLoading = status == "computing" && current.files.isEmpty(),
+                errorMessage = errMsg
+            )
         }
         else -> current
     }
@@ -390,7 +460,9 @@ fun AhpParser.parseCompletionsResult(result: JsonObject): List<ChatCompletionIte
             insertText = insertText,
             label = label,
             detail = detail,
-            displayKind = displayKind
+            displayKind = displayKind,
+            rangeStart = o["rangeStart"]?.jsonPrimitive?.intOrNull,
+            rangeEnd = o["rangeEnd"]?.jsonPrimitive?.intOrNull
         )
     }
 }

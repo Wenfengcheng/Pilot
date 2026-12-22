@@ -640,7 +640,9 @@ data class ChatCompletionItem(
     val insertText: String,
     val label: String,
     val detail: String = "",
-    val displayKind: String = ""
+    val displayKind: String = "",
+    val rangeStart: Int? = null,
+    val rangeEnd: Int? = null
 )
 
 // --- P2: Live Changeset Diff Viewer & Operations ---
