@@ -356,6 +356,14 @@ class AhpSessionClient(
         }
     }
 
+    fun canAttemptAwpsNativeResume(envId: String): Boolean =
+        lastReconnectEnvId == envId &&
+            !awpsConnectionId.isNullOrBlank() &&
+            !awpsReconnectionToken.isNullOrBlank() &&
+            !lastWsBaseUrl.isNullOrBlank() &&
+            !lastWsSubprotocol.isNullOrBlank() &&
+            !lastToHostGroup.isNullOrBlank()
+
     /**
      * Attempts native Azure Web PubSub reliable WebSocket session recovery using
      * `awps_connection_id` + `awps_reconnection_token` before falling back to REST `/reconnect` + HPKE.

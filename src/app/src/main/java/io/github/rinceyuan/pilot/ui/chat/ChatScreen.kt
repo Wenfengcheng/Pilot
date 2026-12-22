@@ -1539,7 +1539,9 @@ fun ChatScreen(
                 }
             }
 
-            if (!liveState.errorMessage.isNullOrBlank()) {
+            val showErrorBanner = !liveState.errorMessage.isNullOrBlank() &&
+                !(isNetworkOffline && liveState.phase != ConnectionPhase.READ_ONLY_HISTORY)
+            if (showErrorBanner) {
                 val isReadOnlyNotice = liveState.phase == ConnectionPhase.READ_ONLY_HISTORY
                 val bannerColor = if (isReadOnlyNotice) GhColors.Yellow else GhColors.Red
                 Surface(
@@ -1553,12 +1555,22 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = liveState.errorMessage,
+                            text = liveState.errorMessage.orEmpty(),
                             color = bannerColor,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        if (!isReadOnlyNotice && !isNetworkOffline && liveState.phase != ConnectionPhase.CONNECTING) {
+                            Spacer(Modifier.width(6.dp))
+                            TextButton(
+                                onClick = onReconnect,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("重连", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = bannerColor)
+                            }
+                        }
+                        Spacer(Modifier.width(4.dp))
                         Box(
                             modifier = Modifier
                                 .size(26.dp)

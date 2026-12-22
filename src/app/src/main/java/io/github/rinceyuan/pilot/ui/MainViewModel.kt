@@ -122,12 +122,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val restHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val wsHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val tokenStore = TokenStore(application)
@@ -514,13 +516,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun maybeScheduleAutoReconnect(session: SessionSummary, errorMessage: String?) {
+        // While the device has no active network, hold retry budget until ConnectivityManager reports onAvailable
+        if (_uiState.value.isNetworkOffline) return
         val err = errorMessage.orEmpty()
         val isNonRetryable = err.contains("HTTP 401") ||
             err.contains("HTTP 403") ||
             err.contains("passive") ||
             isSessionNotFoundRpcError(err) ||
             err.contains("未找到该活跃会话")
-        if (isNonRetryable || autoReconnectJob?.isActive == true || autoReconnectAttempts >= 4) return
+        if (isNonRetryable || autoReconnectJob?.isActive == true || autoReconnectAttempts >= 8) return
 
         val attempt = autoReconnectAttempts
         autoReconnectAttempts += 1
@@ -528,11 +532,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             0 -> 1_200L
             1 -> 2_500L
             2 -> 5_000L
-            else -> 8_000L
+            3 -> 10_000L
+            4 -> 18_000L
+            else -> 25_000L
         }
         autoReconnectJob = viewModelScope.launch {
             delay(delayMs)
             val ui = _uiState.value
+            if (ui.isNetworkOffline) return@launch
             if (ui.screen == AppScreen.CHAT && ui.activeSessionSummary?.id == session.id) {
                 val phase = liveState.value.phase
                 if (phase == ConnectionPhase.ERROR || phase == ConnectionPhase.DISCONNECTED) {
@@ -549,11 +556,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (text.isEmpty()) updated.remove(sessionKey) else updated[sessionKey] = text
             st.copy(draftMessages = updated)
         }
-        if (liveState.value.phase == ConnectionPhase.CONNECTED) {
+        val expectedSessionUri = liveState.value.sessionUri
+        if (liveState.value.phase == ConnectionPhase.CONNECTED && !expectedSessionUri.isNullOrBlank()) {
             draftSyncJob?.cancel()
             draftSyncJob = viewModelScope.launch {
                 delay(700L)
-                runCatching { ahpClient.syncDraftToHost(text) }
+                if (liveState.value.phase == ConnectionPhase.CONNECTED &&
+                    liveState.value.sessionUri == expectedSessionUri
+                ) {
+                    runCatching { ahpClient.syncDraftToHost(text) }
+                }
             }
         }
     }
@@ -870,13 +882,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // Throttle host `listSessions` probes (30s cooldown; skip silent TaskFeed refreshes while in chat)
                 val now = System.currentTimeMillis()
                 val allowDiscovery = forceHostDiscovery || _uiState.value.screen == AppScreen.SESSIONS
+                val discoveryJobs = mutableListOf<Job>()
                 if (allowDiscovery) {
                     for (host in onlineLocalHosts) {
                         val lastAt = lastHostDiscoveryAtMs[host.id] ?: 0L
                         val hasCache = discoveredHostSessions.containsKey(host.id)
                         if (!forceHostDiscovery && hasCache && now - lastAt < 30_000L) continue
                         lastHostDiscoveryAtMs[host.id] = now
-                        viewModelScope.launch {
+                        discoveryJobs += viewModelScope.launch {
                             val hostSessions = runCatchingActive {
                                 ahpClient.discoverHostSessions(token, host)
                             }.getOrNull() ?: return@launch
@@ -917,6 +930,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     pendingDeepLinkSessionId = null
                                     openSession(hostFound)
                                 }
+                            }
+                        }
+                    }
+                }
+                if (targetDeepLinkId != null && pendingDeepLinkSessionId == targetDeepLinkId) {
+                    if (discoveryJobs.isEmpty()) {
+                        pendingDeepLinkSessionId = null
+                        _uiState.update { it.copy(toastMessage = "未找到目标会话，可能已结束或归档") }
+                    } else {
+                        viewModelScope.launch {
+                            discoveryJobs.forEach { it.join() }
+                            if (pendingDeepLinkSessionId == targetDeepLinkId) {
+                                pendingDeepLinkSessionId = null
+                                _uiState.update { it.copy(toastMessage = "未找到目标会话，可能已结束或归档") }
                             }
                         }
                     }
@@ -996,11 +1023,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         attachJob?.cancel()
         attachJob = viewModelScope.launch {
-            // Refresh environments on forceReconnect, cold-start snapshot without HPKE keys, or empty list
+            // Refresh environments when missing/offline/lacking HPKE keys, or on forceReconnect unless
+            // we already have a cached online host + AWPS native resume token (avoids an extra REST RTT on handoff).
             var envs = _uiState.value.environments
-            val needsFreshEnvKeys = forceReconnect || envs.isEmpty() ||
-                (!session.environmentId.isNullOrBlank() &&
-                    envs.firstOrNull { it.id == session.environmentId }?.findAuthHpkeKey() == null)
+            val cachedMatchingOnline = if (!session.environmentId.isNullOrBlank()) {
+                envs.firstOrNull { it.id == session.environmentId && it.status == "online" }
+            } else {
+                envs.firstOrNull { it.kind == "user-local" && it.status == "online" }
+            }
+            val canFastNativeResume = cachedMatchingOnline != null &&
+                cachedMatchingOnline.findAuthHpkeKey() != null &&
+                ahpClient.canAttemptAwpsNativeResume(cachedMatchingOnline.id)
+            val needsFreshEnvKeys = envs.isEmpty() ||
+                cachedMatchingOnline == null ||
+                cachedMatchingOnline.findAuthHpkeKey() == null ||
+                (forceReconnect && !canFastNativeResume)
             if (needsFreshEnvKeys) {
                 val refreshed = runCatchingActive { api.listEnvironments(token) }.getOrNull()
                 if (refreshed != null) {
@@ -1870,6 +1907,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         networkChangeJob?.cancel()
         networkChangeJob = viewModelScope.launch {
             delay(350L)
+            // Evict idle keep-alive sockets bound to the previous network interface (e.g. Wi-Fi <-> 5G)
+            // so subsequent REST / WebSocket reconnects never stall on zombie pooled connections.
+            restHttp.connectionPool.evictAll()
+            wsHttp.connectionPool.evictAll()
             if (tokenStore.token.isNullOrBlank()) return@launch
             taskFeedClient.reconnectNow()
             val st = _uiState.value

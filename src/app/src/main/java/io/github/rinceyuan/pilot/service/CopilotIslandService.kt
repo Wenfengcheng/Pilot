@@ -80,10 +80,13 @@ class CopilotIslandService : Service() {
         }
 
         // Notification actions are fired via PendingIntent.getService() (not startForegroundService()).
-        // If no live foreground session is active, exit cleanly without calling startForeground()
-        // so Android 12+ does not throw ForegroundServiceStartNotAllowedException while backgrounded.
-        if (isNotificationAction && latestSnapshot == null) {
-            stopSelf(startId)
+        // They never carry a startForeground() contract: if we are already running as a foreground
+        // service, keep running without touching FGS; otherwise stop cleanly so Android 12+ never
+        // throws ForegroundServiceStartNotAllowedException while backgrounded.
+        if (isNotificationAction) {
+            if (!inForeground || latestSnapshot == null) {
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
 
@@ -111,6 +114,7 @@ class CopilotIslandService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            inForeground = true
             true
         }.getOrElse {
             stopSelf(startId)
@@ -121,6 +125,7 @@ class CopilotIslandService : Service() {
         }
 
         if (shouldStop) {
+            inForeground = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -129,12 +134,14 @@ class CopilotIslandService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15+ enforces a 6-hour rolling window for dataSync FGS; stop cleanly to avoid crash
+        inForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
         isRunning = false
+        inForeground = false
         startRequested = false
         super.onDestroy()
     }
@@ -164,6 +171,9 @@ class CopilotIslandService : Service() {
 
         @Volatile
         private var isRunning = false
+
+        @Volatile
+        private var inForeground = false
 
         @Volatile
         private var startRequested = false
@@ -327,7 +337,6 @@ class CopilotIslandService : Service() {
         }
 
         fun cancelAttentionAlert(context: Context) {
-            if (lastAttentionAlertKey == null) return
             lastAttentionAlertKey = null
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(ALERT_NOTIFICATION_ID) }
@@ -402,7 +411,7 @@ class CopilotIslandService : Service() {
         }
 
         fun cancelCrossHostSessionAlert(context: Context, sessionId: String) {
-            if (activeCrossHostAlerts.remove(sessionId) == null) return
+            activeCrossHostAlerts.remove(sessionId)
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(crossHostNotificationId(sessionId)) }
         }

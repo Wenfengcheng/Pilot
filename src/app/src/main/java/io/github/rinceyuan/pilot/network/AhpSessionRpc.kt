@@ -311,7 +311,18 @@ suspend fun AhpSessionClient.awaitUserMessageAck(
         if (ok) {
             null
         } else {
-            rollbackUnackedUserMessage(tracked, "消息送达确认超时（${effectiveTimeout / 1000}s），可能已断网")
+            rollbackUnackedUserMessage(tracked, "消息送达确认超时（${effectiveTimeout / 1000}s），正在检测连接…")
+            if (!verifyConnectionAlive(timeoutMs = 2_000L)) {
+                closeSocketInternal(preserveAwpsResume = true)
+                _state.update { s ->
+                    if (s.phase == ConnectionPhase.READ_ONLY_HISTORY) s
+                    else s.copy(
+                        phase = ConnectionPhase.ERROR,
+                        connectionProgress = ConnectionProgress(),
+                        errorMessage = "实时通道无响应（消息未送达），正在自动重连"
+                    )
+                }
+            }
             "消息送达确认超时，已恢复输入框内容"
         }
     } catch (ce: kotlinx.coroutines.CancellationException) {

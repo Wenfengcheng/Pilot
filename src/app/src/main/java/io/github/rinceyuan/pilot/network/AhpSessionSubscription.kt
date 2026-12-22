@@ -1328,6 +1328,7 @@ suspend fun AhpSessionClient.loadHistoricalSession(
  */
 suspend fun AhpSessionClient.loadOlderTurns(limit: Int = 20): Int {
     val subscription = lastSubscription ?: return 0
+    val sessionUri = subscription.sessionUri
     val chatUri = subscription.chatUri
     val cursor = _state.value.turnsNextCursor?.takeIf { it.isNotBlank() } ?: return 0
     if (_state.value.isLoadingOlderTurns) return 0
@@ -1343,11 +1344,12 @@ suspend fun AhpSessionClient.loadOlderTurns(limit: Int = 20): Int {
             timeoutMs = 25_000
         ).jsonObject
         val olderTurns = AhpParser.parseChatSnapshot(result)
-        val nextCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+        val rawNextCursor = result["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
             ?: result["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+        val nextCursor = rawNextCursor?.takeIf { it != cursor }
         var addedCount = 0
         _state.update { s ->
-            if (lastSubscription !== subscription) return@update s
+            if (s.sessionUri != sessionUri || s.chatUri != chatUri) return@update s
             val existingIds = s.turns.mapTo(HashSet()) { it.id }
             val freshOlder = olderTurns.filter { it.id !in existingIds }
             addedCount = freshOlder.size
@@ -1362,10 +1364,15 @@ suspend fun AhpSessionClient.loadOlderTurns(limit: Int = 20): Int {
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        if (lastSubscription !== subscription) return 0
+        val cur = _state.value
+        if (cur.sessionUri != sessionUri || cur.chatUri != chatUri) return 0
         throw t
     } finally {
-        _state.update { if (lastSubscription === subscription) it.copy(isLoadingOlderTurns = false) else it }
+        _state.update { s ->
+            if (s.sessionUri == sessionUri && s.chatUri == chatUri && s.isLoadingOlderTurns) {
+                s.copy(isLoadingOlderTurns = false)
+            } else s
+        }
     }
 }
 

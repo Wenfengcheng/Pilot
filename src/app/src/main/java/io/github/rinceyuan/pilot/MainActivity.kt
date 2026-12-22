@@ -40,7 +40,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        captureSessionDeepLink(intent)
+        if (savedInstanceState == null) {
+            captureSessionDeepLink(intent)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -223,6 +225,7 @@ class MainActivity : ComponentActivity() {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: return
+        intent.removeExtra(CopilotIslandService.EXTRA_TARGET_SESSION_ID)
         deepLinkSessionId.value = sessionId
     }
 }
