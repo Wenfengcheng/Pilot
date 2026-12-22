@@ -107,6 +107,16 @@ class CmcApiClient(
         }
     }
 
+    suspend fun getSession(token: String, sessionId: String): SessionSummary? {
+        val encodedId = java.net.URLEncoder.encode(sessionId, "UTF-8")
+        val raw = getJson(
+            "https://api.github.com/cmc_internal/api/agents/sessions/$encodedId",
+            token
+        )
+        val el = json.parseToJsonElement(raw)
+        return if (el is JsonObject) json.decodeFromString<SessionSummary>(raw) else null
+    }
+
     suspend fun connectEnvironment(token: String, environmentId: String): ConnectResponse {
         val raw = getJson(
             "https://api.github.com/cmc_internal/api/agents/environments/$environmentId/connect",

@@ -32,12 +32,14 @@ import io.github.rinceyuan.pilot.data.computeSessionAttentionUpdates
 import io.github.rinceyuan.pilot.data.enrichSessionTitles
 import io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle
 import io.github.rinceyuan.pilot.data.newlyTriggeredAttention
+import io.github.rinceyuan.pilot.data.resolveBestSessionTitle
 import io.github.rinceyuan.pilot.network.*
 import io.github.rinceyuan.pilot.service.CopilotIslandService
 import io.github.rinceyuan.pilot.service.IslandStatusSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -180,6 +182,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val liveTitleCache = mutableMapOf<String, String>()
     private val discoveredHostSessions = mutableMapOf<String, List<SessionSummary>>()
+    private val hydratedCloudSessionCache = mutableMapOf<String, SessionSummary>()
+    private val hydratedCloudLookupAtMs = mutableMapOf<String, Long>()
+    private var lastCloudSessions: List<SessionSummary> = emptyList()
     private val lastHostDiscoveryAtMs = mutableMapOf<String, Long>()
     private val attentionLock = Any()
     private val lastObservedSessionStates = mutableMapOf<String, String>()
@@ -692,6 +697,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoReconnectAttempts = 0
         liveTitleCache.clear()
         discoveredHostSessions.clear()
+        hydratedCloudSessionCache.clear()
+        hydratedCloudLookupAtMs.clear()
+        lastCloudSessions = emptyList()
         lastHostDiscoveryAtMs.clear()
         synchronized(attentionLock) {
             lastObservedSessionStates.clear()
@@ -717,6 +725,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyHydratedCloudMetadata(live: SessionSummary, cloud: SessionSummary?): SessionSummary {
+        if (cloud == null) return live
+        return live.copy(
+            name = resolveBestSessionTitle(live.name, cloud.name),
+            taskId = live.taskId ?: cloud.taskId,
+            agentTaskId = live.agentTaskId ?: cloud.agentTaskId,
+            agentSlug = live.agentSlug ?: cloud.agentSlug,
+            createdAt = live.createdAt ?: cloud.createdAt,
+            lastUpdatedAt = live.lastUpdatedAt?.takeIf { it.isNotBlank() } ?: cloud.lastUpdatedAt
+        )
+    }
+
     private fun mergeSessionsWithHostCache(
         cloudSessions: List<SessionSummary>,
         onlineHostIds: Set<String>
@@ -725,20 +745,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .filterKeys { it in onlineHostIds }
             .values
             .flatten()
+            .map { applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id]) }
         if (cachedHostList.isEmpty()) return cloudSessions
         val existingById = cloudSessions.associateBy { it.id }
         val missingFromCloud = cachedHostList.filter { it.id !in existingById }
         val merged = missingFromCloud + cloudSessions.map { cur ->
             val live = cachedHostList.firstOrNull { it.id == cur.id }
-            if (live != null && cur.state != "in_progress" && cur.state != "idle") {
+            if (live != null) {
+                val nextState = if (cur.state != "in_progress" && cur.state != "idle") live.state else cur.state
                 cur.copy(
-                    state = live.state,
+                    name = resolveBestSessionTitle(cur.name, live.name),
+                    state = nextState,
                     environmentId = cur.environmentId ?: live.environmentId,
                     ahpResourceUri = cur.ahpResourceUri ?: live.ahpResourceUri
                 )
             } else cur
         }
         return enrichSessionTitles(merged, liveTitleCache)
+    }
+
+    private suspend fun hydrateHostSessionsFromCloud(
+        token: String,
+        hostSessions: List<SessionSummary>,
+        cloudById: Map<String, SessionSummary>
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val candidates = hostSessions.filter { hs ->
+            val cloudEntry = cloudById[hs.id]
+            val hydrated = applyHydratedCloudMetadata(hs, hydratedCloudSessionCache[hs.id])
+            val needsTitle = isPlaceholderSessionTitle(hydrated.name) &&
+                isPlaceholderSessionTitle(cloudEntry?.name) &&
+                isPlaceholderSessionTitle(liveTitleCache[hs.id])
+            val needsTaskId = hydrated.taskId == null && cloudEntry?.taskId == null
+            val notRecentlyTried = now - (hydratedCloudLookupAtMs[hs.id] ?: 0L) >= 60_000L
+            (needsTitle || needsTaskId) && notRecentlyTried
+        }.take(12)
+        if (candidates.isEmpty()) return false
+        candidates.forEach { hydratedCloudLookupAtMs[it.id] = now }
+        var updatedAny = false
+        val fetched = coroutineScope {
+            candidates.map { hs ->
+                async {
+                    hs.id to runCatchingActive { api.getSession(token, hs.id) }.getOrNull()
+                }
+            }.awaitAll()
+        }
+        for ((sessionId, detail) in fetched) {
+            if (detail != null) {
+                hydratedCloudSessionCache[sessionId] = detail
+                if (!isPlaceholderSessionTitle(detail.name)) {
+                    liveTitleCache[sessionId] = detail.name.trim()
+                }
+                updatedAny = true
+            }
+        }
+        return updatedAny
     }
 
     fun refreshDashboard(forceHostDiscovery: Boolean = false) {
@@ -766,6 +827,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val onlineLocalHosts = envs.filter { it.kind == "user-local" && it.status == "online" }
                 val onlineHostIds = onlineLocalHosts.mapTo(HashSet()) { it.id }
+                lastCloudSessions = normalizedSessions
                 discoveredHostSessions.keys.retainAll(onlineHostIds)
                 val mergedInitial = mergeSessionsWithHostCache(normalizedSessions, onlineHostIds)
                 tokenStore.saveDashboardSnapshot(envs, mergedInitial, pins)
@@ -812,17 +874,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val hostSessions = runCatchingActive {
                                 ahpClient.discoverHostSessions(token, host)
                             }.getOrNull() ?: return@launch
-                            discoveredHostSessions[host.id] = hostSessions
-                            _uiState.update { st ->
-                                val currentOnlineIds = st.onlineHosts.mapTo(HashSet()) { it.id }
-                                val cloudBase = st.sessions.filterNot { s ->
-                                    s.taskId == null && s.environmentId == host.id && hostSessions.none { it.id == s.id }
-                                }
-                                st.copy(sessions = mergeSessionsWithHostCache(cloudBase, currentOnlineIds))
+                            val hydratedInitially = hostSessions.map {
+                                applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id])
                             }
+                            discoveredHostSessions[host.id] = hydratedInitially
+                            fun publishMergedHostSessions() {
+                                val stNow = _uiState.value
+                                val currentOnlineIds = stNow.onlineHosts.mapTo(HashSet()) { it.id }
+                                val cloudBase = lastCloudSessions.ifEmpty { stNow.sessions }
+                                val mergedNow = mergeSessionsWithHostCache(cloudBase, currentOnlineIds)
+                                tokenStore.saveDashboardSnapshot(stNow.environments, mergedNow, stNow.pinnedTaskIds)
+                                _uiState.update { st ->
+                                    val updatedActive = st.activeSessionSummary?.let { cur ->
+                                        mergedNow.firstOrNull { it.id == cur.id } ?: cur
+                                    }
+                                    st.copy(
+                                        sessions = mergedNow,
+                                        activeSessionSummary = updatedActive
+                                    )
+                                }
+                            }
+                            publishMergedHostSessions()
+
+                            val cloudById = lastCloudSessions.associateBy { it.id }
+                            if (hydrateHostSessionsFromCloud(token, hostSessions, cloudById)) {
+                                discoveredHostSessions[host.id] = hostSessions.map {
+                                    applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id])
+                                }
+                                publishMergedHostSessions()
+                            }
+
                             val pendingId = pendingDeepLinkSessionId
                             if (pendingId != null) {
-                                val hostFound = hostSessions.firstOrNull { it.id == pendingId }
+                                val hostFound = discoveredHostSessions[host.id]?.firstOrNull { it.id == pendingId }
                                 if (hostFound != null) {
                                     pendingDeepLinkSessionId = null
                                     openSession(hostFound)
@@ -1476,6 +1560,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 api.archiveTask(token, taskId)
+                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id }
+                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id } }
                 _uiState.update { st ->
                     st.copy(
                         sessions = st.sessions.filterNot { it.id == session.id },
@@ -1500,6 +1586,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 api.deleteTask(token, taskId)
+                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id }
+                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id } }
                 _uiState.update { st ->
                     st.copy(
                         sessions = st.sessions.filterNot { it.id == session.id },

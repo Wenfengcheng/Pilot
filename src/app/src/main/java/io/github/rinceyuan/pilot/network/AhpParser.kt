@@ -694,7 +694,18 @@ object AhpParser {
             val resource = obj["resource"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
             val id = resource.removePrefix("ahp-session:/").trim().ifBlank { return@mapNotNull null }
-            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val metaObj = obj["_meta"] as? JsonObject
+            val title = listOf(
+                obj["title"]?.jsonPrimitive?.contentOrNull,
+                obj["name"]?.jsonPrimitive?.contentOrNull,
+                obj["summary"]?.jsonPrimitive?.contentOrNull,
+                metaObj?.get("title")?.jsonPrimitive?.contentOrNull,
+                metaObj?.get("name")?.jsonPrimitive?.contentOrNull,
+                metaObj?.get("summary")?.jsonPrimitive?.contentOrNull
+            )
+                .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .firstOrNull { !io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(it) }
+                .orEmpty()
             val statusInt = obj["status"]?.jsonPrimitive?.intOrNull
             val stateStr = when (statusInt) {
                 2 -> "in_progress"

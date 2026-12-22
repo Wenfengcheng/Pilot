@@ -699,7 +699,10 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
 }
 
 internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionState: JsonObject, fallbackTitle: String) {
-    val title = sessionState["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { fallbackTitle } ?: fallbackTitle
+    val title = io.github.rinceyuan.pilot.data.resolveBestSessionTitle(
+        sessionState["title"]?.jsonPrimitive?.contentOrNull,
+        fallbackTitle
+    )
     val cwd = ((sessionState["_meta"] as? JsonObject)?.get("copilot.context") as? JsonObject)
         ?.get("cwd")?.jsonPrimitive?.contentOrNull
         ?: (sessionState["workingDirectories"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
@@ -926,7 +929,10 @@ suspend fun AhpSessionClient.attachToSession(
         Log.d("AhpClient", "sessionSnap keys=${sessionState.keys} _meta=[$sessionMetaKeys] activity=${sessionState["activity"]}")
 
         currentSessionUri = sessionUri
-        val title = sessionState["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { fallbackTitle } ?: fallbackTitle
+        val title = io.github.rinceyuan.pilot.data.resolveBestSessionTitle(
+            sessionState["title"]?.jsonPrimitive?.contentOrNull,
+            fallbackTitle
+        )
         val cwd = ((sessionState["_meta"] as? JsonObject)?.get("copilot.context") as? JsonObject)
             ?.get("cwd")?.jsonPrimitive?.contentOrNull
             ?: (sessionState["workingDirectories"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull

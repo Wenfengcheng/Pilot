@@ -81,18 +81,38 @@ data class SessionSummary(
     @SerialName("agent_slug") val agentSlug: String? = null
 ) {
     val displayTitle: String
-        get() = name.ifBlank { "未命名会话 (${id.take(8)})" }
+        get() = name.trim().takeIf { it.isNotEmpty() && !UUID_SESSION_TITLE_REGEX.matches(it) }
+            ?: "未命名会话 (${id.take(8)})"
 
     val isLiveCapable: Boolean
         get() = !ahpResourceUri.isNullOrBlank() && !environmentId.isNullOrBlank()
 }
+
+private val UUID_SESSION_TITLE_REGEX = Regex(
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 fun isPlaceholderSessionTitle(title: String?): Boolean {
     val trimmed = title?.trim().orEmpty()
     return trimmed.isEmpty() ||
         trimmed.equals("New task", ignoreCase = true) ||
         trimmed.equals("New session", ignoreCase = true) ||
-        trimmed == "新远程会话"
+        trimmed == "新远程会话" ||
+        UUID_SESSION_TITLE_REGEX.matches(trimmed) ||
+        trimmed.startsWith("宿主机活跃会话 (") ||
+        trimmed.startsWith("未命名会话 (")
+}
+
+fun resolveBestSessionTitle(primary: String?, fallback: String): String {
+    val cleanPrimary = primary?.trim().orEmpty()
+    val cleanFallback = fallback.trim()
+    return when {
+        !isPlaceholderSessionTitle(cleanPrimary) -> cleanPrimary
+        !isPlaceholderSessionTitle(cleanFallback) -> cleanFallback
+        cleanPrimary.isNotEmpty() && !UUID_SESSION_TITLE_REGEX.matches(cleanPrimary) -> cleanPrimary
+        cleanFallback.isNotEmpty() -> cleanFallback
+        else -> cleanPrimary
+    }
 }
 
 /**

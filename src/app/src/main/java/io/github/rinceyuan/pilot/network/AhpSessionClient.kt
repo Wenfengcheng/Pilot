@@ -1044,9 +1044,12 @@ class AhpSessionClient(
         } else if (channel == currentSessionUri) {
             when (actionType) {
                 "session/titleChanged" -> {
-                    val newTitle = action["title"]?.jsonPrimitive?.contentOrNull
+                    val newTitle = action["title"]?.jsonPrimitive?.contentOrNull?.trim()
                     if (!newTitle.isNullOrBlank()) {
-                        _state.update { it.copy(sessionTitle = newTitle) }
+                        _state.update { s ->
+                            val resolved = io.github.rinceyuan.pilot.data.resolveBestSessionTitle(newTitle, s.sessionTitle)
+                            s.copy(sessionTitle = resolved)
+                        }
                     }
                 }
                 "session/configChanged" -> {
