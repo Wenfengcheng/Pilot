@@ -56,6 +56,9 @@ class CopilotIslandService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        val isNotificationAction = action == ACTION_APPROVE_TOOL ||
+            action == ACTION_DENY_TOOL ||
+            action == ACTION_DIRECT_REPLY
         if (action == ACTION_APPROVE_TOOL || action == ACTION_DENY_TOOL) {
             val turnId = intent.getStringExtra(EXTRA_TURN_ID).orEmpty()
             val toolCallId = intent.getStringExtra(EXTRA_TOOL_CALL_ID).orEmpty()
@@ -64,10 +67,6 @@ class CopilotIslandService : Service() {
                 runCatching { approvalActionHandler?.invoke(turnId, toolCallId, approved) }
             }
             cancelAttentionAlert(this)
-            if (!isRunning && latestSnapshot == null) {
-                stopSelf(startId)
-                return START_NOT_STICKY
-            }
         } else if (action == ACTION_DIRECT_REPLY) {
             val replyText = RemoteInput.getResultsFromIntent(intent)
                 ?.getCharSequence(KEY_DIRECT_REPLY)
@@ -78,10 +77,14 @@ class CopilotIslandService : Service() {
                 runCatching { directReplyHandler?.invoke(replyText) }
             }
             cancelAttentionAlert(this)
-            if (!isRunning && latestSnapshot == null) {
-                stopSelf(startId)
-                return START_NOT_STICKY
-            }
+        }
+
+        // Notification actions are fired via PendingIntent.getService() (not startForegroundService()).
+        // If no live foreground session is active, exit cleanly without calling startForeground()
+        // so Android 12+ does not throw ForegroundServiceStartNotAllowedException while backgrounded.
+        if (isNotificationAction && latestSnapshot == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
 
         val snap = latestSnapshot
@@ -98,14 +101,23 @@ class CopilotIslandService : Service() {
 
         // Always fulfill startForeground() contract after startForegroundService() before stopping
         val notification = buildNotification(this, displaySnap)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val startedForeground = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrElse {
+            stopSelf(startId)
+            false
+        }
+        if (!startedForeground) {
+            return START_NOT_STICKY
         }
 
         if (shouldStop) {

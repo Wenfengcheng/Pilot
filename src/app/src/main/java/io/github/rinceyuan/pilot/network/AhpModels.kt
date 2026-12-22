@@ -232,9 +232,15 @@ internal data class Subscription(
     val chatUri: String
 )
 
-internal data class PendingSendAck(
-    val acks: List<Pair<Int, CompletableDeferred<Unit>>>,
-    val msgId: String,
-    val wasPending: Boolean,
-    val prevPending: List<PendingChatMessage>
+data class PendingSendAck(
+    internal val acks: List<Pair<Int, CompletableDeferred<Unit>>>,
+    internal val chatUri: String,
+    internal val msgId: String,
+    internal val wasPending: Boolean,
+    internal val replacedSteering: PendingChatMessage? = null
+)
+
+data class SendUserMessageResult(
+    val outcome: SendMessageOutcome,
+    val pendingAck: PendingSendAck?
 )

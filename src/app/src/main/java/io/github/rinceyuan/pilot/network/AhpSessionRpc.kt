@@ -117,7 +117,7 @@ fun AhpSessionClient.sendUserMessage(
     text: String,
     sendAsSteering: Boolean = false,
     attachments: List<PendingImageAttachment> = emptyList()
-): SendMessageOutcome {
+): SendUserMessageResult {
     val subscription = lastSubscription
         ?: throw IllegalStateException("尚未连接到实时会话")
     val chatUri = subscription.chatUri
@@ -127,7 +127,7 @@ fun AhpSessionClient.sendUserMessage(
         snapshotState.sessionUri == subscription.sessionUri && currentChatUri == chatUri && snapshotState.chatUri == chatUri
     ) { "会话正在切换，请连接成功后重试" }
     val trimmed = text.trim().ifEmpty { if (attachments.isNotEmpty()) "请查看附带的图片" else "" }
-    if (trimmed.isEmpty()) return SendMessageOutcome.STARTED
+    if (trimmed.isEmpty()) return SendUserMessageResult(SendMessageOutcome.STARTED, null)
 
     val msgId = UUID.randomUUID().toString()
     val nowIso = Instant.now().toString()
@@ -152,12 +152,13 @@ fun AhpSessionClient.sendUserMessage(
     } else null
 
     val seq = nextTrackedClientSeq()
-    val prevPending = snapshotState.pendingMessages
+    var replacedSteering: PendingChatMessage? = null
     val params = if (shouldPending) {
         _state.update { state ->
             val displayText = if (attachments.isNotEmpty()) "$trimmed [图片×${attachments.size}]" else trimmed
             val newItem = PendingChatMessage(id = msgId, kind = pendingKind, text = displayText)
             val updatedPending = if (sendAsSteering) {
+                replacedSteering = state.pendingMessages.firstOrNull { it.kind == "steering" }
                 listOf(newItem) + state.pendingMessages.filterNot { it.kind == "steering" }
             } else {
                 state.pendingMessages + newItem
@@ -249,37 +250,52 @@ fun AhpSessionClient.sendUserMessage(
     if (ackEntries == null) {
         dispatchedSeqs.remove(seq)
         _state.update { s ->
+            val rolledBackPending = if (shouldPending) {
+                val withoutThis = s.pendingMessages.filterNot { it.id == msgId }
+                val prevSteering = replacedSteering
+                if (prevSteering != null && withoutThis.none { it.kind == "steering" }) {
+                    listOf(prevSteering) + withoutThis
+                } else {
+                    withoutThis
+                }
+            } else {
+                s.pendingMessages
+            }
             s.copy(
                 turns = if (shouldPending) s.turns else s.turns.filterNot { it.id == msgId },
-                pendingMessages = if (shouldPending) prevPending else s.pendingMessages,
+                pendingMessages = rolledBackPending,
                 phase = ConnectionPhase.ERROR,
                 errorMessage = "实时连接已中断，消息未发出，请点击右上角重连"
             )
         }
         throw IllegalStateException("实时连接已中断，请先重连")
     }
-    lastTrackedUserSendAck = PendingSendAck(
+    val tracked = PendingSendAck(
         acks = ackEntries,
+        chatUri = chatUri,
         msgId = msgId,
         wasPending = shouldPending,
-        prevPending = prevPending
+        replacedSteering = replacedSteering
     )
-    return when {
+    val outcome = when {
         !shouldPending -> SendMessageOutcome.STARTED
         sendAsSteering -> SendMessageOutcome.STEERING
         else -> SendMessageOutcome.QUEUED
     }
+    return SendUserMessageResult(outcome, tracked)
 }
 
 
 /**
- * Verifies AWPS broker `ack` for all frame(s) of the most recent `sendUserMessage`
+ * Verifies AWPS broker `ack` for all frame(s) of a specific [PendingSendAck]
  * (including multi-part `kind: "chunk"` sends when payload exceeds 900 KiB).
- * Returns `null` when delivered cleanly, or an error message (after rolling back optimistic UI) on timeout/rejection.
+ * Returns `null` when delivered cleanly, or an error message (after rolling back only this send's optimistic UI).
  */
-suspend fun AhpSessionClient.awaitLastUserMessageAck(timeoutMs: Long = 5_000L): String? {
-    val tracked = lastTrackedUserSendAck ?: return null
-    lastTrackedUserSendAck = null
+suspend fun AhpSessionClient.awaitUserMessageAck(
+    tracked: PendingSendAck?,
+    timeoutMs: Long = 5_000L
+): String? {
+    if (tracked == null) return null
     val effectiveTimeout = if (tracked.acks.size > 1) {
         maxOf(timeoutMs, 10_000L)
     } else {
@@ -313,9 +329,21 @@ suspend fun AhpSessionClient.awaitLastUserMessageAck(timeoutMs: Long = 5_000L): 
 
 internal fun AhpSessionClient.rollbackUnackedUserMessage(tracked: PendingSendAck, errorBanner: String) {
     _state.update { s ->
+        if (s.chatUri != tracked.chatUri) return@update s
+        val rolledBackPending = if (tracked.wasPending) {
+            val withoutThis = s.pendingMessages.filterNot { it.id == tracked.msgId }
+            val prevSteering = tracked.replacedSteering
+            if (prevSteering != null && withoutThis.none { it.kind == "steering" }) {
+                listOf(prevSteering) + withoutThis
+            } else {
+                withoutThis
+            }
+        } else {
+            s.pendingMessages
+        }
         s.copy(
             turns = if (tracked.wasPending) s.turns else s.turns.filterNot { it.id == tracked.msgId },
-            pendingMessages = if (tracked.wasPending) tracked.prevPending else s.pendingMessages,
+            pendingMessages = rolledBackPending,
             errorMessage = errorBanner
         )
     }
@@ -420,8 +448,10 @@ fun AhpSessionClient.confirmToolCall(
  * via `resourceRead`, keeping the head + tail error stack when very large.
  */
 suspend fun AhpSessionClient.loadFullToolOutput(turnId: String, toolCallId: String, resourceUri: String) {
+    val chatUri = currentChatUri ?: return
     fun updateTool(transform: (ChatPart.ToolCall) -> ChatPart.ToolCall) {
         _state.update { s ->
+            if (currentChatUri != chatUri || s.chatUri != chatUri) return@update s
             s.copy(
                 turns = s.turns.map { t ->
                     if (t.id != turnId) t
@@ -594,7 +624,10 @@ fun AhpSessionClient.completeInputRequest(
  */
 suspend fun AhpSessionClient.fetchSessionPlan(): SessionPlanState {
     val sessionUri = currentSessionUri ?: return SessionPlanState(loaded = true, exists = false)
-    _state.update { it.copy(planState = it.planState.copy(isLoading = true, errorMessage = null)) }
+    _state.update { s ->
+        if (s.sessionUri != sessionUri) s
+        else s.copy(planState = s.planState.copy(isLoading = true, errorMessage = null))
+    }
     return try {
         val res = rpcCall(
             "extensions/getPlan",
@@ -602,7 +635,9 @@ suspend fun AhpSessionClient.fetchSessionPlan(): SessionPlanState {
             timeoutMs = 12_000
         ).jsonObject
         val parsed = AhpParser.parseGetPlanResult(res)
-        _state.update { it.copy(planState = parsed) }
+        if (currentSessionUri == sessionUri) {
+            _state.update { s -> if (s.sessionUri == sessionUri) s.copy(planState = parsed) else s }
+        }
         parsed
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
@@ -613,7 +648,9 @@ suspend fun AhpSessionClient.fetchSessionPlan(): SessionPlanState {
         } else {
             _state.value.planState.copy(isLoading = false, loaded = true, errorMessage = msg.ifBlank { "读取计划失败" })
         }
-        _state.update { it.copy(planState = next) }
+        if (currentSessionUri == sessionUri) {
+            _state.update { s -> if (s.sessionUri == sessionUri) s.copy(planState = next) else s }
+        }
         next
     }
 }
@@ -623,7 +660,10 @@ suspend fun AhpSessionClient.fetchSessionPlan(): SessionPlanState {
  */
 suspend fun AhpSessionClient.updateSessionPlan(content: String): Boolean {
     val sessionUri = currentSessionUri ?: return false
-    _state.update { it.copy(planState = it.planState.copy(isLoading = true, errorMessage = null)) }
+    _state.update { s ->
+        if (s.sessionUri != sessionUri) s
+        else s.copy(planState = s.planState.copy(isLoading = true, errorMessage = null))
+    }
     return try {
         rpcCall(
             "extensions/updatePlan",
@@ -633,28 +673,34 @@ suspend fun AhpSessionClient.updateSessionPlan(content: String): Boolean {
             },
             timeoutMs = 12_000
         )
-        _state.update {
-            it.copy(
-                planState = it.planState.copy(
-                    isLoading = false,
-                    loaded = true,
-                    exists = content.isNotBlank(),
-                    content = content,
-                    errorMessage = null
+        if (currentSessionUri == sessionUri) {
+            _state.update { s ->
+                if (s.sessionUri != sessionUri) s
+                else s.copy(
+                    planState = s.planState.copy(
+                        isLoading = false,
+                        loaded = true,
+                        exists = content.isNotBlank(),
+                        content = content,
+                        errorMessage = null
+                    )
                 )
-            )
+            }
         }
         true
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        _state.update {
-            it.copy(
-                planState = it.planState.copy(
-                    isLoading = false,
-                    errorMessage = "保存计划失败: ${t.message ?: "未知错误"}"
+        if (currentSessionUri == sessionUri) {
+            _state.update { s ->
+                if (s.sessionUri != sessionUri) s
+                else s.copy(
+                    planState = s.planState.copy(
+                        isLoading = false,
+                        errorMessage = "保存计划失败: ${t.message ?: "未知错误"}"
+                    )
                 )
-            )
+            }
         }
         false
     }
@@ -665,35 +711,44 @@ suspend fun AhpSessionClient.updateSessionPlan(content: String): Boolean {
  */
 suspend fun AhpSessionClient.deleteSessionPlan(): Boolean {
     val sessionUri = currentSessionUri ?: return false
-    _state.update { it.copy(planState = it.planState.copy(isLoading = true, errorMessage = null)) }
+    _state.update { s ->
+        if (s.sessionUri != sessionUri) s
+        else s.copy(planState = s.planState.copy(isLoading = true, errorMessage = null))
+    }
     return try {
         rpcCall(
             "extensions/deletePlan",
             buildJsonObject { put("channel", sessionUri) },
             timeoutMs = 12_000
         )
-        _state.update {
-            it.copy(
-                planState = it.planState.copy(
-                    isLoading = false,
-                    loaded = true,
-                    exists = false,
-                    content = "",
-                    errorMessage = null
+        if (currentSessionUri == sessionUri) {
+            _state.update { s ->
+                if (s.sessionUri != sessionUri) s
+                else s.copy(
+                    planState = s.planState.copy(
+                        isLoading = false,
+                        loaded = true,
+                        exists = false,
+                        content = "",
+                        errorMessage = null
+                    )
                 )
-            )
+            }
         }
         true
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        _state.update {
-            it.copy(
-                planState = it.planState.copy(
-                    isLoading = false,
-                    errorMessage = "清空计划失败: ${t.message ?: "未知错误"}"
+        if (currentSessionUri == sessionUri) {
+            _state.update { s ->
+                if (s.sessionUri != sessionUri) s
+                else s.copy(
+                    planState = s.planState.copy(
+                        isLoading = false,
+                        errorMessage = "清空计划失败: ${t.message ?: "未知错误"}"
+                    )
                 )
-            )
+            }
         }
         false
     }
@@ -790,9 +845,15 @@ suspend fun AhpSessionClient.setSessionApproveAll(enabled: Boolean): Boolean {
         true
     }.getOrDefault(false)
     if (rpcOk) {
-        _state.update { it.copy(approvalMode = targetMode, effectiveApprovalMode = targetMode) }
+        if (currentSessionUri == sessionUri) {
+            _state.update { s ->
+                if (s.sessionUri == sessionUri) s.copy(approvalMode = targetMode, effectiveApprovalMode = targetMode)
+                else s
+            }
+        }
         return true
     }
+    if (currentSessionUri != sessionUri) return false
     return updateSessionConfig("approvalMode", targetMode)
 }
 
@@ -816,7 +877,9 @@ suspend fun AhpSessionClient.fetchBackgroundAndAutopilotStatus() {
             timeoutMs = 8_000
         ).jsonObject
     }.getOrNull()
+    if (currentSessionUri != sessionUri) return
     _state.update { s ->
+        if (s.sessionUri != sessionUri) return@update s
         val tasks = bgRes?.let(AhpParser::parseBackgroundTasksResult) ?: s.backgroundWork
         val obj = objRes?.let(AhpParser::parseAutopilotObjectiveResult) ?: s.autopilotObjective
         s.copy(backgroundWork = tasks, autopilotObjective = obj)
@@ -860,8 +923,9 @@ suspend fun AhpSessionClient.refreshCheckpoints() {
         )
     }.getOrNull() ?: return
     val fresh = AhpParser.parseCheckpoints(res)
-    if (fresh.isNotEmpty()) {
+    if (fresh.isNotEmpty() && currentSessionUri == sessionUri) {
         _state.update { s ->
+            if (s.sessionUri != sessionUri) return@update s
             val byNum = s.checkpoints.associateBy { it.number }
             val merged = fresh.map { cp ->
                 val prev = byNum[cp.number]
@@ -878,7 +942,8 @@ suspend fun AhpSessionClient.refreshCheckpoints() {
 suspend fun AhpSessionClient.readCheckpoint(checkpointNumber: Int) {
     val sessionUri = currentSessionUri ?: return
     _state.update { s ->
-        s.copy(checkpoints = s.checkpoints.map { if (it.number == checkpointNumber) it.copy(isLoading = true) else it })
+        if (s.sessionUri != sessionUri) s
+        else s.copy(checkpoints = s.checkpoints.map { if (it.number == checkpointNumber) it.copy(isLoading = true) else it })
     }
     val content = runCatchingActive {
         val res = rpcCall(
@@ -896,7 +961,9 @@ suspend fun AhpSessionClient.readCheckpoint(checkpointNumber: Int) {
     }.getOrElse { err ->
         "读取检查点失败: ${err.message ?: "未知错误"}"
     }
+    if (currentSessionUri != sessionUri) return
     _state.update { s ->
+        if (s.sessionUri != sessionUri) return@update s
         s.copy(
             checkpoints = s.checkpoints.map {
                 if (it.number == checkpointNumber) it.copy(content = content, isLoading = false) else it
@@ -1002,6 +1069,7 @@ suspend fun AhpSessionClient.repairSandbox(): Result<String> {
  * with audited `force = true` and a sanitized single-line `reason` (no control characters).
  */
 suspend fun AhpSessionClient.forceDisposeTerminal(item: BackgroundWorkItem): Result<String> {
+    val sessionUri = currentSessionUri
     val targetChannel = item.resourceUri?.takeIf { it.isNotBlank() }
         ?: if (item.id.startsWith("ahp-")) item.id else "ahp-terminal:/${item.id}"
     return runCatchingActive {
@@ -1014,8 +1082,11 @@ suspend fun AhpSessionClient.forceDisposeTerminal(item: BackgroundWorkItem): Res
             },
             timeoutMs = 15_000
         )
-        _state.update { s ->
-            s.copy(backgroundWork = s.backgroundWork.filterNot { it.id == item.id })
+        if (sessionUri == null || currentSessionUri == sessionUri) {
+            _state.update { s ->
+                if (sessionUri != null && s.sessionUri != sessionUri) s
+                else s.copy(backgroundWork = s.backgroundWork.filterNot { it.id == item.id })
+            }
         }
         "已强杀终端任务: ${item.label.take(40)}"
     }
@@ -1089,24 +1160,30 @@ suspend fun AhpSessionClient.openChangeset(uriOverride: String? = null, labelOve
     }
     try {
         val snapResp = rpcCall("subscribe", buildJsonObject { put("channel", targetUri) }, timeoutMs = 15_000).jsonObject
+        if (currentSessionUri != sessionUri) {
+            runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", targetUri) }) }
+            return
+        }
         val snapObj = snapResp["snapshot"] as? JsonObject
         updateServerSeq(snapObj?.get("fromSeq")?.jsonPrimitive?.longOrNull)
         val stateObj = snapObj?.get("state") as? JsonObject ?: buildJsonObject {}
         currentChangesetUri = targetUri
         val parsed = AhpParser.parseChangesetSnapshot(targetUri, label, stateObj)
-        _state.update { it.copy(changesetViewer = parsed) }
+        _state.update { s -> if (s.sessionUri == sessionUri) s.copy(changesetViewer = parsed) else s }
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
+        if (currentSessionUri != sessionUri) return
         val rawMsg = t.message.orEmpty()
         val friendlyMsg = if (rawMsg.contains("-32008") || rawMsg.contains("not found", ignoreCase = true)) {
             "当前工作目录未提供实时变更集通道（非 Git 仓库或宿主机未暴露变更集：$targetUri）"
         } else {
             rawMsg.ifBlank { "读取变更集失败" }
         }
-        _state.update {
-            it.copy(
-                changesetViewer = it.changesetViewer.copy(
+        _state.update { s ->
+            if (s.sessionUri != sessionUri) s
+            else s.copy(
+                changesetViewer = s.changesetViewer.copy(
                     isLoading = false,
                     loaded = true,
                     errorMessage = friendlyMsg
@@ -1168,14 +1245,18 @@ suspend fun AhpSessionClient.invokeChangesetOperation(
             }
         }
         rpcCall("invokeChangesetOperation", params, timeoutMs = 20_000)
-        _state.update { it.copy(changesetViewer = it.changesetViewer.copy(busyOperationId = null)) }
+        _state.update { s ->
+            if (s.changesetViewer.uri != uri) s
+            else s.copy(changesetViewer = s.changesetViewer.copy(busyOperationId = null))
+        }
         true
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        _state.update {
-            it.copy(
-                changesetViewer = it.changesetViewer.copy(
+        _state.update { s ->
+            if (s.changesetViewer.uri != uri) s
+            else s.copy(
+                changesetViewer = s.changesetViewer.copy(
                     busyOperationId = null,
                     errorMessage = "操作失败: ${t.message ?: "未知错误"}"
                 )
@@ -1228,6 +1309,7 @@ suspend fun AhpSessionClient.listRemoteDirectory(token: String, env: Environment
 }
 
 suspend fun AhpSessionClient.openRemoteFile(uriOrPath: String) {
+    val sessionUri = currentSessionUri
     val uri = toFileUri(uriOrPath)
     val displayName = uriOrPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { uri }
     _state.update {
@@ -1248,16 +1330,36 @@ suspend fun AhpSessionClient.openRemoteFile(uriOrPath: String) {
             },
             timeoutMs = 12_000
         ).jsonObject
+        if (sessionUri != null && currentSessionUri != sessionUri) return
         val data = res["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val encoding = res["encoding"]?.jsonPrimitive?.contentOrNull ?: "utf-8"
         val contentType = res["contentType"]?.jsonPrimitive?.contentOrNull
-        val displayText = if (encoding.equals("base64", ignoreCase = true) && contentType?.startsWith("text/") == true) {
-            runCatching { String(android.util.Base64.decode(data, android.util.Base64.DEFAULT), Charsets.UTF_8) }.getOrDefault(data)
+        val mimeLower = contentType?.lowercase()?.substringBefore(';')?.trim().orEmpty()
+        val isKnownBinary = mimeLower.startsWith("image/") ||
+            mimeLower.startsWith("audio/") ||
+            mimeLower.startsWith("video/") ||
+            mimeLower == "application/pdf" ||
+            mimeLower == "application/zip" ||
+            mimeLower == "application/gzip" ||
+            mimeLower == "application/octet-stream"
+        val displayText = if (encoding.equals("base64", ignoreCase = true)) {
+            if (isKnownBinary) {
+                "(二进制文件：${contentType ?: "binary"}，暂不支持文本预览)"
+            } else {
+                runCatching {
+                    val decodedBytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+                    val sampleLen = minOf(decodedBytes.size, 4096)
+                    val hasNullByte = (0 until sampleLen).any { decodedBytes[it] == 0.toByte() }
+                    if (hasNullByte) "(二进制文件，暂不支持文本预览)"
+                    else String(decodedBytes, Charsets.UTF_8)
+                }.getOrDefault(data)
+            }
         } else {
             data
         }
-        _state.update {
-            it.copy(
+        _state.update { s ->
+            if (s.remoteFilePreview?.uri != uri) return@update s
+            s.copy(
                 remoteFilePreview = RemoteFileContent(
                     uri = uri,
                     displayName = displayName,
@@ -1271,8 +1373,10 @@ suspend fun AhpSessionClient.openRemoteFile(uriOrPath: String) {
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        _state.update {
-            it.copy(
+        if (sessionUri != null && currentSessionUri != sessionUri) return
+        _state.update { s ->
+            if (s.remoteFilePreview?.uri != uri) return@update s
+            s.copy(
                 remoteFilePreview = RemoteFileContent(
                     uri = uri,
                     displayName = displayName,

@@ -410,15 +410,18 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         val passiveWarning = if (conn.passive) {
             "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
         } else null
+        lastSubscription = Subscription(env.id, sessionUri, chatUri)
         _state.update {
             it.copy(
                 phase = ConnectionPhase.CONNECTED,
                 sessionUri = sessionUri,
                 chatUri = chatUri,
+                localClientId = conn.clientId,
                 connectionProgress = ConnectionProgress(),
                 errorMessage = passiveWarning
             )
         }
+        announceActiveClient(sessionUri)
         true
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce

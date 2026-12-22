@@ -816,37 +816,37 @@ private fun SessionCard(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-                if (!session.taskId.isNullOrBlank()) {
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .clickable { menuExpanded = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "更多操作",
-                                tint = GhColors.TextSecondary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                            containerColor = GhColors.SurfaceVariant
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(if (isPinned) "取消置顶" else "置顶会话", color = GhColors.TextPrimary) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.PushPin, contentDescription = null, tint = GhColors.Yellow, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onTogglePin()
-                                }
-                            )
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "更多操作",
+                            tint = GhColors.TextSecondary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = GhColors.SurfaceVariant
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isPinned) "取消置顶" else "置顶会话", color = GhColors.TextPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Default.PushPin, contentDescription = null, tint = GhColors.Yellow, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePin()
+                            }
+                        )
+                        if (!session.taskId.isNullOrBlank()) {
                             DropdownMenuItem(
                                 text = { Text("归档会话", color = GhColors.TextPrimary) },
                                 leadingIcon = {

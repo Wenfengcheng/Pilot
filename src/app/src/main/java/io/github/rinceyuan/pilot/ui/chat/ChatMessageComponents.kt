@@ -974,22 +974,20 @@ internal fun MarkdownContentColumn(content: String) {
                                 Text("复制", fontSize = 10.sp, color = GhColors.Primary)
                             }
                         }
-                        SelectionContainer {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = block.code,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = GhColors.TextPrimary,
-                                    softWrap = false
-                                )
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = block.code,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = GhColors.TextPrimary,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -1023,17 +1021,15 @@ internal fun MarkdownContentColumn(content: String) {
                                 .fillMaxHeight()
                                 .background(GhColors.Primary.copy(alpha = 0.7f))
                         )
-                        SelectionContainer {
-                            Text(
-                                text = formatted,
-                                style = MaterialTheme.typography.bodyMedium,
-                                lineHeight = 20.sp,
-                                color = GhColors.TextSecondary,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
+                        Text(
+                            text = formatted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 20.sp,
+                            color = GhColors.TextSecondary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
@@ -1043,14 +1039,12 @@ internal fun MarkdownContentColumn(content: String) {
                     val formatted = remember(block.text, linkListener) {
                         renderInlineMarkdown(block.text, linkListener)
                     }
-                    SelectionContainer {
-                        Text(
-                            text = formatted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            lineHeight = 21.sp,
-                            color = GhColors.TextPrimary
-                        )
-                    }
+                    Text(
+                        text = formatted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 21.sp,
+                        color = GhColors.TextPrimary
+                    )
                 }
             }
         }
@@ -1080,22 +1074,47 @@ private fun MarkdownTableView(
         border = BorderStroke(1.dp, GhColors.Border.copy(alpha = 0.75f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        SelectionContainer {
-            Column(
-                modifier = Modifier.horizontalScroll(rememberScrollState())
+        Column(
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(GhColors.SurfaceVariant.copy(alpha = 0.7f))
+                    .padding(vertical = 7.dp, horizontal = 4.dp)
             ) {
+                headers.forEachIndexed { col, cell ->
+                    val rendered = remember(cell, linkListener) {
+                        renderInlineMarkdown(cell, linkListener)
+                    }
+                    Text(
+                        text = rendered,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = GhColors.TextPrimary,
+                        modifier = Modifier
+                            .width(colWidths[col])
+                            .padding(horizontal = 8.dp)
+                    )
+                }
+            }
+            rows.forEachIndexed { rowIdx, row ->
+                HorizontalDivider(color = GhColors.Border.copy(alpha = 0.5f), thickness = 0.5.dp)
                 Row(
                     modifier = Modifier
-                        .background(GhColors.SurfaceVariant.copy(alpha = 0.7f))
-                        .padding(vertical = 7.dp, horizontal = 4.dp)
+                        .background(
+                            if (rowIdx % 2 == 1) GhColors.SurfaceVariant.copy(alpha = 0.2f)
+                            else GhColors.Bg
+                        )
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
                 ) {
-                    headers.forEachIndexed { col, cell ->
+                    for (col in 0 until colCount) {
+                        val cell = row.getOrNull(col).orEmpty()
                         val rendered = remember(cell, linkListener) {
                             renderInlineMarkdown(cell, linkListener)
                         }
                         Text(
                             text = rendered,
-                            fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = GhColors.TextPrimary,
@@ -1103,33 +1122,6 @@ private fun MarkdownTableView(
                                 .width(colWidths[col])
                                 .padding(horizontal = 8.dp)
                         )
-                    }
-                }
-                rows.forEachIndexed { rowIdx, row ->
-                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.5f), thickness = 0.5.dp)
-                    Row(
-                        modifier = Modifier
-                            .background(
-                                if (rowIdx % 2 == 1) GhColors.SurfaceVariant.copy(alpha = 0.2f)
-                                else GhColors.Bg
-                            )
-                            .padding(vertical = 6.dp, horizontal = 4.dp)
-                    ) {
-                        for (col in 0 until colCount) {
-                            val cell = row.getOrNull(col).orEmpty()
-                            val rendered = remember(cell, linkListener) {
-                                renderInlineMarkdown(cell, linkListener)
-                            }
-                            Text(
-                                text = rendered,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = GhColors.TextPrimary,
-                                modifier = Modifier
-                                    .width(colWidths[col])
-                                    .padding(horizontal = 8.dp)
-                            )
-                        }
                     }
                 }
             }

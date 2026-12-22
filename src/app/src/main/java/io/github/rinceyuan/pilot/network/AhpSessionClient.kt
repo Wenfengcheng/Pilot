@@ -463,11 +463,6 @@ class AhpSessionClient(
     internal val _state = MutableStateFlow(LiveSessionState())
     val state: StateFlow<LiveSessionState> = _state.asStateFlow()
 
-
-    @Volatile
-    internal var lastTrackedUserSendAck: PendingSendAck? = null
-
-
     internal fun nextTrackedClientSeq(): Long {
         val seq = clientSeqGen.getAndIncrement()
         dispatchedSeqs.add(seq)

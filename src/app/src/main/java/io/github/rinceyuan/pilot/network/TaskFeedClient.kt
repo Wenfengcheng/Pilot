@@ -49,8 +49,24 @@ class TaskFeedClient(
     private var activeSocket: WebSocket? = null
     @Volatile
     private var manualReconnectRequested = false
+    @Volatile
+    private var backoffWake: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private var loopJob: Job? = null
     private var currentToken: String? = null
+
+    private suspend fun sleepOrWake(ms: Long): Boolean {
+        val signal = kotlinx.coroutines.CompletableDeferred<Unit>()
+        backoffWake = signal
+        return try {
+            if (manualReconnectRequested) {
+                true
+            } else {
+                kotlinx.coroutines.withTimeoutOrNull(ms) { signal.await() } != null
+            }
+        } finally {
+            if (backoffWake === signal) backoffWake = null
+        }
+    }
 
     fun start(scope: CoroutineScope, token: String) {
         if (currentToken == token && loopJob?.isActive == true) return
@@ -77,18 +93,29 @@ class TaskFeedClient(
                     runSingleSocket(wsUrl, conn.subprotocol, refreshAfterMs)
                     val livedMs = System.currentTimeMillis() - startedAt
                     if (manualReconnectRequested || livedMs >= 5_000L) {
+                        manualReconnectRequested = false
                         backoffMs = 3_000L
                     } else {
-                        delay(backoffMs)
-                        backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                        val woken = sleepOrWake(backoffMs)
+                        if (woken) {
+                            manualReconnectRequested = false
+                            backoffMs = 3_000L
+                        } else {
+                            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                        }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
                     Log.w("TaskFeed", "Feed connection error: ${t.message}")
                     _isConnected.value = false
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                    val woken = sleepOrWake(backoffMs)
+                    if (woken) {
+                        manualReconnectRequested = false
+                        backoffMs = 3_000L
+                    } else {
+                        backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                    }
                 }
             }
         }
@@ -153,12 +180,13 @@ class TaskFeedClient(
     }
 
     /**
-     * Forces an immediate socket recycle (e.g. after Wi-Fi <-> 5G handoff) so the loop reconnects
-     * on the new default network without waiting for WebSocket close/ping timeout on a dead link.
+     * Forces an immediate socket recycle or wakes an offline backoff sleep (e.g. after Wi-Fi <-> 5G handoff)
+     * so the loop reconnects immediately on the new default network without waiting up to 30s.
      */
     fun reconnectNow() {
-        val ws = activeSocket ?: return
         manualReconnectRequested = true
+        backoffWake?.complete(Unit)
+        val ws = activeSocket ?: return
         activeSocket = null
         _isConnected.value = false
         runCatching { ws.cancel() }
@@ -183,6 +211,9 @@ class TaskFeedClient(
     }
 
     fun stop() {
+        backoffWake?.cancel()
+        backoffWake = null
+        manualReconnectRequested = false
         loopJob?.cancel()
         loopJob = null
         currentToken = null

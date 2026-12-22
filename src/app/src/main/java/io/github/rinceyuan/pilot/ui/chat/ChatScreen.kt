@@ -278,8 +278,8 @@ fun ChatScreen(
         }
     }
 
-    val lastTurnPartCount = liveState.turns.lastOrNull()?.parts?.size ?: 0
-    val lastTurnContentLen = liveState.turns.lastOrNull()?.parts?.sumOf {
+    val lastTurnPartCount = displayTurns.lastOrNull()?.parts?.size ?: 0
+    val lastTurnContentLen = displayTurns.lastOrNull()?.parts?.sumOf {
         when (it) {
             is ChatPart.Markdown -> it.content.length
             is ChatPart.Reasoning -> it.content.length
@@ -1577,7 +1577,7 @@ fun ChatScreen(
                 }
             }
 
-            if (liveState.phase == ConnectionPhase.CONNECTING && liveState.turns.isNotEmpty()) {
+            if (liveState.phase == ConnectionPhase.CONNECTING && displayTurns.isNotEmpty()) {
                 Surface(
                     color = GhColors.Primary.copy(alpha = 0.12f),
                     modifier = Modifier.fillMaxWidth()
@@ -1605,7 +1605,7 @@ fun ChatScreen(
                 }
             }
 
-            if (liveState.phase == ConnectionPhase.CONNECTING && liveState.turns.isEmpty()) {
+            if (liveState.phase == ConnectionPhase.CONNECTING && displayTurns.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1620,7 +1620,7 @@ fun ChatScreen(
                         onRetry = onReconnect
                     )
                 }
-            } else if (liveState.turns.isEmpty()) {
+            } else if (displayTurns.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (liveState.isLoadingOlderTurns) {
                         Column(

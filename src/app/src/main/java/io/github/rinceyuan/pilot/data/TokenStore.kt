@@ -164,7 +164,11 @@ class TokenStore internal constructor(
     }
 
     fun saveQuickPhrases(phrases: List<String>) {
-        val cleaned = phrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20)
+        val cleaned = phrases
+            .map { it.replace('\r', ' ').replace('\n', ' ').trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(20)
         prefs.edit { putString("custom_quick_phrases", cleaned.joinToString("\n")) }
     }
 

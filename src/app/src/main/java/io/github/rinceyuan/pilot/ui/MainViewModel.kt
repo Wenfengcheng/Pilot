@@ -693,6 +693,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         authJob?.cancel()
         refreshJob?.cancel()
         feedDebounceJob?.cancel()
+        networkChangeJob?.cancel()
+        draftSyncJob?.cancel()
         completionJob?.cancel()
         directoryJob?.cancel()
         attachJob?.cancel()
@@ -955,6 +957,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun clearTransientChatUi() {
+        draftSyncJob?.cancel()
+        completionJob?.cancel()
+        directoryJob?.cancel()
+        _uiState.update {
+            it.copy(
+                pendingImages = emptyList(),
+                completions = emptyList()
+            )
+        }
+    }
+
     fun openSession(
         session: SessionSummary,
         forceReconnect: Boolean = false,
@@ -966,6 +980,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!fromAutoReconnect) {
             autoReconnectJob?.cancel()
             autoReconnectAttempts = 0
+            clearTransientChatUi()
         }
         probeJob?.cancel()
         _uiState.update {
@@ -1105,14 +1120,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoReconnectJob?.cancel()
         probeJob?.cancel()
         autoReconnectAttempts = 0
+        clearTransientChatUi()
         _uiState.update { it.copy(screen = AppScreen.CHAT, activeSessionSummary = null) }
         ahpClient.prepareSessionTransition(null, "新远程会话")
         attachJob?.cancel()
         attachJob = viewModelScope.launch {
             try {
+                // Cold-start cached snapshot omits HPKE encryptionKeys; refresh live environments if missing
+                var targetHost = host
+                if (targetHost.findAuthHpkeKey() == null) {
+                    val refreshed = runCatchingActive { api.listEnvironments(token) }.getOrNull()
+                    if (refreshed != null) {
+                        _uiState.update { it.copy(environments = refreshed) }
+                        targetHost = refreshed.firstOrNull { it.id == host.id && it.status == "online" } ?: targetHost
+                    }
+                }
                 val uri = ahpClient.createAndAttachSession(
                     token = token,
-                    env = host,
+                    env = targetHost,
                     workingDirectory = workingDirectory,
                     mode = mode
                 )
@@ -1123,7 +1148,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             id = newId,
                             name = "新远程会话",
                             state = "in_progress",
-                            environmentId = host.id,
+                            environmentId = targetHost.id,
                             ahpResourceUri = uri
                         )
                     )
@@ -1277,6 +1302,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isAppInForeground = true
         refreshBatteryOptimizationStatus()
         val st = _uiState.value
+        val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
+        if (tokenStore.token != null && !taskFeedClient.isConnected.value) {
+            taskFeedClient.reconnectNow()
+        }
+        if (st.screen == AppScreen.SESSIONS) {
+            if (tokenStore.token != null && bgDuration >= 4_000L) {
+                refreshDashboard()
+            }
+            return
+        }
         if (st.screen != AppScreen.CHAT) return
         val session = st.activeSessionSummary ?: return
         if (!session.isLiveCapable) return
@@ -1289,7 +1324,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openSession(session, forceReconnect = true)
             }
             ConnectionPhase.CONNECTED -> {
-                val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
                 if (bgDuration >= 4_000L) {
                     probeJob?.cancel()
                     probeJob = viewModelScope.launch {
@@ -1311,6 +1345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoReconnectJob?.cancel()
         probeJob?.cancel()
         autoReconnectAttempts = 0
+        clearTransientChatUi()
         CopilotIslandService.stop(getApplication())
         ahpClient.unsubscribeCurrent()
         _uiState.update { it.copy(screen = AppScreen.SESSIONS) }
@@ -1322,7 +1357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val draftKey = _uiState.value.activeSessionSummary?.id
             ?: liveState.value.sessionUri?.removePrefix("ahp-session:/").orEmpty()
         return try {
-            val outcome = ahpClient.sendUserMessage(
+            val sendResult = ahpClient.sendUserMessage(
                 text = text,
                 sendAsSteering = sendAsSteering,
                 attachments = attachments
@@ -1332,21 +1367,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             // Verify AWPS broker delivery ack asynchronously; restore draft & warn on timeout/rejection
             viewModelScope.launch {
-                val ackErr = ahpClient.awaitLastUserMessageAck(timeoutMs = 5_000L)
+                val ackErr = ahpClient.awaitUserMessageAck(sendResult.pendingAck, timeoutMs = 5_000L)
                 if (ackErr != null) {
                     _uiState.update { st ->
                         val updatedDrafts = if (draftKey.isNotBlank() && st.draftFor(draftKey).isBlank()) {
                             st.draftMessages + (draftKey to text)
                         } else st.draftMessages
+                        val sameSession = st.screen == AppScreen.CHAT && (
+                            st.activeSessionSummary?.id == draftKey ||
+                                liveState.value.sessionUri?.removePrefix("ahp-session:/") == draftKey
+                        )
                         st.copy(
                             draftMessages = updatedDrafts,
-                            pendingImages = if (st.pendingImages.isEmpty()) attachments else st.pendingImages,
+                            pendingImages = if (sameSession && st.pendingImages.isEmpty()) attachments else st.pendingImages,
                             toastMessage = ackErr
                         )
                     }
                 }
             }
-            when (outcome) {
+            when (sendResult.outcome) {
                 SendMessageOutcome.QUEUED ->
                     _uiState.update { it.copy(toastMessage = "已加入队列，当前轮次完成后将自动发送") }
                 SendMessageOutcome.STEERING ->
@@ -1365,6 +1404,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(toastMessage = "单条消息最多附带 3 张图片") }
             return
         }
+        val targetSessionId = _uiState.value.activeSessionSummary?.id
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val encoded = runCatching {
                 val resolver = getApplication<Application>().contentResolver
@@ -1372,11 +1412,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (c.moveToFirst()) c.getString(0) else null
                 }?.takeIf { it.isNotBlank() } ?: "image_${System.currentTimeMillis() % 10000}.jpg"
 
-                val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("无法读取所选图片")
-                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                    ?: error("图片格式不受支持")
                 val maxSide = 1280
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+                    ?: error("无法读取所选图片")
+                var sampleSize = 1
+                if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                    while (boundsOpts.outWidth / (sampleSize * 2) >= maxSide &&
+                        boundsOpts.outHeight / (sampleSize * 2) >= maxSide
+                    ) {
+                        sampleSize *= 2
+                    }
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+                    ?: error("图片格式不受支持")
                 val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
                     val ratio = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
                     decoded.scale(
@@ -1401,7 +1451,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             encoded.onSuccess { img ->
-                _uiState.update { st -> st.copy(pendingImages = st.pendingImages + img) }
+                _uiState.update { st ->
+                    if (st.screen != AppScreen.CHAT || st.activeSessionSummary?.id != targetSessionId || st.pendingImages.size >= 3) {
+                        st
+                    } else {
+                        st.copy(pendingImages = st.pendingImages + img)
+                    }
+                }
             }.onFailure { err ->
                 _uiState.update { st -> st.copy(toastMessage = "添加图片失败: ${err.message}") }
             }
