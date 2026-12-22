@@ -233,6 +233,43 @@ class TokenStore internal constructor(
         }
     }
 
+    fun getRecentDirectories(): Map<String, List<String>> {
+        val raw = prefs.getString(KEY_RECENT_DIRECTORIES, null) ?: return emptyMap()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            snapshotJson.decodeFromString<Map<String, List<String>>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    fun recordRecentDirectory(envId: String, directory: String): Map<String, List<String>> {
+        return recordRecentDirectories(envId, listOf(directory))
+    }
+
+    fun recordRecentDirectories(envId: String, directories: Collection<String>): Map<String, List<String>> {
+        val cleanEnvId = envId.trim()
+        if (cleanEnvId.isBlank() || directories.isEmpty()) return getRecentDirectories()
+        val cleanedInputs = directories.mapNotNull { normalizeDirectoryForStorage(it) }
+        if (cleanedInputs.isEmpty()) return getRecentDirectories()
+
+        val current = getRecentDirectories().toMutableMap()
+        val existing = current[cleanEnvId].orEmpty()
+        val merged = mergeUniqueDirectories(cleanedInputs + existing).take(MAX_RECENT_DIRS_PER_HOST)
+        if (merged == existing) return current
+
+        // Re-insert to keep recently updated hosts bounded
+        current.remove(cleanEnvId)
+        current[cleanEnvId] = merged
+        val bounded = if (current.size > MAX_RECENT_DIR_HOSTS) {
+            current.entries.toList().takeLast(MAX_RECENT_DIR_HOSTS).associate { it.key to it.value }
+        } else {
+            current
+        }
+        runCatching {
+            prefs.edit { putString(KEY_RECENT_DIRECTORIES, snapshotJson.encodeToString(bounded)) }
+        }
+        return bounded
+    }
+
     fun clear() {
         prefs.edit { clear() }
     }
@@ -242,6 +279,41 @@ class TokenStore internal constructor(
         internal const val KEY_OAUTH_TOKEN_LEGACY = "oauth_token"
         internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
+        internal const val KEY_RECENT_DIRECTORIES = "recent_working_directories_v1"
+        private const val MAX_RECENT_DIRS_PER_HOST = 15
+        private const val MAX_RECENT_DIR_HOSTS = 20
         val DEFAULT_QUICK_PHRASES = listOf("确认", "暂停", "继续", "排查下有没有bug")
+
+        internal fun normalizeDirectoryForStorage(raw: String?): String? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            // Preserve root "/" and Windows drive root "C:\"
+            if (trimmed == "/") return "/"
+            if (trimmed.length == 3 && trimmed[0].isLetter() && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) {
+                return "${trimmed[0].uppercaseChar()}:\\"
+            }
+            return trimmed.trimEnd('/', '\\').ifBlank { trimmed }
+        }
+
+        internal fun directoryDedupKey(path: String): String {
+            val normalized = normalizeDirectoryForStorage(path) ?: return ""
+            val isWindowsPath = normalized.length >= 2 && normalized[0].isLetter() && normalized[1] == ':'
+            return if (isWindowsPath) {
+                normalized.replace('/', '\\').lowercase()
+            } else {
+                normalized
+            }
+        }
+
+        internal fun mergeUniqueDirectories(paths: Iterable<String>): List<String> {
+            val seen = HashSet<String>()
+            val result = ArrayList<String>()
+            for (raw in paths) {
+                val normalized = normalizeDirectoryForStorage(raw) ?: continue
+                if (seen.add(directoryDedupKey(normalized))) {
+                    result.add(normalized)
+                }
+            }
+            return result
+        }
     }
 }

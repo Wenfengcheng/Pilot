@@ -81,8 +81,21 @@ data class MainUiState(
     val directoryEntries: List<RemoteResourceEntry> = emptyList(),
     val directoryError: String? = null,
     val isLoadingDirectory: Boolean = false,
+    val recentDirectoriesByHost: Map<String, List<String>> = emptyMap(),
     val toastMessage: String? = null
 ) {
+    fun recentDirectoriesForHost(envId: String?): List<String> {
+        val persisted = if (!envId.isNullOrBlank()) {
+            recentDirectoriesByHost[envId].orEmpty()
+        } else {
+            recentDirectoriesByHost.values.flatten()
+        }
+        val fromSessions = sessions
+            .filter { envId.isNullOrBlank() || it.environmentId == envId }
+            .mapNotNull { it.workingDirectory }
+        return TokenStore.mergeUniqueDirectories(persisted + fromSessions)
+    }
+
     fun draftFor(key: String): String = draftMessages[key].orEmpty()
 
     fun isPinned(session: SessionSummary): Boolean {
@@ -286,6 +299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
                 localPinnedSessionIds = tokenStore.getLocalPinnedSessionIds(),
+                recentDirectoriesByHost = tokenStore.getRecentDirectories(),
                 batteryPromptDismissed = tokenStore.isBatteryPromptDismissed(),
                 isBatteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
                 isNetworkOffline = connectivityManager?.activeNetwork == null
@@ -412,6 +426,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (cur.id == liveSessionId && cur.name != cleanTitle) cur.copy(name = cleanTitle) else cur
                             }
                             st.copy(sessions = updatedSessions, activeSessionSummary = updatedActive)
+                        }
+                    }
+                }
+                if (live.phase == ConnectionPhase.CONNECTED && live.workingDirectory.isNotBlank()) {
+                    val cleanDir = TokenStore.normalizeDirectoryForStorage(live.workingDirectory)
+                    val hostId = ui.activeSessionSummary?.environmentId?.takeIf { it.isNotBlank() }
+                        ?: ui.onlineHost?.id
+                    if (cleanDir != null && !hostId.isNullOrBlank()) {
+                        val topKey = ui.recentDirectoriesByHost[hostId]?.firstOrNull()
+                            ?.let { TokenStore.directoryDedupKey(it) }
+                        val newKey = TokenStore.directoryDedupKey(cleanDir)
+                        val needsRecord = topKey != newKey
+                        val needsSessionBackfill = liveSessionId != null &&
+                            ui.sessions.any { it.id == liveSessionId && it.workingDirectory != cleanDir }
+                        if (needsRecord || needsSessionBackfill) {
+                            val updatedDirs = if (needsRecord) {
+                                tokenStore.recordRecentDirectory(hostId, cleanDir)
+                            } else {
+                                ui.recentDirectoriesByHost
+                            }
+                            _uiState.update { st ->
+                                val updatedSessions = if (liveSessionId != null) {
+                                    st.sessions.map { s ->
+                                        if (s.id == liveSessionId && s.workingDirectory != cleanDir) {
+                                            s.copy(workingDirectory = cleanDir)
+                                        } else s
+                                    }
+                                } else st.sessions
+                                val updatedActive = st.activeSessionSummary?.let { cur ->
+                                    if (liveSessionId != null && cur.id == liveSessionId && cur.workingDirectory != cleanDir) {
+                                        cur.copy(workingDirectory = cleanDir)
+                                    } else cur
+                                }
+                                st.copy(
+                                    recentDirectoriesByHost = updatedDirs,
+                                    sessions = updatedSessions,
+                                    activeSessionSummary = updatedActive
+                                )
+                            }
                         }
                     }
                 }
@@ -789,7 +842,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     name = resolveBestSessionTitle(cur.name, live.name),
                     state = nextState,
                     environmentId = cur.environmentId ?: live.environmentId,
-                    ahpResourceUri = cur.ahpResourceUri ?: live.ahpResourceUri
+                    ahpResourceUri = cur.ahpResourceUri ?: live.ahpResourceUri,
+                    workingDirectory = cur.workingDirectory ?: live.workingDirectory
                 )
             } else cur
         }
@@ -911,6 +965,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id])
                             }
                             discoveredHostSessions[host.id] = hydratedInitially
+                            val discoveredDirs = hydratedInitially.mapNotNull { it.workingDirectory }
+                            val updatedRecentDirs = if (discoveredDirs.isNotEmpty()) {
+                                tokenStore.recordRecentDirectories(host.id, discoveredDirs)
+                            } else null
                             fun publishMergedHostSessions() {
                                 val stNow = _uiState.value
                                 val currentOnlineIds = stNow.onlineHosts.mapTo(HashSet()) { it.id }
@@ -923,7 +981,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                     st.copy(
                                         sessions = mergedNow,
-                                        activeSessionSummary = updatedActive
+                                        activeSessionSummary = updatedActive,
+                                        recentDirectoriesByHost = updatedRecentDirs ?: st.recentDirectoriesByHost
                                     )
                                 }
                             }
@@ -1194,6 +1253,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     workingDirectory = workingDirectory,
                     mode = mode
                 )
+                val cleanDir = TokenStore.normalizeDirectoryForStorage(workingDirectory)
+                val updatedRecentDirs = if (cleanDir != null) {
+                    tokenStore.recordRecentDirectory(targetHost.id, cleanDir)
+                } else null
                 val newId = uri.removePrefix("ahp-session:/")
                 _uiState.update {
                     it.copy(
@@ -1202,8 +1265,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             name = "新远程会话",
                             state = "in_progress",
                             environmentId = targetHost.id,
-                            ahpResourceUri = uri
-                        )
+                            ahpResourceUri = uri,
+                            workingDirectory = cleanDir
+                        ),
+                        recentDirectoriesByHost = updatedRecentDirs ?: it.recentDirectoriesByHost
                     )
                 }
                 refreshDashboard()

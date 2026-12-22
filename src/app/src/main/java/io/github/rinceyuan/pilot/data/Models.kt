@@ -78,7 +78,8 @@ data class SessionSummary(
     @SerialName("ahp_resource_uri") val ahpResourceUri: String? = null,
     @SerialName("last_updated_at") val lastUpdatedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("agent_slug") val agentSlug: String? = null
+    @SerialName("agent_slug") val agentSlug: String? = null,
+    @SerialName("working_directory") val workingDirectory: String? = null
 ) {
     val displayTitle: String
         get() = name.trim().takeIf { it.isNotEmpty() && !UUID_SESSION_TITLE_REGEX.matches(it) }

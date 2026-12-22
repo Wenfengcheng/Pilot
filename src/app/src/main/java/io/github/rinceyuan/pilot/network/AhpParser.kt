@@ -718,6 +718,14 @@ object AhpParser {
             }
             val modifiedAt = obj["modifiedAt"]?.jsonPrimitive?.contentOrNull
             val createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull
+            val rawWorkingDir = listOf(
+                obj["workingDirectory"]?.jsonPrimitive?.contentOrNull,
+                obj["cwd"]?.jsonPrimitive?.contentOrNull,
+                obj["directory"]?.jsonPrimitive?.contentOrNull,
+                metaObj?.get("workingDirectory")?.jsonPrimitive?.contentOrNull,
+                metaObj?.get("cwd")?.jsonPrimitive?.contentOrNull,
+                ((metaObj?.get("copilot.context") as? JsonObject)?.get("cwd")?.jsonPrimitive?.contentOrNull)
+            ).firstNotNullOfOrNull { normalizeRemoteDirectoryPath(it) }
             SessionSummary(
                 id = id,
                 name = title.ifBlank { "宿主机活跃会话 (${id.take(8)})" },
@@ -726,8 +734,23 @@ object AhpParser {
                 environmentKind = env.kind.ifBlank { "user-local" },
                 ahpResourceUri = resource,
                 lastUpdatedAt = modifiedAt ?: createdAt,
-                createdAt = createdAt
+                createdAt = createdAt,
+                workingDirectory = rawWorkingDir
             )
+        }
+    }
+
+    internal fun normalizeRemoteDirectoryPath(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!trimmed.startsWith("file://", ignoreCase = true)) return trimmed
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(trimmed.removePrefix("file://"), "UTF-8")
+        }.getOrDefault(trimmed.removePrefix("file://"))
+        // On Windows, file:///C:/foo decodes to /C:/foo -> strip leading slash
+        return if (decoded.length >= 3 && decoded[0] == '/' && decoded[2] == ':' && decoded[1].isLetter()) {
+            decoded.substring(1)
+        } else {
+            decoded.ifBlank { null }
         }
     }
 
