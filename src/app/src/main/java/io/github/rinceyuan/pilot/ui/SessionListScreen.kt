@@ -28,9 +28,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -536,43 +533,18 @@ fun SessionListScreen(
                         }
                     }
                 }
-            } else if (isLandscape) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+            } else {
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(horizontalSafeInsets),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(state.filteredSessions, key = { it.id }) { session ->
-                        val isHostOnline = state.environments.any {
-                            it.id == session.environmentId && it.status == "online"
-                        }
-                        val hostKnownActive = session.environmentId?.let { hostActiveSessionUris[it] }
-                        val hostConfirmedActive = hostKnownActive?.let { set ->
-                            session.ahpResourceUri != null && session.ahpResourceUri in set
-                        }
-                        SessionCard(
-                            session = session,
-                            hostShortName = state.hostShortNameFor(session.environmentId),
-                            isHostOnline = isHostOnline,
-                            hostConfirmedActive = hostConfirmedActive,
-                            isPinned = state.isPinned(session),
-                            attention = state.attentionSessions[session.id],
-                            onClick = { onOpenSession(session) },
-                            onTogglePin = { onTogglePin(session) },
-                            onArchive = { onArchiveSession(session) },
-                            onRequestDelete = { pendingDeleteSession = session }
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 88.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(
+                        start = if (isLandscape) 12.dp else 16.dp,
+                        end = if (isLandscape) 12.dp else 16.dp,
+                        top = 6.dp,
+                        bottom = if (isLandscape) 72.dp else 88.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)
                 ) {
                     items(state.filteredSessions, key = { it.id }) { session ->
                         val isHostOnline = state.environments.any {
