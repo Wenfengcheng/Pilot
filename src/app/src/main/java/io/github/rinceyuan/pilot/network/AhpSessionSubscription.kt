@@ -186,7 +186,7 @@ suspend fun AhpSessionClient.ensureConnected(
             put("clientId", conn.clientId)
             putJsonObject("clientInfo") {
                 put("name", "copilot-android")
-                put("version", "1.0.0")
+                put("version", "1.0.1")
                 put("title", "Copilot Android")
             }
             put("initialSubscriptions", buildJsonArray { add(JsonPrimitive("ahp-root://")) })
