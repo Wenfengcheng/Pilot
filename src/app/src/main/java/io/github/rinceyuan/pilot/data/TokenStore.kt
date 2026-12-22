@@ -230,6 +230,6 @@ class TokenStore internal constructor(
         internal const val KEY_OAUTH_TOKEN_LEGACY = "oauth_token"
         internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
-        val DEFAULT_QUICK_PHRASES = listOf("继续", "可以", "暂停", "确认", "再排查下", "/compact")
+        val DEFAULT_QUICK_PHRASES = listOf("确认", "暂停", "继续", "排查下有没有bug")
     }
 }

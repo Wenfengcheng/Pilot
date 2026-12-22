@@ -1105,7 +1105,7 @@ fun ChatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 1.dp),
+                                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 QuickReplyBar(
@@ -1114,6 +1114,7 @@ fun ChatScreen(
                                     onQuickSend = onQuickPhrase,
                                     onManagePhrases = { showQuickPhrasesDialog = true },
                                     inline = true,
+                                    compact = false,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (canSend && hasActiveTurn) {

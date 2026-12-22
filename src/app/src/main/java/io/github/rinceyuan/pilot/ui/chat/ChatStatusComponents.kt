@@ -604,7 +604,7 @@ internal fun PendingMessagesStrip(
     }
 }
 
-internal val QuickReplyPhrases = listOf("继续", "可以", "暂停", "确认", "再排查下")
+internal val QuickReplyPhrases = listOf("确认", "暂停", "继续", "排查下有没有bug")
 
 @Composable
 internal fun QuickReplyBar(
@@ -613,7 +613,8 @@ internal fun QuickReplyBar(
     modifier: Modifier = Modifier,
     phrases: List<String> = QuickReplyPhrases,
     onManagePhrases: () -> Unit = {},
-    inline: Boolean = false
+    inline: Boolean = false,
+    compact: Boolean = inline
 ) {
     val rowModifier = if (inline) {
         modifier.horizontalScroll(rememberScrollState())
@@ -621,51 +622,67 @@ internal fun QuickReplyBar(
         modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 1.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 3.dp)
     }
+    val chipMinHeight = if (compact) 30.dp else 34.dp
+    val chipShape = RoundedCornerShape(if (compact) 8.dp else 9.dp)
     Row(
         modifier = rowModifier,
-        horizontalArrangement = Arrangement.spacedBy(if (inline) 4.dp else 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val textColor = if (canSend) GhColors.TextPrimary else GhColors.TextSecondary
         phrases.forEach { phrase ->
-            val shape = RoundedCornerShape(if (inline) 6.dp else 7.dp)
             Surface(
                 color = GhColors.SurfaceVariant,
-                shape = shape,
-                border = BorderStroke(0.75.dp, GhColors.Border),
+                shape = chipShape,
+                border = BorderStroke(0.8.dp, GhColors.Border),
                 modifier = Modifier
-                    .clip(shape)
+                    .heightIn(min = chipMinHeight)
+                    .clip(chipShape)
                     .clickable { onQuickSend(phrase) }
             ) {
-                Text(
-                    text = phrase,
-                    fontSize = if (inline) 10.sp else 10.5.sp,
-                    lineHeight = if (inline) 12.sp else 13.sp,
-                    color = textColor,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier.padding(
-                        horizontal = if (inline) 6.dp else 7.dp,
-                        vertical = if (inline) 2.5.dp else 2.dp
+                        horizontal = if (compact) 9.dp else 12.dp,
+                        vertical = if (compact) 5.dp else 7.dp
                     )
-                )
+                ) {
+                    Text(
+                        text = phrase,
+                        fontSize = if (compact) 12.sp else 13.sp,
+                        lineHeight = if (compact) 16.sp else 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
             }
         }
-        val addShape = RoundedCornerShape(if (inline) 6.dp else 7.dp)
         Surface(
             color = GhColors.Primary.copy(alpha = 0.12f),
-            shape = addShape,
-            border = BorderStroke(0.75.dp, GhColors.Primary.copy(alpha = 0.4f)),
+            shape = chipShape,
+            border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.4f)),
             modifier = Modifier
-                .clip(addShape)
+                .heightIn(min = chipMinHeight)
+                .clip(chipShape)
                 .clickable(onClick = onManagePhrases)
         ) {
-            Icon(
-                imageVector = Icons.Default.Add,
-                contentDescription = "自定义快捷指令",
-                tint = GhColors.Primary,
-                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp).size(13.dp)
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(
+                    horizontal = if (compact) 7.dp else 9.dp,
+                    vertical = if (compact) 5.dp else 7.dp
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "自定义快捷指令",
+                    tint = GhColors.Primary,
+                    modifier = Modifier.size(if (compact) 15.dp else 17.dp)
+                )
+            }
         }
     }
 }
@@ -944,24 +961,33 @@ internal fun SteeringToggleChip(
     onToggle: () -> Unit,
     compact: Boolean
 ) {
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(if (compact) 8.dp else 9.dp)
     val accent = if (sendAsSteering) GhColors.Yellow else GhColors.TextSecondary
     Surface(
         color = if (sendAsSteering) GhColors.Yellow.copy(alpha = 0.18f) else GhColors.SurfaceVariant,
         shape = shape,
         border = BorderStroke(0.8.dp, if (sendAsSteering) GhColors.Yellow.copy(alpha = 0.7f) else GhColors.Border),
         modifier = Modifier
+            .heightIn(min = if (compact) 30.dp else 34.dp)
             .clip(shape)
             .clickable(onClick = onToggle)
     ) {
-        Text(
-            text = if (sendAsSteering) "插队引导" else "排队",
-            fontSize = if (compact) 10.5.sp else 11.sp,
-            lineHeight = 14.sp,
-            fontWeight = if (sendAsSteering) FontWeight.SemiBold else FontWeight.Normal,
-            color = accent,
-            modifier = Modifier.padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 3.dp)
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 5.dp else 7.dp
+            )
+        ) {
+            Text(
+                text = if (sendAsSteering) "插队引导" else "排队",
+                fontSize = if (compact) 11.5.sp else 12.5.sp,
+                lineHeight = if (compact) 15.sp else 16.sp,
+                fontWeight = if (sendAsSteering) FontWeight.SemiBold else FontWeight.Medium,
+                color = accent,
+                maxLines = 1
+            )
+        }
     }
 }
 
