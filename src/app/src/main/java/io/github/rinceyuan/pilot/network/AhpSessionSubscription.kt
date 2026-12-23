@@ -617,7 +617,9 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         val initialHistory = quickHistory.orEmpty()
         // No host-side fallback here: per the AHP chat-channel spec `fetchTurns` needs the snapshot's
         // turnsNextCursor (and replies via chat/turnsLoaded), which this path never receives.
-        if (quickHistory != null && initialHistory.isEmpty() && _state.value.turns.isEmpty()) {
+        // Turns already in state (snapshot-cache preview or an earlier attach) are all pre-reconnect turns
+        // that mergeDeltaBypassTurns drops, so they do not count as history here.
+        if (quickHistory != null && initialHistory.isEmpty()) {
             historyUnavailableChatUris.add(chatUri)
             if (!isConfirmedOversized && !acceptEmptyHistory) {
                 Log.w(
