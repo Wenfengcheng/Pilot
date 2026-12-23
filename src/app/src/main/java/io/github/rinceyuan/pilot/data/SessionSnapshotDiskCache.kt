@@ -1,0 +1,359 @@
+package io.github.rinceyuan.pilot.data
+
+import android.content.Context
+import android.util.Log
+import io.github.rinceyuan.pilot.crypto.TinkAeadTokenCipher
+import io.github.rinceyuan.pilot.crypto.TokenCipher
+import io.github.rinceyuan.pilot.network.CachedSessionSnapshot
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * Encrypted, strictly bounded disk cache for recent session snapshots (`noBackupFilesDir`).
+ *
+ * Security & size guarantees:
+ * - Fail-closed: if [cipher] is unavailable, nothing is written to disk (never stores plaintext).
+ * - Uses domain-separated AAD (`session_snapshot_cache:v1`) backed by Android Keystore Tink AES-256-GCM.
+ * - Stores files under `noBackupFilesDir` with SHA-256 hashed filenames so URIs do not leak on disk.
+ * - Truncates turns (max [maxTurnsPerSession]), markdown/reasoning text, and tool call payloads before
+ *   encryption, and enforces both [maxSessions] LRU and [maxTotalDiskBytes] hard caps.
+ */
+class SessionSnapshotDiskCache internal constructor(
+    private val cacheDir: File,
+    private val cipher: TokenCipher?,
+    private val maxSessions: Int = MAX_DISK_SESSIONS,
+    private val maxTurnsPerSession: Int = MAX_DISK_TURNS_PER_SESSION,
+    private val maxToolFieldChars: Int = MAX_TOOL_FIELD_CHARS,
+    private val maxMarkdownChars: Int = MAX_MARKDOWN_CHARS,
+    private val maxTotalDiskBytes: Long = MAX_TOTAL_DISK_BYTES,
+    private val maxSingleFileBytes: Long = MAX_SINGLE_FILE_BYTES
+) {
+    private val lock = Any()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    internal fun save(snapshot: CachedSessionSnapshot) {
+        val activeCipher = cipher ?: return // Fail-closed: never persist plaintext transcripts
+        if (snapshot.sessionUri.isBlank() || snapshot.turns.isEmpty()) return
+
+        val dto = toDiskDto(snapshot)
+        val plaintext = runCatching { json.encodeToString(dto) }.getOrNull() ?: return
+        val encrypted = activeCipher.encrypt(plaintext) ?: return
+        val bytes = encrypted.toByteArray(Charsets.UTF_8)
+        if (bytes.size.toLong() > maxSingleFileBytes) return
+
+        synchronized(lock) {
+            runCatching {
+                if (!cacheDir.exists()) cacheDir.mkdirs()
+                val target = fileForSession(snapshot.sessionUri)
+                val tmp = File(cacheDir, "${target.name}.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
+                target.setLastModified(System.currentTimeMillis())
+                enforceDiskBudgetLocked()
+            }.onFailure { err ->
+                runCatching { Log.w(TAG, "Failed to persist session snapshot: ${err.message}") }
+            }
+        }
+    }
+
+    internal fun load(sessionUri: String?): CachedSessionSnapshot? {
+        val activeCipher = cipher ?: return null
+        val cleanUri = sessionUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val encrypted = synchronized(lock) {
+            val file = fileForSession(cleanUri)
+            if (!file.isFile) return@synchronized null
+            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            if (content.isNullOrBlank()) {
+                runCatching { file.delete() }
+                return@synchronized null
+            }
+            file.setLastModified(System.currentTimeMillis())
+            content
+        } ?: return null
+
+        val plaintext = activeCipher.decrypt(encrypted)
+        if (plaintext.isNullOrBlank()) {
+            // Corrupt or key-rotated entry: delete cleanly so it self-heals on next save.
+            evict(cleanUri)
+            return null
+        }
+        val dto = runCatching { json.decodeFromString<PersistedSessionSnapshotDto>(plaintext) }
+            .getOrNull()
+        if (dto == null || dto.sessionUri != cleanUri) {
+            evict(cleanUri)
+            return null
+        }
+        return fromDiskDto(dto)
+    }
+
+    fun evict(sessionUri: String?) {
+        val cleanUri = sessionUri?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            runCatching {
+                val target = fileForSession(cleanUri)
+                if (target.exists()) target.delete()
+                val tmp = File(cacheDir, "${target.name}.tmp")
+                if (tmp.exists()) tmp.delete()
+            }
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            runCatching {
+                cacheDir.listFiles()?.forEach { file ->
+                    runCatching { file.delete() }
+                }
+            }
+        }
+    }
+
+    private fun enforceDiskBudgetLocked() {
+        val files = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(FILE_EXT) }
+            ?.sortedBy { it.lastModified() }
+            ?.toMutableList()
+            ?: return
+
+        while (files.size > maxSessions) {
+            val oldest = files.removeAt(0)
+            runCatching { oldest.delete() }
+        }
+        var totalBytes = files.sumOf { it.length() }
+        while (totalBytes > maxTotalDiskBytes && files.isNotEmpty()) {
+            val oldest = files.removeAt(0)
+            totalBytes -= oldest.length()
+            runCatching { oldest.delete() }
+        }
+    }
+
+    private fun fileForSession(sessionUri: String): File =
+        File(cacheDir, "${sha256Hex(sessionUri)}$FILE_EXT")
+
+    private fun toDiskDto(snapshot: CachedSessionSnapshot): PersistedSessionSnapshotDto {
+        val trimmedTurns = snapshot.turns.takeLast(maxTurnsPerSession).map { turn ->
+            PersistedChatTurnDto(
+                id = turn.id,
+                startedAt = turn.startedAt,
+                userText = truncateText(turn.userText, maxMarkdownChars),
+                modelId = turn.modelId,
+                modelReasoningEffort = turn.modelReasoningEffort,
+                modelContextTier = turn.modelContextTier,
+                modelProviderId = turn.modelProviderId,
+                parts = turn.parts.mapNotNull { part -> toDiskPartDto(part) },
+                state = turn.state,
+                durationMs = turn.durationMs,
+                isInternal = turn.isInternal,
+                attachmentLabels = turn.attachmentLabels.take(10)
+            )
+        }
+        return PersistedSessionSnapshotDto(
+            version = SCHEMA_VERSION,
+            sessionUri = snapshot.sessionUri,
+            chatUri = snapshot.chatUri,
+            envId = snapshot.envId,
+            environmentName = snapshot.environmentName,
+            sessionTitle = snapshot.sessionTitle,
+            workingDirectory = snapshot.workingDirectory,
+            turns = trimmedTurns,
+            turnsNextCursor = snapshot.turnsNextCursor,
+            selectedModelId = snapshot.selectedModelId,
+            selectedReasoningEffort = snapshot.selectedReasoningEffort,
+            selectedContextTier = snapshot.selectedContextTier,
+            selectedProviderId = snapshot.selectedProviderId,
+            sessionMode = snapshot.sessionMode,
+            approvalMode = snapshot.approvalMode,
+            effectiveApprovalMode = snapshot.effectiveApprovalMode,
+            isOversizedWithoutHistory = snapshot.isOversizedWithoutHistory,
+            lastServerSeq = snapshot.lastServerSeq,
+            cachedAtMs = snapshot.cachedAtMs
+        )
+    }
+
+    private fun toDiskPartDto(part: ChatPart): PersistedChatPartDto? = when (part) {
+        is ChatPart.Markdown -> PersistedChatPartDto(
+            kind = "markdown",
+            id = part.id,
+            content = truncateText(part.content, maxMarkdownChars)
+        )
+        is ChatPart.Reasoning -> PersistedChatPartDto(
+            kind = "reasoning",
+            id = part.id,
+            content = truncateText(part.content, maxMarkdownChars)
+        )
+        is ChatPart.ToolCall -> PersistedChatPartDto(
+            kind = "tool",
+            id = part.id,
+            toolName = part.toolName,
+            displayName = part.displayName,
+            intention = truncateText(part.intention, 512),
+            input = truncateText(part.input, maxToolFieldChars),
+            output = truncateText(part.output, maxToolFieldChars),
+            inlineDiff = truncateText(part.inlineDiff, maxToolFieldChars),
+            subagentSummary = truncateText(part.subagentSummary, maxToolFieldChars),
+            status = part.status.name
+        )
+        is ChatPart.InputRequest -> null // Transient interactive prompts are re-synced live from host
+    }
+
+    private fun fromDiskDto(dto: PersistedSessionSnapshotDto): CachedSessionSnapshot {
+        val turns = dto.turns.map { t ->
+            ChatTurn(
+                id = t.id,
+                startedAt = t.startedAt,
+                userText = t.userText,
+                modelId = t.modelId,
+                modelReasoningEffort = t.modelReasoningEffort,
+                modelContextTier = t.modelContextTier,
+                modelProviderId = t.modelProviderId,
+                parts = t.parts.mapNotNull { p -> fromDiskPartDto(p) },
+                isActive = false,
+                state = t.state,
+                durationMs = t.durationMs,
+                isInternal = t.isInternal,
+                attachmentLabels = t.attachmentLabels
+            )
+        }
+        return CachedSessionSnapshot(
+            sessionUri = dto.sessionUri,
+            chatUri = dto.chatUri,
+            envId = dto.envId,
+            environmentName = dto.environmentName,
+            sessionTitle = dto.sessionTitle,
+            workingDirectory = dto.workingDirectory,
+            turns = turns,
+            turnsNextCursor = dto.turnsNextCursor,
+            pendingMessages = emptyList(),
+            selectedModelId = dto.selectedModelId,
+            selectedReasoningEffort = dto.selectedReasoningEffort,
+            selectedContextTier = dto.selectedContextTier,
+            selectedProviderId = dto.selectedProviderId,
+            sessionMode = dto.sessionMode,
+            approvalMode = dto.approvalMode,
+            effectiveApprovalMode = dto.effectiveApprovalMode,
+            usageInfo = null,
+            autoModeResolution = null,
+            checkpoints = emptyList(),
+            githubReferences = emptyList(),
+            changes = null,
+            changesets = emptyList(),
+            mcpServers = emptyList(),
+            isOversizedWithoutHistory = dto.isOversizedWithoutHistory,
+            lastServerSeq = dto.lastServerSeq,
+            cachedAtMs = dto.cachedAtMs
+        )
+    }
+
+    private fun fromDiskPartDto(p: PersistedChatPartDto): ChatPart? = when (p.kind) {
+        "markdown" -> ChatPart.Markdown(id = p.id, content = p.content)
+        "reasoning" -> ChatPart.Reasoning(id = p.id, content = p.content)
+        "tool" -> {
+            val status = runCatching { ToolCallStatus.valueOf(p.status) }.getOrDefault(ToolCallStatus.COMPLETED)
+            ChatPart.ToolCall(
+                id = p.id,
+                toolName = p.toolName,
+                displayName = p.displayName.ifBlank { p.toolName },
+                intention = p.intention,
+                input = p.input,
+                output = p.output,
+                inlineDiff = p.inlineDiff,
+                subagentSummary = p.subagentSummary,
+                status = status
+            )
+        }
+        else -> null
+    }
+
+    companion object {
+        private const val TAG = "SessionDiskCache"
+        private const val DIR_NAME = "session_snapshots_v1"
+        private const val FILE_EXT = ".enc"
+        private const val SCHEMA_VERSION = 1
+        internal const val MAX_DISK_SESSIONS = 8
+        internal const val MAX_DISK_TURNS_PER_SESSION = 25
+        internal const val MAX_TOOL_FIELD_CHARS = 4_096
+        internal const val MAX_MARKDOWN_CHARS = 16_384
+        internal const val MAX_TOTAL_DISK_BYTES = 5L * 1024L * 1024L
+        internal const val MAX_SINGLE_FILE_BYTES = 1024L * 1024L
+        private const val TRUNCATION_SUFFIX = "\n… (cached preview truncated)"
+        internal val CACHE_AAD: ByteArray =
+            "io.github.rinceyuan.pilot:session_snapshot_cache:v1".toByteArray(Charsets.UTF_8)
+
+        fun create(context: Context): SessionSnapshotDiskCache {
+            val appCtx = context.applicationContext
+            val dir = File(appCtx.noBackupFilesDir, DIR_NAME)
+            val cipher = TinkAeadTokenCipher.createAndroidKeystoreCipher(appCtx, CACHE_AAD)
+            return SessionSnapshotDiskCache(cacheDir = dir, cipher = cipher)
+        }
+
+        internal fun truncateText(text: String, maxChars: Int): String {
+            if (text.length <= maxChars) return text
+            val keep = (maxChars - TRUNCATION_SUFFIX.length).coerceAtLeast(0)
+            return text.substring(0, keep) + TRUNCATION_SUFFIX
+        }
+
+        private fun sha256Hex(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+    }
+}
+
+@Serializable
+internal data class PersistedSessionSnapshotDto(
+    val version: Int = 1,
+    val sessionUri: String,
+    val chatUri: String? = null,
+    val envId: String? = null,
+    val environmentName: String = "",
+    val sessionTitle: String = "",
+    val workingDirectory: String = "",
+    val turns: List<PersistedChatTurnDto> = emptyList(),
+    val turnsNextCursor: String? = null,
+    val selectedModelId: String? = null,
+    val selectedReasoningEffort: String? = null,
+    val selectedContextTier: String? = null,
+    val selectedProviderId: String? = null,
+    val sessionMode: String = "",
+    val approvalMode: String = "",
+    val effectiveApprovalMode: String = "",
+    val isOversizedWithoutHistory: Boolean = false,
+    val lastServerSeq: Long = 0L,
+    val cachedAtMs: Long = 0L
+)
+
+@Serializable
+internal data class PersistedChatTurnDto(
+    val id: String,
+    val startedAt: String? = null,
+    val userText: String = "",
+    val modelId: String? = null,
+    val modelReasoningEffort: String? = null,
+    val modelContextTier: String? = null,
+    val modelProviderId: String? = null,
+    val parts: List<PersistedChatPartDto> = emptyList(),
+    val state: String? = null,
+    val durationMs: Long? = null,
+    val isInternal: Boolean = false,
+    val attachmentLabels: List<String> = emptyList()
+)
+
+@Serializable
+internal data class PersistedChatPartDto(
+    val kind: String,
+    val id: String,
+    val content: String = "",
+    val toolName: String = "",
+    val displayName: String = "",
+    val intention: String = "",
+    val input: String = "",
+    val output: String = "",
+    val inlineDiff: String = "",
+    val subagentSummary: String = "",
+    val status: String = ""
+)

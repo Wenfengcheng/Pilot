@@ -69,17 +69,20 @@ class TinkAeadTokenCipher(
         }
 
         @SuppressLint("ApplySharedPref")
-        fun createAndroidKeystoreCipher(context: Context): TokenCipher? {
+        fun createAndroidKeystoreCipher(
+            context: Context,
+            associatedData: ByteArray = DEFAULT_AAD
+        ): TokenCipher? {
             val appContext = context.applicationContext
             return runCatching {
-                TinkAeadTokenCipher(buildAndroidAead(appContext))
+                TinkAeadTokenCipher(buildAndroidAead(appContext), associatedData)
             }.recoverCatching { firstError ->
                 // Recover from invalidated Keystore master key (e.g. OS security reset);
                 // commit synchronously before AndroidKeysetManager re-reads this pref file.
                 Log.w(TAG, "Keystore keyset load failed, recreating keyset: ${firstError.message}")
                 appContext.getSharedPreferences(KEYSET_PREF_FILE, Context.MODE_PRIVATE)
                     .edit(commit = true) { clear() }
-                TinkAeadTokenCipher(buildAndroidAead(appContext))
+                TinkAeadTokenCipher(buildAndroidAead(appContext), associatedData)
             }.onFailure { err ->
                 Log.w(TAG, "Android Keystore AEAD unavailable: ${err.message}")
             }.getOrNull()
