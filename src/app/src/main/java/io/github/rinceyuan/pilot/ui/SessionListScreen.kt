@@ -97,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.LinearProgressIndicator
 import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.ModelOption
 import io.github.rinceyuan.pilot.data.RemoteProjectInfo
 import io.github.rinceyuan.pilot.data.RemoteResourceEntry
 import io.github.rinceyuan.pilot.data.SessionAttention
@@ -111,12 +112,20 @@ fun SessionListScreen(
     state: MainUiState,
     defaultDirectory: String,
     remoteProjects: List<RemoteProjectInfo> = emptyList(),
+    availableModels: List<ModelOption> = emptyList(),
     hostActiveSessionUris: Map<String, Set<String>> = emptyMap(),
     onRefresh: () -> Unit,
     onSelectFilter: (SessionFilter) -> Unit,
     onToggleHostFilter: (String?) -> Unit,
     onOpenSession: (SessionSummary) -> Unit,
-    onCreateSession: (targetEnvId: String?, workingDirectory: String?, mode: String?) -> Unit,
+    onCreateSession: (
+        targetEnvId: String?,
+        workingDirectory: String?,
+        mode: String?,
+        modelId: String?,
+        reasoningEffort: String?,
+        contextTier: String?
+    ) -> Unit,
     onTogglePin: (SessionSummary) -> Unit = {},
     onArchiveSession: (SessionSummary) -> Unit = {},
     onDeleteSession: (SessionSummary) -> Unit = {},
@@ -142,6 +151,7 @@ fun SessionListScreen(
             initialHostId = state.selectedHostFilterId ?: state.onlineHosts.firstOrNull()?.id,
             initialDir = defaultDirectory,
             remoteProjects = remoteProjects,
+            availableModels = availableModels,
             recentDirectoriesForHost = state::recentDirectoriesForHost,
             directoryEntries = state.directoryEntries,
             directoryError = state.directoryError,
@@ -153,10 +163,10 @@ fun SessionListScreen(
                 onClearDirectory()
                 showCreateDialog = false
             },
-            onConfirm = { envId, dir, mode ->
+            onConfirm = { envId, dir, mode, modelId, effort, contextTier ->
                 onClearDirectory()
                 showCreateDialog = false
-                onCreateSession(envId, dir.ifBlank { null }, mode)
+                onCreateSession(envId, dir.ifBlank { null }, mode, modelId, effort, contextTier)
             }
         )
     }
@@ -1023,6 +1033,7 @@ private fun CreateSessionDialog(
     initialHostId: String?,
     initialDir: String,
     remoteProjects: List<RemoteProjectInfo>,
+    availableModels: List<ModelOption>,
     recentDirectoriesForHost: (String?) -> List<String>,
     directoryEntries: List<RemoteResourceEntry>,
     directoryError: String?,
@@ -1031,7 +1042,14 @@ private fun CreateSessionDialog(
     onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit,
     onClearDirectory: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (targetEnvId: String?, workingDirectory: String, mode: String) -> Unit
+    onConfirm: (
+        targetEnvId: String?,
+        workingDirectory: String,
+        mode: String,
+        modelId: String?,
+        reasoningEffort: String?,
+        contextTier: String?
+    ) -> Unit
 ) {
     var selectedHostId by remember(onlineHosts, initialHostId) {
         mutableStateOf(initialHostId ?: onlineHosts.firstOrNull()?.id)
@@ -1045,13 +1063,19 @@ private fun CreateSessionDialog(
     val historyDirs = remember(hostRecentDirs, projectDirKeys) {
         hostRecentDirs.filterNot { io.github.rinceyuan.pilot.data.TokenStore.directoryDedupKey(it) in projectDirKeys }
     }
+    val selectableModels = remember(availableModels) {
+        filterSelectableCreateModels(availableModels)
+    }
     var dir by remember { mutableStateOf(normalizeRemotePath(initialDir)) }
-    var selectedMode by remember { mutableStateOf("autopilot") }
+    var selectedMode by remember { mutableStateOf("interactive") }
+    var selectedModelId by remember(selectableModels) { mutableStateOf<String?>(null) }
+    var selectedEffort by remember { mutableStateOf<String?>(null) }
+    var selectedContextTier by remember { mutableStateOf<String?>(null) }
     var showBrowser by remember { mutableStateOf(false) }
     val modes = listOf(
-        "autopilot" to "自动模式",
         "interactive" to "交互模式",
-        "plan" to "计划模式"
+        "plan" to "计划模式（手动）",
+        "autopilot" to "自动模式"
     )
 
     LaunchedEffect(selectedHostId) {
@@ -1273,19 +1297,132 @@ private fun CreateSessionDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = GhColors.TextSecondary
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     modes.forEach { (key, label) ->
                         FilterChip(
                             selected = selectedMode == key,
                             onClick = { selectedMode = key },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
                         )
+                    }
+                }
+                if (selectableModels.isNotEmpty()) {
+                    val chosenModel = selectableModels.firstOrNull { it.id == selectedModelId }
+                    Text(
+                        text = "初始模型（不含 Auto）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GhColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedModelId == null,
+                            onClick = {
+                                selectedModelId = null
+                                selectedEffort = null
+                                selectedContextTier = null
+                            },
+                            label = { Text("宿主机默认", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                        )
+                        selectableModels.forEach { model ->
+                            FilterChip(
+                                selected = selectedModelId == model.id,
+                                onClick = {
+                                    selectedModelId = model.id
+                                    if (selectedEffort != null && selectedEffort !in model.reasoningEfforts) {
+                                        selectedEffort = null
+                                    }
+                                    if (selectedContextTier != null && model.contextTiers.isNotEmpty() && selectedContextTier !in model.contextTiers) {
+                                        selectedContextTier = null
+                                    }
+                                },
+                                label = { Text(model.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    if (chosenModel != null) {
+                        val tierOptions = chosenModel.contextTiers.ifEmpty { listOf("default", "long_context") }
+                        Text(
+                            text = "上下文窗口 (contextTier)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GhColors.TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedContextTier == null,
+                                onClick = { selectedContextTier = null },
+                                label = { Text("默认", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                            )
+                            tierOptions.forEach { tier ->
+                                val tierLabel = when (tier) {
+                                    "long_context" -> "长上下文 (1M)"
+                                    "default" -> "标准 (200K)"
+                                    else -> tier
+                                }
+                                FilterChip(
+                                    selected = selectedContextTier == tier,
+                                    onClick = { selectedContextTier = tier },
+                                    label = { Text(tierLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
+                    }
+                    if (chosenModel != null && chosenModel.reasoningEfforts.isNotEmpty()) {
+                        Text(
+                            text = "推理强度 (reasoningEffort)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GhColors.TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedEffort == null,
+                                onClick = { selectedEffort = null },
+                                label = { Text("默认", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                            )
+                            chosenModel.reasoningEfforts.forEach { eff ->
+                                FilterChip(
+                                    selected = selectedEffort == eff,
+                                    onClick = { selectedEffort = eff },
+                                    label = { Text(eff, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(selectedHostId, dir.trim(), selectedMode) }) {
+            Button(
+                onClick = {
+                    onConfirm(
+                        selectedHostId,
+                        dir.trim(),
+                        selectedMode,
+                        selectedModelId,
+                        selectedEffort,
+                        selectedContextTier
+                    )
+                }
+            ) {
                 Text("创建并进入")
             }
         },
@@ -1649,3 +1786,6 @@ internal fun formatCompactDirectoryLabel(path: String): String {
         else -> "…/${parts[parts.size - 2]}/${parts.last()}"
     }
 }
+
+internal fun filterSelectableCreateModels(models: List<ModelOption>): List<ModelOption> =
+    models.filterNot { it.id.equals("auto", ignoreCase = true) }

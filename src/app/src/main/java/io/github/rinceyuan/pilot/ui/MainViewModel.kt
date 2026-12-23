@@ -1397,7 +1397,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createNewRemoteSession(
         targetEnvId: String? = null,
         workingDirectory: String? = null,
-        mode: String? = "autopilot"
+        mode: String? = "interactive",
+        modelId: String? = null,
+        reasoningEffort: String? = null,
+        contextTier: String? = null
     ) {
         val token = tokenStore.token ?: return
         val hosts = _uiState.value.onlineHosts
@@ -1431,7 +1434,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     token = token,
                     env = targetHost,
                     workingDirectory = workingDirectory,
-                    mode = mode
+                    mode = mode,
+                    modelId = modelId,
+                    reasoningEffort = reasoningEffort,
+                    contextTier = contextTier
                 )
                 val cleanDir = TokenStore.normalizeDirectoryForStorage(workingDirectory)
                 val updatedRecentDirs = if (cleanDir != null) {

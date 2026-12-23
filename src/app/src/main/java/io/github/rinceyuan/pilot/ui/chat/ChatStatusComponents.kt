@@ -200,6 +200,7 @@ internal fun LiveStatusPills(
     val modelLabel = remember(
         liveState.selectedModelId,
         liveState.selectedReasoningEffort,
+        liveState.selectedContextTier,
         liveState.availableModels,
         liveState.autoModeResolution
     ) {
@@ -209,8 +210,14 @@ internal fun LiveStatusPills(
         val resolvedSuffix = if (liveState.selectedModelId.equals("auto", ignoreCase = true) &&
             !chosenAutoModel.isNullOrBlank()
         ) "→$chosenAutoModel" else ""
-        val effort = liveState.selectedReasoningEffort
-        if (!effort.isNullOrBlank()) "$base$resolvedSuffix · $effort" else "$base$resolvedSuffix"
+        val tierTag = formatContextTierShortLabel(liveState.selectedContextTier)
+        val effort = liveState.selectedReasoningEffort?.takeIf { it.isNotBlank() }
+        buildString {
+            append(base)
+            append(resolvedSuffix)
+            if (tierTag != null) append(" · $tierTag")
+            if (effort != null) append(" · $effort")
+        }
     }
     val modeLabel = when (liveState.sessionMode) {
         "autopilot" -> "自动模式"
@@ -1131,5 +1138,14 @@ internal fun CompletionsStrip(
                 }
             }
         }
+    }
+}
+
+internal fun formatContextTierShortLabel(contextTier: String?): String? {
+    val clean = contextTier?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when (clean) {
+        "long_context" -> "1M"
+        "default" -> "200K"
+        else -> clean
     }
 }
