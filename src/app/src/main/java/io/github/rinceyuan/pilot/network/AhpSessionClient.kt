@@ -218,6 +218,9 @@ class AhpSessionClient(
         snapshotTimeoutCounts.clear()
     }
 
+    fun isConnectedToHost(envId: String): Boolean =
+        webSocket != null && connectedEnvId == envId
+
     internal fun shouldUseLightweightAttach(chatUri: String): Boolean =
         chatUri in oversizedChatUris || chatUri in slowSnapshotChatUris
 
@@ -611,7 +614,12 @@ class AhpSessionClient(
             changes = s.changes,
             changesets = s.changesets,
             mcpServers = s.mcpServers,
-            isOversizedWithoutHistory = s.isOversizedWithoutHistory
+            isOversizedWithoutHistory = s.isOversizedWithoutHistory,
+            lastServerSeq = if (s.phase == ConnectionPhase.CONNECTED && !s.isOversizedWithoutHistory) {
+                lastSeenServerSeq.get()
+            } else {
+                0L
+            }
         )
         synchronized(sessionSnapshotCacheLock) {
             sessionSnapshotCache[uri] = snapshot

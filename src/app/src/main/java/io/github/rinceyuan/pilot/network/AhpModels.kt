@@ -290,9 +290,17 @@ internal data class CachedSessionSnapshot(
     val changesets: List<ChangesetDescriptor>,
     val mcpServers: List<McpServerInfo>,
     val isOversizedWithoutHistory: Boolean,
+    val lastServerSeq: Long = 0L,
     val cachedAtMs: Long = System.currentTimeMillis(),
     val estimatedBytes: Long = estimateTurnsBytes(turns)
-)
+) {
+    fun canIncrementalReplayFor(targetEnvId: String): Boolean =
+        envId == targetEnvId &&
+            !chatUri.isNullOrBlank() &&
+            turns.isNotEmpty() &&
+            !isOversizedWithoutHistory &&
+            lastServerSeq > 0L
+}
 
 /** Rough UTF-16 heap footprint of the text carried by [turns]; used to bound the snapshot cache. */
 internal fun estimateTurnsBytes(turns: List<ChatTurn>): Long {
