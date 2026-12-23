@@ -1280,11 +1280,8 @@ class AhpSessionClient(
                 }
                 "session/workingDirectoryReplaced" -> {
                     val replacement = action["replacement"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (replacement.isNotBlank()) {
-                        val cleaned = replacement
-                            .removePrefix("file:///")
-                            .removePrefix("file://")
-                            .replace("%20", " ")
+                    val cleaned = AhpParser.normalizeRemoteDirectoryPath(replacement)
+                    if (!cleaned.isNullOrBlank()) {
                         _state.update { s -> s.copy(workingDirectory = cleaned) }
                     }
                 }

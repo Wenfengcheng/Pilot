@@ -1296,7 +1296,14 @@ private fun CreateSessionDialog(
 }
 
 private fun normalizeRemotePath(path: String): String {
-    val trimmed = path.trim()
+    val raw = path.trim()
+    val trimmed = when {
+        raw.startsWith("\\\\?\\UNC\\", ignoreCase = true) -> "\\\\" + raw.substring(8)
+        raw.startsWith("//?/UNC/", ignoreCase = true) -> "\\\\" + raw.substring(8)
+        raw.startsWith("\\\\?\\") -> raw.substring(4)
+        raw.startsWith("//?/") -> raw.substring(4)
+        else -> raw
+    }
     val isWindowsDrive = trimmed.length >= 2 && trimmed[0].isLetter() && trimmed[1] == ':'
     return if (isWindowsDrive) trimmed.replace('/', '\\') else trimmed
 }
