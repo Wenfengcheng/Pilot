@@ -360,8 +360,8 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                 val missing = (result["missing"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     .orEmpty()
-                if (chatUri in missing && chatUri in oversizedChatUris) {
-                    runCatching { ws.close(1000, "oversized chat missing in fast reconnect") }
+                if (chatUri in missing && shouldUseLightweightAttach(chatUri)) {
+                    runCatching { ws.close(1000, "heavy/oversized chat missing in fast reconnect") }
                     closeSocketInternal()
                     return@withLock false
                 }
@@ -372,7 +372,11 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                     (snapObj?.get("state") as? JsonObject)?.let { applySessionSnapshot(sessionUri, it, fallbackTitle) }
                 }
                 if (chatUri in missing) {
-                    val snapResp = rpcCall("subscribe", buildChatSubscribeParams(chatUri), timeoutMs = 35_000).jsonObject
+                    val snapResp = rpcCall(
+                        "subscribe",
+                        buildChatSubscribeParams(chatUri, maxTurns = FAST_RECONNECT_CHAT_MAX_TURNS),
+                        timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS
+                    ).jsonObject
                     val snapObj = snapResp["snapshot"] as? JsonObject
                     updateServerSeq(snapObj?.get("fromSeq")?.jsonPrimitive?.longOrNull)
                     (snapObj?.get("state") as? JsonObject)?.let { applyChatSnapshot(chatUri, it) }
@@ -1200,8 +1204,16 @@ suspend fun AhpSessionClient.attachToSession(
 
         advanceStep("同步对话记录", "拉取最近对话快照...")
         val sessionFromSeq = sessionSnapObj["fromSeq"]?.jsonPrimitive?.longOrNull ?: lastSeenServerSeq.get()
-        if (chatUri in oversizedChatUris) {
-            Log.d("AhpClient", "Known oversized chat ($chatUri); attaching directly via 0-byte delta-replay bypass")
+        val proactivelyHeavy = isProactivelyHeavySession(
+            usageInfo = parsedMeta.usageInfo,
+            checkpointCount = parsedMeta.checkpoints.size,
+            historyTaskId = historyTaskId
+        )
+        if (shouldUseLightweightAttach(chatUri) || proactivelyHeavy) {
+            Log.d(
+                "AhpClient",
+                "Using 0-byte delta-replay fast path for chat ($chatUri; cached=${shouldUseLightweightAttach(chatUri)}, proactivelyHeavy=$proactivelyHeavy, tokens=${parsedMeta.usageInfo?.currentTokens}, checkpoints=${parsedMeta.checkpoints.size})"
+            )
             advanceStep("同步对话记录", "切换轻量实时通道...")
             val bypassed = tryDeltaBypassForLargeChat(
                 token = token,
@@ -1238,29 +1250,31 @@ suspend fun AhpSessionClient.attachToSession(
             }
         }
         val chatSnapResp: JsonObject = try {
-            val resp = rpcCall("subscribe", buildChatSubscribeParams(chatUri, maxTurns = 20), timeoutMs = 35_000).jsonObject
-            // If a previously oversized session was compacted back below 32 MiB, clear the sticky mark
-            if (oversizedChatUris.remove(chatUri)) {
-                onOversizedChatCleared?.invoke(chatUri)
-            }
+            val resp = rpcCall(
+                "subscribe",
+                buildChatSubscribeParams(chatUri, maxTurns = INITIAL_CHAT_MAX_TURNS),
+                timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS
+            ).jsonObject
+            // If a previously heavy/oversized session was compacted back to normal size, clear sticky marks
+            clearSnapshotBypassMarks(chatUri)
             resp
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            val msg = t.message.orEmpty()
-            val looksLikeSnapshotLimit = t is RelayClosedException ||
-                msg.contains("宿主机主动断开") ||
-                msg.contains("宿主机响应超时") ||
-                msg.contains("WebSocket 已关闭")
-            if (!looksLikeSnapshotLimit) throw t
+            val failureKind = classifySubscribeFailure(t)
+            if (failureKind == SubscribeFailureKind.OTHER) throw t
 
-            // Copilot CLI <=1.0.129 ignores SubscribeParams.view.turns on chat/subscribe and closes the relay
-            // when the full ChatState snapshot exceeds 32 MiB. Attempt a delta-replay reconnect using the
-            // just-received session fromSeq so we attach to the live chat stream without pulling the 32 MiB blob,
-            // and backfill past turns from cloud history.
-            val definitiveRelayDrop = t is RelayClosedException || msg.contains("宿主机主动断开")
-            Log.w("AhpClient", "chat/subscribe hit 32MB limit ($msg, definitive=$definitiveRelayDrop); attempting delta-replay bypass from seq=$sessionFromSeq")
-            advanceStep("同步对话记录", "会话快照超 32MB，切换轻量实时通道...")
+            // Copilot CLI <=1.0.129 ignores SubscribeParams.view.turns on chat/subscribe and sends the full
+            // ChatState snapshot (or closes the relay above 32 MiB). Switch directly to 0-byte delta-replay
+            // reconnect using the just-received session fromSeq + cloud history backfill without a redundant
+            // second subscribe wait.
+            val definitiveRelayDrop = failureKind == SubscribeFailureKind.RELAY_DROP
+            val msg = t.message.orEmpty()
+            Log.w("AhpClient", "chat/subscribe failed ($msg, definitive=$definitiveRelayDrop); attempting delta-replay bypass from seq=$sessionFromSeq")
+            advanceStep(
+                "同步对话记录",
+                if (definitiveRelayDrop) "会话快照超 32MB，切换轻量实时通道..." else "上下文较长，切换轻量实时通道..."
+            )
             val bypassed = tryDeltaBypassForLargeChat(
                 token = token,
                 env = env,
@@ -1278,11 +1292,12 @@ suspend fun AhpSessionClient.attachToSession(
                 isConfirmedOversized = definitiveRelayDrop
             )
             if (bypassed) {
-                if (definitiveRelayDrop) {
-                    oversizedChatUris.add(chatUri)
-                    onOversizedChatDetected?.invoke(chatUri)
-                }
+                recordSlowSnapshotBypass(chatUri, definitiveRelayDrop)
                 return
+            }
+            if (!definitiveRelayDrop) {
+                Log.w("AhpClient", "Delta-replay bypass unavailable after timeout; rethrowing for transient reconnect")
+                throw t
             }
             Log.w("AhpClient", "Delta-replay bypass unavailable; falling back to cloud history")
             throw ChatSnapshotTooLargeException(
@@ -1580,6 +1595,39 @@ suspend fun AhpSessionClient.discoverHostSessions(token: String, env: Environmen
         sessions
     } finally {
         runCatching { probe.disconnect() }
+    }
+}
+
+internal const val INITIAL_CHAT_MAX_TURNS = 20
+internal const val FAST_RECONNECT_CHAT_MAX_TURNS = 10
+internal const val CHAT_SUBSCRIBE_TIMEOUT_MS = 12_000L
+internal const val HEAVY_CONTEXT_TOKEN_THRESHOLD = 100_000L
+internal const val HEAVY_CONTEXT_CHECKPOINT_THRESHOLD = 15
+internal const val REPEATED_TIMEOUT_PROMOTION_THRESHOLD = 2
+
+internal fun isProactivelyHeavySession(
+    usageInfo: SessionUsageInfo?,
+    checkpointCount: Int,
+    historyTaskId: String?
+): Boolean {
+    if (historyTaskId.isNullOrBlank()) return false
+    val tokens = usageInfo?.conversationTokens ?: usageInfo?.currentTokens ?: 0L
+    return tokens >= HEAVY_CONTEXT_TOKEN_THRESHOLD || checkpointCount >= HEAVY_CONTEXT_CHECKPOINT_THRESHOLD
+}
+
+internal enum class SubscribeFailureKind {
+    RELAY_DROP,
+    TIMEOUT,
+    OTHER
+}
+
+internal fun classifySubscribeFailure(t: Throwable): SubscribeFailureKind {
+    if (t is RelayClosedException) return SubscribeFailureKind.RELAY_DROP
+    val msg = t.message.orEmpty()
+    return when {
+        msg.contains("宿主机主动断开") -> SubscribeFailureKind.RELAY_DROP
+        msg.contains("宿主机响应超时") || msg.contains("WebSocket 已关闭") -> SubscribeFailureKind.TIMEOUT
+        else -> SubscribeFailureKind.OTHER
     }
 }
 

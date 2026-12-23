@@ -166,6 +166,8 @@ class AhpSessionClient(
     @Volatile
     internal var keepAliveTimer: java.util.Timer? = null
     internal val oversizedChatUris = ConcurrentHashMap.newKeySet<String>()
+    internal val slowSnapshotChatUris = ConcurrentHashMap.newKeySet<String>()
+    internal val snapshotTimeoutCounts = ConcurrentHashMap<String, Int>()
     internal val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -193,6 +195,35 @@ class AhpSessionClient(
 
     fun clearOversizedChatUris() {
         oversizedChatUris.clear()
+        slowSnapshotChatUris.clear()
+        snapshotTimeoutCounts.clear()
+    }
+
+    internal fun shouldUseLightweightAttach(chatUri: String): Boolean =
+        chatUri in oversizedChatUris || chatUri in slowSnapshotChatUris
+
+    internal fun recordSlowSnapshotBypass(chatUri: String, definitiveRelayDrop: Boolean) {
+        if (chatUri.isBlank()) return
+        slowSnapshotChatUris.add(chatUri)
+        if (definitiveRelayDrop) {
+            oversizedChatUris.add(chatUri)
+            onOversizedChatDetected?.invoke(chatUri)
+            return
+        }
+        val count = (snapshotTimeoutCounts[chatUri] ?: 0) + 1
+        snapshotTimeoutCounts[chatUri] = count
+        if (count >= REPEATED_TIMEOUT_PROMOTION_THRESHOLD) {
+            oversizedChatUris.add(chatUri)
+            onOversizedChatDetected?.invoke(chatUri)
+        }
+    }
+
+    internal fun clearSnapshotBypassMarks(chatUri: String) {
+        slowSnapshotChatUris.remove(chatUri)
+        snapshotTimeoutCounts.remove(chatUri)
+        if (oversizedChatUris.remove(chatUri)) {
+            onOversizedChatCleared?.invoke(chatUri)
+        }
     }
 
     internal fun cancelHistoryBackfill(clearBackfilled: Boolean = true) {
