@@ -217,7 +217,10 @@ internal fun ModelPickerBottomSheet(
             }
 
             val availableTiers = selectedModel?.contextTiers.orEmpty()
-            val showContextTierSelector = availableTiers.isNotEmpty() || liveState.selectedContextTier != null
+            val isConcreteNonAutoModel = selectedModel != null && !selectedModel.id.equals("auto", ignoreCase = true)
+            val showContextTierSelector = availableTiers.isNotEmpty() ||
+                liveState.selectedContextTier != null ||
+                isConcreteNonAutoModel
             if (showContextTierSelector) {
                 val tierOptions = if (availableTiers.isNotEmpty()) availableTiers else listOf("default", "long_context")
                 Spacer(Modifier.height(10.dp))

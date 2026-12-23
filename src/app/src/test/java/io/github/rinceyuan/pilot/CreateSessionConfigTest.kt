@@ -37,4 +37,13 @@ class CreateSessionConfigTest {
         val selectable = filterSelectableCreateModels(models)
         assertEquals(listOf("gemini-4-neon", "gpt-6.2-sol"), selectable.map { it.id })
     }
+
+    @Test
+    fun formatContextTierShortLabel_formatsKnownTiers() {
+        assertEquals("1M", io.github.rinceyuan.pilot.ui.chat.formatContextTierShortLabel("long_context"))
+        assertEquals("200K", io.github.rinceyuan.pilot.ui.chat.formatContextTierShortLabel("default"))
+        assertEquals("custom_tier", io.github.rinceyuan.pilot.ui.chat.formatContextTierShortLabel("custom_tier"))
+        assertNull(io.github.rinceyuan.pilot.ui.chat.formatContextTierShortLabel(null))
+        assertNull(io.github.rinceyuan.pilot.ui.chat.formatContextTierShortLabel("  "))
+    }
 }

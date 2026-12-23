@@ -1347,7 +1347,8 @@ private fun CreateSessionDialog(
                             )
                         }
                     }
-                    if (chosenModel != null && chosenModel.contextTiers.isNotEmpty()) {
+                    if (chosenModel != null) {
+                        val tierOptions = chosenModel.contextTiers.ifEmpty { listOf("default", "long_context") }
                         Text(
                             text = "上下文窗口 (contextTier)",
                             style = MaterialTheme.typography.labelMedium,
@@ -1364,7 +1365,7 @@ private fun CreateSessionDialog(
                                 onClick = { selectedContextTier = null },
                                 label = { Text("默认", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
                             )
-                            chosenModel.contextTiers.forEach { tier ->
+                            tierOptions.forEach { tier ->
                                 val tierLabel = when (tier) {
                                     "long_context" -> "长上下文 (1M)"
                                     "default" -> "标准 (200K)"
