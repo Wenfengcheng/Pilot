@@ -326,6 +326,24 @@ internal fun enforceSnapshotCacheByteBudget(cache: LinkedHashMap<String, CachedS
 }
 
 /**
+ * Deadline extension for a chunked RPC response. Returns the new deadline when chunks arrived after the
+ * request and the last one is recent enough, or null when the wait should end with a timeout.
+ * Before any chunk arrives the plain [idleTimeoutMs] applies, so slow snapshot generation still fails fast.
+ */
+internal fun nextChunkAwareDeadline(
+    sentAtMs: Long,
+    lastChunkAtMs: Long,
+    idleTimeoutMs: Long,
+    maxWhileStreamingMs: Long,
+    currentDeadline: Long
+): Long? {
+    if (maxWhileStreamingMs <= idleTimeoutMs) return null
+    if (lastChunkAtMs <= sentAtMs) return null
+    val extended = minOf(lastChunkAtMs + idleTimeoutMs, sentAtMs + maxWhileStreamingMs)
+    return extended.takeIf { it > currentDeadline }
+}
+
+/**
  * Single-entry memo for a pure parse function: returns the previous result when the input is
  * structurally equal to the previous input, otherwise parses and remembers the new pair.
  */

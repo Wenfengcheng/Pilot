@@ -130,6 +130,14 @@ class AhpSessionClient(
     internal var currentChatUri: String? = null
     @Volatile
     internal var lastKeepAliveTimeoutMs: Long = 60_000L
+    @Volatile
+    private var firstChunkAtMs: Long = 0L
+    @Volatile
+    private var lastChunkAtMs: Long = 0L
+    @Volatile
+    internal var lastAssembledChunkTotal: Int = 0
+    @Volatile
+    internal var lastAssembledAtMs: Long = 0L
     // session/metaChanged repeats the full checkpoint / reference lists on every tool call
     private val checkpointsParseMemo = LastValueMemo<JsonElement?, List<CheckpointSummary>>()
     private val githubRefsParseMemo = LastValueMemo<JsonElement?, List<GitHubReferenceItem>>()
@@ -771,13 +779,19 @@ class AhpSessionClient(
         }.getOrDefault(false)
     }
 
+    /**
+     * @param timeoutMs fails if no response (and, with [maxWhileStreamingMs], no snapshot chunk) arrives in time.
+     * @param maxWhileStreamingMs when greater than [timeoutMs], a chunked response that keeps streaming
+     *   (gaps between chunks below [timeoutMs]) may take up to this long instead of being aborted mid-transfer.
+     */
     internal suspend fun rpcCall(
         method: String,
         params: JsonObject,
-        timeoutMs: Long = 20_000
+        timeoutMs: Long = 20_000,
+        maxWhileStreamingMs: Long = 0L
     ): JsonElement {
         return try {
-            rpcCallOnce(method, params, timeoutMs)
+            rpcCallOnce(method, params, timeoutMs, maxWhileStreamingMs)
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -785,7 +799,7 @@ class AhpSessionClient(
                 method != "authenticate" &&
                 method != "initialize"
             if (isAuthExpired && tryReAuthenticateOn32007()) {
-                rpcCallOnce(method, params, timeoutMs)
+                rpcCallOnce(method, params, timeoutMs, maxWhileStreamingMs)
             } else {
                 throw t
             }
@@ -831,10 +845,33 @@ class AhpSessionClient(
         return tracked
     }
 
+    private suspend fun awaitRpcWithChunkProgress(
+        deferred: CompletableDeferred<JsonElement>,
+        sentAtMs: Long,
+        idleTimeoutMs: Long,
+        maxWhileStreamingMs: Long
+    ): JsonElement? {
+        var deadline = sentAtMs + idleTimeoutMs
+        while (true) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining > 0) {
+                withTimeoutOrNull(remaining) { deferred.await() }?.let { return it }
+            }
+            deadline = nextChunkAwareDeadline(
+                sentAtMs = sentAtMs,
+                lastChunkAtMs = lastChunkAtMs,
+                idleTimeoutMs = idleTimeoutMs,
+                maxWhileStreamingMs = maxWhileStreamingMs,
+                currentDeadline = deadline
+            ) ?: return null
+        }
+    }
+
     internal suspend fun rpcCallOnce(
         method: String,
         params: JsonObject,
-        timeoutMs: Long = 20_000
+        timeoutMs: Long = 20_000,
+        maxWhileStreamingMs: Long = 0L
     ): JsonElement {
         val ws = webSocket ?: throw IllegalStateException("WebSocket 未连接")
         val group = toHostGroup ?: throw IllegalStateException("缺少 to_host 分组")
@@ -854,9 +891,18 @@ class AhpSessionClient(
             throw IllegalStateException("发送 RPC 请求失败: $method")
         }
 
+        val sentAtMs = System.currentTimeMillis()
         return try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() }
+            val result = awaitRpcWithChunkProgress(deferred, sentAtMs, timeoutMs, maxWhileStreamingMs)
                 ?: throw IllegalStateException("宿主机响应超时 ($method, ${timeoutMs / 1000}s)")
+            if (io.github.rinceyuan.pilot.BuildConfig.DEBUG && method != "ping") {
+                Log.d(
+                    "AhpTiming",
+                    "rpc $method took ${System.currentTimeMillis() - sentAtMs}ms, " +
+                        "firstChunkAfter=${firstChunkAtMs.takeIf { it >= sentAtMs }?.let { it - sentAtMs } ?: -1}ms"
+                )
+            }
+            result
         } finally {
             pendingRpcs.remove(id)
         }
@@ -1030,7 +1076,18 @@ class AhpSessionClient(
                         )
                     }
                 }
+                val chunkAtMs = System.currentTimeMillis()
+                lastChunkAtMs = chunkAtMs
+                if (seq == 0) firstChunkAtMs = chunkAtMs
                 val assembled = reassembler.acceptChunk(envelope) as? JsonObject ?: return
+                lastAssembledChunkTotal = total ?: 1
+                lastAssembledAtMs = System.currentTimeMillis()
+                if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) {
+                    Log.d(
+                        "AhpTiming",
+                        "chunked payload assembled: total=$total chunks, span=${System.currentTimeMillis() - firstChunkAtMs}ms"
+                    )
+                }
                 if (assembled.containsKey("kind")) handleEnvelope(assembled)
                 else handleJsonRpc(assembled)
             }

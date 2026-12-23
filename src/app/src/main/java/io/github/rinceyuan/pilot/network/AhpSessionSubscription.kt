@@ -416,7 +416,8 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                     val snapResp = rpcCall(
                         "subscribe",
                         buildChatSubscribeParams(chatUri, maxTurns = FAST_RECONNECT_CHAT_MAX_TURNS),
-                        timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS
+                        timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS,
+                        maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS
                     ).jsonObject
                     val snapObj = snapResp["snapshot"] as? JsonObject
                     updateServerSeq(snapObj?.get("fromSeq")?.jsonPrimitive?.longOrNull)
@@ -1336,13 +1337,23 @@ suspend fun AhpSessionClient.attachToSession(
             }
         }
         val chatSnapResp: JsonObject = try {
+            val chatSubscribeSentAtMs = System.currentTimeMillis()
             val resp = rpcCall(
                 "subscribe",
                 buildChatSubscribeParams(chatUri, maxTurns = INITIAL_CHAT_MAX_TURNS),
-                timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS
+                timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS,
+                maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS
             ).jsonObject
-            // If a previously heavy/oversized session was compacted back to normal size, clear sticky marks
-            clearSnapshotBypassMarks(chatUri)
+            val receivedChunks = if (lastAssembledAtMs >= chatSubscribeSentAtMs) lastAssembledChunkTotal else 1
+            if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS) {
+                // The host ignored view.turns and sent the whole transcript (compaction shrinks context
+                // tokens, not the transcript). Prefer delta-replay + cloud history next time.
+                Log.i("AhpClient", "chat/subscribe for $chatUri returned $receivedChunks chunks; marking as slow snapshot")
+                recordSlowSnapshotBypass(chatUri, definitiveRelayDrop = false)
+            } else {
+                // If a previously heavy/oversized session was compacted back to normal size, clear sticky marks
+                clearSnapshotBypassMarks(chatUri)
+            }
             resp
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
@@ -1693,6 +1704,10 @@ suspend fun AhpSessionClient.discoverHostSessions(token: String, env: Environmen
 internal const val INITIAL_CHAT_MAX_TURNS = 20
 internal const val FAST_RECONNECT_CHAT_MAX_TURNS = 10
 internal const val CHAT_SUBSCRIBE_TIMEOUT_MS = 12_000L
+/** Upper bound for a chat snapshot that is actively streaming chunks on a slow link. */
+internal const val CHAT_SUBSCRIBE_MAX_STREAMING_MS = 90_000L
+/** Host chunks are roughly 0.7 MB each; 5+ chunks means a multi-MB full transcript. */
+internal const val LARGE_CHAT_SNAPSHOT_CHUNKS = 5
 internal const val HEAVY_CONTEXT_TOKEN_THRESHOLD = 100_000L
 internal const val HEAVY_CONTEXT_CHECKPOINT_THRESHOLD = 15
 internal const val REPEATED_TIMEOUT_PROMOTION_THRESHOLD = 2

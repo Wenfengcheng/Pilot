@@ -9,12 +9,14 @@ import io.github.rinceyuan.pilot.network.SubscribeFailureKind
 import io.github.rinceyuan.pilot.network.buildChatSubscribeParams
 import io.github.rinceyuan.pilot.network.classifySubscribeFailure
 import io.github.rinceyuan.pilot.network.isProactivelyHeavySession
+import io.github.rinceyuan.pilot.network.nextChunkAwareDeadline
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -107,5 +109,22 @@ class LongContextAttachTest {
         val params = client.buildChatSubscribeParams("ahp-chat:/test", maxTurns = FAST_RECONNECT_CHAT_MAX_TURNS)
         val view = params["view"]!!.jsonObject
         assertEquals(FAST_RECONNECT_CHAT_MAX_TURNS, view["turns"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun chunkAwareDeadline_extendsWhileChunksFlowAndStopsAtHardCap() {
+        val sent = 1_000L
+        val idle = 12_000L
+        val max = 90_000L
+        // No chunk yet: plain idle timeout applies (slow snapshot generation still falls back fast)
+        assertNull(nextChunkAwareDeadline(sent, lastChunkAtMs = 0L, idleTimeoutMs = idle, maxWhileStreamingMs = max, currentDeadline = sent + idle))
+        // Chunk at +10s: wait 12s past the last chunk
+        assertEquals(sent + 10_000L + idle, nextChunkAwareDeadline(sent, sent + 10_000L, idle, max, currentDeadline = sent + idle))
+        // Stalled since last extension: give up
+        assertNull(nextChunkAwareDeadline(sent, sent + 10_000L, idle, max, currentDeadline = sent + 10_000L + idle))
+        // Still streaming near the cap: clamp to the hard cap
+        assertEquals(sent + max, nextChunkAwareDeadline(sent, sent + 85_000L, idle, max, currentDeadline = sent + 80_000L))
+        // Feature disabled for ordinary RPCs
+        assertNull(nextChunkAwareDeadline(sent, sent + 5_000L, idle, maxWhileStreamingMs = 0L, currentDeadline = sent + idle))
     }
 }
