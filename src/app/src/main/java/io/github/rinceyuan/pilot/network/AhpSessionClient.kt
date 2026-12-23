@@ -130,6 +130,9 @@ class AhpSessionClient(
     internal var currentChatUri: String? = null
     @Volatile
     internal var lastKeepAliveTimeoutMs: Long = 60_000L
+    // session/metaChanged repeats the full checkpoint / reference lists on every tool call
+    private val checkpointsParseMemo = LastValueMemo<JsonElement?, List<CheckpointSummary>>()
+    private val githubRefsParseMemo = LastValueMemo<JsonElement?, List<GitHubReferenceItem>>()
     @Volatile
     internal var currentChangesetUri: String? = null
     @Volatile
@@ -1370,11 +1373,13 @@ class AhpSessionClient(
                         val nextAutoRes = if (hasAutoRes) AhpParser.parseAutoModeResolution(autoResEl) else s.autoModeResolution
                         val nextAutoTierFail = if (hasAutoTierFail) AhpParser.parseAutoTierSwitchFailure(autoTierFailEl) else s.autoTierFailure
                         val nextCheckpoints = if (hasCheckpoints) {
-                            val parsed = AhpParser.parseCheckpoints(checkpointsEl)
+                            val parsed = checkpointsParseMemo.getOrParse(checkpointsEl) { AhpParser.parseCheckpoints(it) }
                             val byNum = s.checkpoints.associateBy { it.number }
                             parsed.map { cp -> byNum[cp.number]?.content?.let { cp.copy(content = it) } ?: cp }
                         } else s.checkpoints
-                        val nextGithubRefs = if (hasGithubRefs) AhpParser.parseGitHubReferences(githubRefsEl) else s.githubReferences
+                        val nextGithubRefs = if (hasGithubRefs) {
+                            githubRefsParseMemo.getOrParse(githubRefsEl) { AhpParser.parseGitHubReferences(it) }
+                        } else s.githubReferences
                         val consumedId = if (hasConsumedSteering) (consumedSteeringEl as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } else null
                         val nextPending = if (consumedId != null) s.pendingMessages.filterNot { it.id == consumedId } else s.pendingMessages
                         val nextSteeringNotice = if (consumedId != null) "插队引导已被模型读取" else s.steeringConsumedNotice

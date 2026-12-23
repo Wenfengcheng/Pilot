@@ -325,6 +325,20 @@ internal fun enforceSnapshotCacheByteBudget(cache: LinkedHashMap<String, CachedS
     }
 }
 
+/**
+ * Single-entry memo for a pure parse function: returns the previous result when the input is
+ * structurally equal to the previous input, otherwise parses and remembers the new pair.
+ */
+internal class LastValueMemo<K, V> {
+    private var cached: Pair<K, V>? = null
+
+    @Synchronized
+    fun getOrParse(input: K, parse: (K) -> V): V {
+        cached?.let { (k, v) -> if (k == input) return v }
+        return parse(input).also { cached = input to it }
+    }
+}
+
 data class HostStatusEvent(
     val environmentId: String,
     val isOnline: Boolean
