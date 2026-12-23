@@ -1150,10 +1150,13 @@ suspend fun AhpSessionClient.attachToSession(
     fallbackTitle: String,
     forceReconnect: Boolean = false,
     historyTaskId: String? = null,
-    preserveProgress: Boolean = false
+    preserveProgress: Boolean = false,
+    // Skip AWPS/fast resume and the delta-replay shortcut so a live-only chat gets its full transcript
+    reloadFullHistory: Boolean = false
 ) {
     val previous = lastSubscription
     if (forceReconnect &&
+        !reloadFullHistory &&
         lastReconnectEnvId == env.id &&
         previous?.envId == env.id &&
         previous.sessionUri == sessionUri
@@ -1280,7 +1283,7 @@ suspend fun AhpSessionClient.attachToSession(
             checkpointCount = parsedMeta.checkpoints.size,
             historyTaskId = historyTaskId
         )
-        if (shouldUseLightweightAttach(chatUri) || proactivelyHeavy) {
+        if (!reloadFullHistory && (shouldUseLightweightAttach(chatUri) || proactivelyHeavy)) {
             Log.d(
                 "AhpClient",
                 "Using 0-byte delta-replay fast path for chat ($chatUri; cached=${shouldUseLightweightAttach(chatUri)}, proactivelyHeavy=$proactivelyHeavy, tokens=${parsedMeta.usageInfo?.currentTokens}, checkpoints=${parsedMeta.checkpoints.size})"

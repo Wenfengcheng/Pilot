@@ -1,0 +1,84 @@
+package io.github.rinceyuan.pilot.data
+
+import android.content.Context
+import android.os.Process
+import android.util.Log
+import io.github.rinceyuan.pilot.BuildConfig
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Debug builds only: streams this process's own logcat into rolling files so connection problems can be
+ * inspected after the fact, even when the device logcat buffer was cleared or rotated.
+ *
+ * Files: `<external files>/logs/pilot.log` (+ `.1`, `.2`). Pull with
+ * `adb pull /sdcard/Android/data/io.github.rinceyuan.pilot/files/logs`.
+ */
+object DebugLogRecorder {
+    private const val MAX_FILE_BYTES = 2L * 1024 * 1024
+    private const val KEEP_FILES = 3
+    private val started = AtomicBoolean(false)
+
+    fun startIfDebug(context: Context) {
+        if (!BuildConfig.DEBUG || !started.compareAndSet(false, true)) return
+        val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs").apply { mkdirs() }
+        Thread({ record(dir) }, "pilot-log-recorder").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+            start()
+        }
+    }
+
+    private fun record(dir: File) {
+        val pid = Process.myPid()
+        val current = File(dir, "pilot.log")
+        try {
+            current.appendText("===== process $pid started (versionName=${BuildConfig.VERSION_NAME}) =====\n")
+            // An app may always read its own process's logs; -T 1 starts from now instead of replaying the buffer.
+            val proc = ProcessBuilder("logcat", "-v", "threadtime", "--pid=$pid", "-T", "1")
+                .redirectErrorStream(true)
+                .start()
+            proc.inputStream.bufferedReader().useLines { lines ->
+                var out = java.io.FileOutputStream(current, true).bufferedWriter()
+                var written = current.length()
+                var sinceFlush = 0
+                for (line in lines) {
+                    if (isNoise(line)) continue
+                    out.write(line)
+                    out.newLine()
+                    written += line.length + 1
+                    if (++sinceFlush >= 20 || line.contains(" W ") || line.contains(" E ")) {
+                        out.flush()
+                        sinceFlush = 0
+                    }
+                    if (written >= MAX_FILE_BYTES) {
+                        out.close()
+                        rotate(dir)
+                        out = java.io.FileOutputStream(current, true).bufferedWriter()
+                        written = 0L
+                    }
+                }
+                out.close()
+            }
+        } catch (t: Throwable) {
+            Log.w("DebugLogRecorder", "log recorder stopped: ${t.message}")
+        }
+    }
+
+    private fun rotate(dir: File) {
+        for (i in KEEP_FILES - 1 downTo 1) {
+            val src = if (i == 1) File(dir, "pilot.log") else File(dir, "pilot.log.${i - 1}")
+            val dst = File(dir, "pilot.log.$i")
+            if (src.exists()) {
+                dst.delete()
+                src.renameTo(dst)
+            }
+        }
+    }
+
+    private fun isNoise(line: String): Boolean =
+        line.contains("IAccessibilityInteractionConnectionCallback") ||
+            line.contains("HandWritingStubImpl") ||
+            line.contains("BufferQueue") ||
+            line.contains("Choreographer")
+}

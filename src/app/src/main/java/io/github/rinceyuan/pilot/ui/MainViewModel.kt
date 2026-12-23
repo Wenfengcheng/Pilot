@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
 import androidx.lifecycle.AndroidViewModel
@@ -22,6 +23,7 @@ import io.github.rinceyuan.pilot.data.BackgroundWorkItem
 import io.github.rinceyuan.pilot.data.ChatCompletionItem
 import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
 import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ConnectStepState
 import io.github.rinceyuan.pilot.data.ConnectionPhase
 import io.github.rinceyuan.pilot.data.DeviceCodeResponse
 import io.github.rinceyuan.pilot.data.EnvironmentInfo
@@ -50,6 +52,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -198,6 +202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val handle = network.networkHandle
             val prevHandle = activeNetworkHandle
             val wasOffline = _uiState.value.isNetworkOffline
+            Log.i(CONN_LOG_TAG, "network available handle=$handle prev=$prevHandle wasOffline=$wasOffline")
             activeNetworkHandle = handle
             if (wasOffline) {
                 _uiState.update { it.copy(isNetworkOffline = false) }
@@ -210,6 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         override fun onLost(network: Network) {
             val currentActive = connectivityManager?.activeNetwork
+            Log.i(CONN_LOG_TAG, "network lost handle=${network.networkHandle} active=${currentActive?.networkHandle}")
             if (currentActive == null || currentActive.networkHandle == network.networkHandle) {
                 if (connectivityManager?.activeNetwork == null) {
                     networkChangeJob?.cancel()
@@ -327,6 +333,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        io.github.rinceyuan.pilot.data.DebugLogRecorder.startIfDebug(application)
+        // Connection diagnostics: record every phase / error / history-state transition and every toast,
+        // so a reported "it showed an error" can be traced afterwards.
+        viewModelScope.launch {
+            liveState
+                .map { s ->
+                    ConnectionDiagSnapshot(
+                        phase = s.phase,
+                        errorMessage = s.errorMessage,
+                        sessionUri = s.sessionUri,
+                        activeStep = s.connectionProgress.steps.firstOrNull { it.state == ConnectStepState.ACTIVE }
+                            ?.let { "${it.label}: ${it.detail}" },
+                        historyNotSynced = s.isOversizedWithoutHistory,
+                        turnCount = s.turns.size
+                    )
+                }
+                .distinctUntilChanged { old, new -> old.copy(turnCount = 0) == new.copy(turnCount = 0) }
+                .collect { d ->
+                    Log.i(
+                        CONN_LOG_TAG,
+                        "state phase=${d.phase} session=${d.sessionUri} step=${d.activeStep} " +
+                            "historyNotSynced=${d.historyNotSynced} turns=${d.turnCount} error=${d.errorMessage}"
+                    )
+                }
+        }
+        viewModelScope.launch {
+            uiState.map { it.toastMessage }.distinctUntilChanged().collect { msg ->
+                if (!msg.isNullOrBlank()) Log.i(CONN_LOG_TAG, "toast: $msg")
+            }
+        }
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris())
         ahpClient.onOversizedChatDetected = { chatUri ->
             tokenStore.markOversizedChatUri(chatUri)
@@ -656,9 +692,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             err.contains("passive") ||
             isSessionNotFoundRpcError(err) ||
             err.contains("未找到该活跃会话")
-        if (isNonRetryable || autoReconnectJob?.isActive == true || autoReconnectAttempts >= 8) return
+        if (isNonRetryable || autoReconnectJob?.isActive == true || autoReconnectAttempts >= 8) {
+            Log.i(
+                CONN_LOG_TAG,
+                "auto-reconnect not scheduled (nonRetryable=$isNonRetryable, pending=${autoReconnectJob?.isActive == true}, " +
+                    "attempts=$autoReconnectAttempts): $err"
+            )
+            return
+        }
 
         val attempt = autoReconnectAttempts
+        Log.i(CONN_LOG_TAG, "auto-reconnect #${attempt + 1} scheduled for ${session.id}: $err")
         autoReconnectAttempts += 1
         val delayMs = when (attempt) {
             0 -> 1_200L
@@ -1170,7 +1214,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openSession(
         session: SessionSummary,
         forceReconnect: Boolean = false,
-        fromAutoReconnect: Boolean = false
+        fromAutoReconnect: Boolean = false,
+        reloadFullHistory: Boolean = false
     ) {
         val token = tokenStore.token ?: return
         pendingDeepLinkSessionId = null
@@ -1226,6 +1271,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val canAttachLive = session.isLiveCapable && matchingEnv != null &&
                 (session.state == "in_progress" || session.state == "idle")
+            Log.i(
+                CONN_LOG_TAG,
+                "openSession(${session.id} \"${session.displayTitle}\") force=$forceReconnect auto=$fromAutoReconnect " +
+                    "reloadFull=$reloadFullHistory state=${session.state} env=${matchingEnv?.id ?: "none"} " +
+                    "canAttachLive=$canAttachLive offline=${_uiState.value.isNetworkOffline}"
+            )
 
             try {
                 if (canAttachLive) {
@@ -1235,7 +1286,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sessionUri = session.ahpResourceUri!!,
                         fallbackTitle = session.displayTitle,
                         forceReconnect = forceReconnect,
-                        historyTaskId = session.taskId
+                        historyTaskId = session.taskId,
+                        reloadFullHistory = reloadFullHistory
                     )
                 } else if (!session.taskId.isNullOrBlank() && !fromAutoReconnect) {
                     ahpClient.loadHistoricalSession(
@@ -1253,6 +1305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SessionNotFoundOnHostException) {
+                Log.w(CONN_LOG_TAG, "openSession(${session.id}) session not found on host: ${e.message}", e)
                 autoReconnectJob?.cancel()
                 autoReconnectAttempts = 0
                 if (!session.taskId.isNullOrBlank()) {
@@ -1272,6 +1325,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(toastMessage = e.message ?: "宿主机上未找到该活跃会话") }
                 }
             } catch (e: ChatSnapshotTooLargeException) {
+                Log.w(CONN_LOG_TAG, "openSession(${session.id}) chat snapshot too large: ${e.message}", e)
                 autoReconnectJob?.cancel()
                 autoReconnectAttempts = 0
                 if (!session.taskId.isNullOrBlank()) {
@@ -1291,6 +1345,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(toastMessage = e.message ?: "会话实时快照超过 32MB 上限") }
                 }
             } catch (e: Exception) {
+                Log.w(
+                    CONN_LOG_TAG,
+                    "openSession(${session.id}) failed: ${e.javaClass.simpleName}: ${e.message} " +
+                        "(canAttachLive=$canAttachLive, auto=$fromAutoReconnect, attempts=$autoReconnectAttempts)",
+                    e
+                )
                 if (canAttachLive) {
                     // Clear stuck CONNECTING progress and surface ERROR/offline state before scheduling retry
                     ahpClient.failSessionTransition(e.message ?: "连接失败")
@@ -1496,7 +1556,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoReconnectAttempts = 0
         autoReconnectJob?.cancel()
         val session = _uiState.value.activeSessionSummary ?: return
-        openSession(session, forceReconnect = true)
+        // In the live-only "history not synced" state a fast resume would keep the empty history;
+        // the reload button / header refresh must fetch the full chat snapshot instead.
+        openSession(
+            session,
+            forceReconnect = true,
+            reloadFullHistory = liveState.value.isOversizedWithoutHistory
+        )
     }
 
     fun loadOlderTurns() {
@@ -1512,6 +1578,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppBackgrounded() {
+        Log.i(CONN_LOG_TAG, "app backgrounded")
         isAppInForeground = false
         lastBackgroundedAtMs = System.currentTimeMillis()
         if (!checkScreenInteractive() && !ahpSuspendedForScreenOff && screenOffSuspendJob?.isActive != true) {
@@ -1526,6 +1593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      *   so any OS-frozen half-open TCP socket surfaces Broken pipe immediately and auto-heals.
      */
     fun onAppResumed() {
+        Log.i(CONN_LOG_TAG, "app resumed (ahpSuspended=$ahpSuspendedForScreenOff, phase=${liveState.value.phase})")
         isAppInForeground = true
         isScreenInteractive = checkScreenInteractive()
         screenOffSuspendJob?.cancel()
@@ -2130,6 +2198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onScreenTurnedOff() {
+        Log.i(CONN_LOG_TAG, "screen off")
         isScreenInteractive = false
         screenOffSuspendJob?.cancel()
         screenOffSuspendJob = viewModelScope.launch {
@@ -2144,6 +2213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onScreenTurnedOn() {
+        Log.i(CONN_LOG_TAG, "screen on (ahpSuspended=$ahpSuspendedForScreenOff)")
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
         // Without a secure lock screen ACTION_USER_PRESENT may never fire; resume immediately in that case.
@@ -2154,6 +2224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onUserUnlockedDevice() {
+        Log.i(CONN_LOG_TAG, "user unlocked (ahpSuspended=$ahpSuspendedForScreenOff)")
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
         val token = tokenStore.token
@@ -2239,7 +2310,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (session.isLiveCapable && liveState.value.phase != ConnectionPhase.READ_ONLY_HISTORY) {
                         autoReconnectAttempts = 0
                         autoReconnectJob?.cancel()
-                        openSession(session, forceReconnect = true, fromAutoReconnect = true)
+                        // A new network may be fast enough for the full transcript that timed out before
+                        openSession(
+                            session,
+                            forceReconnect = true,
+                            fromAutoReconnect = true,
+                            reloadFullHistory = liveState.value.isOversizedWithoutHistory
+                        )
                     }
                 }
                 AppScreen.SESSIONS -> {
@@ -2282,6 +2359,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }
+
+private const val CONN_LOG_TAG = "PilotConn"
+
+private data class ConnectionDiagSnapshot(
+    val phase: ConnectionPhase,
+    val errorMessage: String?,
+    val sessionUri: String?,
+    val activeStep: String?,
+    val historyNotSynced: Boolean,
+    val turnCount: Int
+)
 
 private data class DashboardFetchResult(
     val envs: List<EnvironmentInfo>,
