@@ -730,6 +730,12 @@ fun AhpParser.mergeDeltaBypassTurns(
     currentStateTurns: List<ChatTurn>,
     preReconnectTurnIds: Set<String>
 ): List<ChatTurn> {
+    // Cloud history also contains the in-flight turn, but never as active. Keep the live copy of a
+    // still-running turn, or activeTurnId drops to null and the next send becomes a rejected turnStarted.
+    val activeLiveById = currentStateTurns.filter { it.isActive }.associateBy { it.id }
+    @Suppress("NAME_SHADOWING")
+    val historicalTurns = if (activeLiveById.isEmpty()) historicalTurns
+    else historicalTurns.map { activeLiveById[it.id] ?: it }
     val historicalIds = historicalTurns.mapTo(HashSet()) { it.id }
     val liveNewTurns = currentStateTurns.filter { it.id !in preReconnectTurnIds && it.id !in historicalIds }
     if (liveNewTurns.isEmpty() || historicalTurns.isEmpty()) {

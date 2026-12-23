@@ -29,6 +29,7 @@ import io.github.rinceyuan.pilot.data.DeviceCodeResponse
 import io.github.rinceyuan.pilot.data.EnvironmentInfo
 import io.github.rinceyuan.pilot.data.PendingImageAttachment
 import io.github.rinceyuan.pilot.data.RemoteResourceEntry
+import io.github.rinceyuan.pilot.data.PendingChatMessage
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.data.SessionSummary
 import io.github.rinceyuan.pilot.data.TokenStore
@@ -184,6 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
     private var isOpeningSession = false
+    private val userCancelledPendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var networkChangeJob: Job? = null
     private var screenOffSuspendJob: Job? = null
     private var autoReconnectAttempts = 0
@@ -516,6 +518,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (checkScreenInteractive()) {
                     refreshDashboard()
                 }
+            }
+        }
+
+        // Copilot CLI drops the chat's queued messages when a turn is cancelled; give them back to the user.
+        viewModelScope.launch {
+            var prevSessionUri: String? = null
+            var prevQueued: List<PendingChatMessage> = emptyList()
+            ahpClient.state.collect { live ->
+                val queued = live.pendingMessages.filter { it.kind == "queued" }
+                if (live.sessionUri == prevSessionUri && prevQueued.isNotEmpty()) {
+                    val removed = prevQueued.filter { p -> queued.none { it.id == p.id } && p.id !in userCancelledPendingIds }
+                    if (removed.isNotEmpty() && live.activeTurnId == null && live.turns.lastOrNull()?.state == "cancelled") {
+                        restoreDroppedQueuedMessages(live.sessionUri, removed)
+                    }
+                }
+                prevSessionUri = live.sessionUri
+                prevQueued = queued
             }
         }
 
@@ -1506,7 +1525,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelActiveTurn() {
         val sent = runCatching { ahpClient.cancelActiveTurn() }.getOrDefault(false)
         _uiState.update {
-            it.copy(toastMessage = if (sent) "已发送中断指令" else "当前没有正在执行的轮次")
+            // Copilot CLI only stops the turn once the running tool call returns (a long build can take minutes).
+            it.copy(toastMessage = if (sent) "已发送中断指令，宿主机会在当前命令结束后停止" else "当前没有正在执行的轮次")
+        }
+    }
+
+    private fun restoreDroppedQueuedMessages(sessionUri: String?, removed: List<PendingChatMessage>) {
+        viewModelScope.launch {
+            // A host that consumes the queue after cancelling starts a turn with the same text; skip those.
+            delay(2_000L)
+            val now = liveState.value
+            if (now.sessionUri != sessionUri) return@launch
+            val dropped = removed.filter { r ->
+                now.turns.none { it.userText.trim() == r.text.trim() } && now.pendingMessages.none { it.id == r.id }
+            }
+            if (dropped.isEmpty()) return@launch
+            val key = _uiState.value.activeSessionSummary?.id
+                ?: sessionUri?.removePrefix("ahp-session:/").orEmpty()
+            if (key.isBlank()) return@launch
+            Log.i(CONN_LOG_TAG, "restoring ${dropped.size} queued message(s) dropped by host after cancel")
+            val restored = dropped.joinToString("\n") { it.text }
+            _uiState.update { st ->
+                val existing = st.draftFor(key)
+                val merged = if (existing.isBlank()) restored else "$existing\n$restored"
+                st.copy(
+                    draftMessages = st.draftMessages + (key to merged),
+                    toastMessage = "中断后宿主机丢弃了 ${dropped.size} 条排队消息，已放回输入框"
+                )
+            }
         }
     }
 
@@ -1784,8 +1830,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val maxSide = 1280
                 val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
-                    ?: error("无法读取所选图片")
+                // inJustDecodeBounds always returns null; success is reported through outWidth/outHeight.
+                (resolver.openInputStream(uri) ?: error("无法读取所选图片")).use {
+                    BitmapFactory.decodeStream(it, null, boundsOpts)
+                }
+                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) error("图片格式不受支持")
                 var sampleSize = 1
                 if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
                     while (boundsOpts.outWidth / (sampleSize * 2) >= maxSide &&
@@ -1931,6 +1980,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelPendingMessage(id: String, kind: String = "queued") {
+        userCancelledPendingIds += id
         val ok = runCatching { ahpClient.cancelPendingMessage(id, kind) }.getOrDefault(false)
         if (!ok) {
             _uiState.update { it.copy(toastMessage = "连接已断开，取消排队未发送") }

@@ -6,6 +6,7 @@ import io.github.rinceyuan.pilot.data.SessionSummary
 import io.github.rinceyuan.pilot.data.TokenStore
 import io.github.rinceyuan.pilot.network.ActiveTasksSummary
 import io.github.rinceyuan.pilot.network.AhpParser
+import io.github.rinceyuan.pilot.network.mergeDeltaBypassTurns
 import io.github.rinceyuan.pilot.network.reduceAction
 import io.github.rinceyuan.pilot.network.resolveModelSelectionFromTurns
 import io.github.rinceyuan.pilot.data.SessionAttention
@@ -318,6 +319,20 @@ class ContextTierAndSessionFilterTest {
             attentionSessions = mapOf("done" to SessionAttention.COMPLETED, "todo" to SessionAttention.NEEDS_ATTENTION)
         )
         assertEquals(listOf("todo", "done", "p", "x"), state.filteredSessions.map { it.id })
+    }
+
+    @Test
+    fun historyBackfillKeepsRunningTurnActive() {
+        val done = ChatTurn(id = "t1", userText = "a", state = "completed")
+        val running = ChatTurn(id = "t2", userText = "b", isActive = true)
+        val cloudCopyOfRunning = ChatTurn(id = "t2", userText = "b", isActive = false)
+        val merged = AhpParser.mergeDeltaBypassTurns(
+            historicalTurns = listOf(done, cloudCopyOfRunning),
+            currentStateTurns = listOf(done, running),
+            preReconnectTurnIds = emptySet()
+        )
+        assertEquals(listOf("t1", "t2"), merged.map { it.id })
+        assertTrue(merged.last().isActive)
     }
 
     @Test
