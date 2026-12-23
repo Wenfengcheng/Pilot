@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
                         state = uiState,
                         defaultDirectory = liveState.defaultDirectory,
                         remoteProjects = liveState.remoteProjects,
+                        availableModels = liveState.availableModels,
                         hostActiveSessionUris = liveState.hostActiveSessionUris,
                         onRefresh = { vm.refreshDashboard(forceHostDiscovery = true) },
                         onSelectFilter = vm::setFilter,

@@ -1614,7 +1614,10 @@ suspend fun AhpSessionClient.createAndAttachSession(
     token: String,
     env: EnvironmentInfo,
     workingDirectory: String? = null,
-    mode: String? = "autopilot"
+    mode: String? = "interactive",
+    modelId: String? = null,
+    reasoningEffort: String? = null,
+    contextTier: String? = null
 ): String {
     unsubscribeCurrent()
     val canHotSwitch = webSocket != null && connectedEnvId == env.id
@@ -1647,16 +1650,35 @@ suspend fun AhpSessionClient.createAndAttachSession(
         if (normalizedUri != null) {
             put("workingDirectories", buildJsonArray { add(JsonPrimitive(normalizedUri)) })
         }
-        putJsonObject("config") {
-            put("remoteSession", "on")
-            if (!mode.isNullOrBlank()) {
-                put("mode", mode)
-            }
-        }
+        put("config", buildCreateSessionConfig(mode))
     }
     rpcCall("createSession", params)
     attachToSession(token, env, sessionUri, "新远程会话", preserveProgress = true)
+    val cleanModelId = modelId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
+    if (cleanModelId != null) {
+        selectModel(cleanModelId)
+    }
+    val cleanEffort = reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanEffort != null) {
+        selectReasoningEffort(cleanEffort)
+    }
+    val cleanTier = contextTier?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanTier != null) {
+        selectContextTier(cleanTier)
+    }
     return sessionUri
+}
+
+internal fun buildCreateSessionConfig(mode: String?): JsonObject = buildJsonObject {
+    put("remoteSession", "on")
+    val cleanMode = mode?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanMode != null) {
+        put("mode", cleanMode)
+        // Ensure plan mode defaults to manual confirmation rather than auto-proceeding.
+        if (cleanMode == "plan") {
+            put("approvalMode", "ask")
+        }
+    }
 }
 
 /**
