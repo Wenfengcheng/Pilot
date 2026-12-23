@@ -183,6 +183,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var attachJob: Job? = null
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
+    private var isOpeningSession = false
     private var networkChangeJob: Job? = null
     private var screenOffSuspendJob: Job? = null
     private var autoReconnectAttempts = 0
@@ -611,7 +612,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         autoReconnectJob?.cancel()
                     }
                     ConnectionPhase.ERROR, ConnectionPhase.DISCONNECTED -> {
-                        if (attachJob?.isActive != true) {
+                        // openSession switches to CHAT before launching its attach job; the stale phase seen in
+                        // that window belongs to the previous connection and must not burn a retry.
+                        if (!isOpeningSession && attachJob?.isActive != true) {
                             maybeScheduleAutoReconnect(activeSession, live.errorMessage)
                         }
                     }
@@ -1254,6 +1257,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         probeJob?.cancel()
         prewarmJob?.cancel()
+        isOpeningSession = true
         _uiState.update {
             it.copy(
                 screen = AppScreen.CHAT,
@@ -1266,6 +1270,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         attachJob?.cancel()
+        isOpeningSession = false
         attachJob = viewModelScope.launch {
             // Refresh environments when missing/offline/lacking HPKE keys, or on forceReconnect unless
             // we already have a cached online host + AWPS native resume token (avoids an extra REST RTT on handoff).
@@ -2257,6 +2262,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onScreenTurnedOff() {
+        // onAppBackgrounded and ACTION_SCREEN_OFF usually arrive together; handle the pair once.
+        if (!isScreenInteractive && (ahpSuspendedForScreenOff || screenOffSuspendJob?.isActive == true)) return
         Log.i(CONN_LOG_TAG, "screen off")
         isScreenInteractive = false
         screenOffSuspendJob?.cancel()
@@ -2304,9 +2311,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             autoReconnectAttempts = 0
             autoReconnectJob?.cancel()
             openSession(session, forceReconnect = true, fromAutoReconnect = true)
-        } else if (!isAppInForeground) {
-            refreshDashboard(forceHostDiscovery = false)
         }
+        // On the session list nothing is visible while backgrounded and TaskFeed already delivers
+        // completion/attention updates; onAppResumed refreshes once the user actually opens the app.
     }
 
     /**

@@ -590,10 +590,19 @@ class AhpSessionClient(
         val uri = s.sessionUri?.takeIf { it.isNotBlank() } ?: return
         if (s.phase == ConnectionPhase.READ_ONLY_HISTORY) return
         if (s.turns.isEmpty() && s.phase != ConnectionPhase.CONNECTED) return
+        // lastSeenServerSeq is per socket, and the socket may already belong to another host (session-list
+        // prewarm, a re-attach in progress). Only trust it while this exact session is the live subscription.
+        val sub = lastSubscription
+        val seqTrusted = s.phase == ConnectionPhase.CONNECTED && !s.isOversizedWithoutHistory &&
+            sub != null && sub.sessionUri == uri && sub.envId == connectedEnvId
+        val existing = synchronized(sessionSnapshotCacheLock) { sessionSnapshotCache[uri] }
+        // Never replace a replayable (turns, seq) pair with an untrusted one; that forces a full snapshot.
+        if (!seqTrusted && existing != null && existing.lastServerSeq > 0L) return
+        val cacheEnvId = if (seqTrusted) sub!!.envId else connectedEnvId ?: lastReconnectEnvId
         val snapshot = CachedSessionSnapshot(
             sessionUri = uri,
             chatUri = s.chatUri ?: currentChatUri,
-            envId = connectedEnvId ?: lastReconnectEnvId,
+            envId = cacheEnvId,
             environmentName = s.environmentName,
             sessionTitle = s.sessionTitle,
             workingDirectory = s.workingDirectory,
@@ -615,11 +624,7 @@ class AhpSessionClient(
             changesets = s.changesets,
             mcpServers = s.mcpServers,
             isOversizedWithoutHistory = s.isOversizedWithoutHistory,
-            lastServerSeq = if (s.phase == ConnectionPhase.CONNECTED && !s.isOversizedWithoutHistory) {
-                lastSeenServerSeq.get()
-            } else {
-                0L
-            }
+            lastServerSeq = if (seqTrusted) lastSeenServerSeq.get() else 0L
         )
         synchronized(sessionSnapshotCacheLock) {
             sessionSnapshotCache[uri] = snapshot

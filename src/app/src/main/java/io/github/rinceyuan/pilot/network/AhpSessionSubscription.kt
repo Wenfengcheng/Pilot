@@ -1212,6 +1212,18 @@ suspend fun AhpSessionClient.attachToSession(
         "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
     } else null
 
+    // The AWPS fast resume above only remembers the last host's client id. Switching back to a host we
+    // left earlier lands here with a brand-new socket; host serverSeq survives reconnects, so replay just
+    // the missed actions on top of the cached transcript before falling back to a full chat snapshot.
+    if (!canTryHotIncremental && !reloadFullHistory && cachedTarget?.canIncrementalReplayFor(env.id) == true) {
+        val replayed = tryHotIncrementalReplay(token, env, cachedTarget, passiveWarning)
+        Log.i("AhpClient", "Cold-socket incremental replay for $sessionUri from seq=${cachedTarget.lastServerSeq}: $replayed")
+        if (replayed) {
+            ensureOversizedHistoryBackfill(token, sessionUri, cachedTarget.chatUri!!, historyTaskId)
+            return
+        }
+    }
+
     advanceStep("订阅会话状态")
 
     try {
@@ -1772,6 +1784,16 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
     val chatUri = cached.chatUri?.takeIf { it.isNotBlank() } ?: return false
     val activeClientId = lastReconnectClientId?.takeIf { it.isNotBlank() } ?: return false
     if (webSocket == null || connectedEnvId != env.id || cached.lastServerSeq <= 0L) return false
+
+    // Replay starts at the cached seq, so the base turns must be exactly the cached ones.
+    _state.update { prev ->
+        if (prev.sessionUri == cached.sessionUri && prev.turns == cached.turns) prev
+        else prev.withRestoredSnapshot(
+            cached = cached,
+            phase = ConnectionPhase.CONNECTING,
+            connectionProgress = prev.connectionProgress
+        )
+    }
 
     return try {
         advanceStep("补齐增量状态", "增量同步离线期间变更...")
