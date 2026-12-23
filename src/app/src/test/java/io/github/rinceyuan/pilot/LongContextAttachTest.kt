@@ -126,5 +126,10 @@ class LongContextAttachTest {
         assertEquals(sent + max, nextChunkAwareDeadline(sent, sent + 85_000L, idle, max, currentDeadline = sent + 80_000L))
         // Feature disabled for ordinary RPCs
         assertNull(nextChunkAwareDeadline(sent, sent + 5_000L, idle, maxWhileStreamingMs = 0L, currentDeadline = sent + idle))
+        // Wider gap between chunks once streaming: a 15s gap no longer aborts the transfer
+        assertEquals(
+            sent + 30_000L + 20_000L,
+            nextChunkAwareDeadline(sent, sent + 30_000L, idle, max, currentDeadline = sent + 22_000L, chunkGapMs = 20_000L)
+        )
     }
 }

@@ -871,7 +871,8 @@ class AhpSessionClient(
                 lastChunkAtMs = lastChunkAtMs,
                 idleTimeoutMs = idleTimeoutMs,
                 maxWhileStreamingMs = maxWhileStreamingMs,
-                currentDeadline = deadline
+                currentDeadline = deadline,
+                chunkGapMs = maxOf(idleTimeoutMs, STREAMING_CHUNK_GAP_MS)
             ) ?: return null
         }
     }
@@ -1583,5 +1584,6 @@ class AhpSessionClient(
         internal const val MAX_CACHED_TURNS_PER_SESSION = 80
         internal const val MAX_CACHED_SNAPSHOT_TOTAL_BYTES = 8L * 1024 * 1024
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
+        internal const val STREAMING_CHUNK_GAP_MS = 20_000L
     }
 }

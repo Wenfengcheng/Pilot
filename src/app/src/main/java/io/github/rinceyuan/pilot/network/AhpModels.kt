@@ -329,17 +329,19 @@ internal fun enforceSnapshotCacheByteBudget(cache: LinkedHashMap<String, CachedS
  * Deadline extension for a chunked RPC response. Returns the new deadline when chunks arrived after the
  * request and the last one is recent enough, or null when the wait should end with a timeout.
  * Before any chunk arrives the plain [idleTimeoutMs] applies, so slow snapshot generation still fails fast.
+ * Once chunks flow, each new chunk allows [chunkGapMs] more (device trace: ~10 s gaps at ~85 KB/s).
  */
 internal fun nextChunkAwareDeadline(
     sentAtMs: Long,
     lastChunkAtMs: Long,
     idleTimeoutMs: Long,
     maxWhileStreamingMs: Long,
-    currentDeadline: Long
+    currentDeadline: Long,
+    chunkGapMs: Long = idleTimeoutMs
 ): Long? {
     if (maxWhileStreamingMs <= idleTimeoutMs) return null
     if (lastChunkAtMs <= sentAtMs) return null
-    val extended = minOf(lastChunkAtMs + idleTimeoutMs, sentAtMs + maxWhileStreamingMs)
+    val extended = minOf(lastChunkAtMs + chunkGapMs, sentAtMs + maxWhileStreamingMs)
     return extended.takeIf { it > currentDeadline }
 }
 

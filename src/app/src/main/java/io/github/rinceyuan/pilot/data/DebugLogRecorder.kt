@@ -38,19 +38,17 @@ object DebugLogRecorder {
             val proc = ProcessBuilder("logcat", "-v", "threadtime", "--pid=$pid", "-T", "1")
                 .redirectErrorStream(true)
                 .start()
-            proc.inputStream.bufferedReader().useLines { lines ->
+            proc.inputStream.bufferedReader().use { reader ->
                 var out = java.io.FileOutputStream(current, true).bufferedWriter()
                 var written = current.length()
-                var sinceFlush = 0
-                for (line in lines) {
+                while (true) {
+                    val line = reader.readLine() ?: break
                     if (isNoise(line)) continue
                     out.write(line)
                     out.newLine()
                     written += line.length + 1
-                    if (++sinceFlush >= 20 || line.contains(" W ") || line.contains(" E ")) {
-                        out.flush()
-                        sinceFlush = 0
-                    }
+                    // Flush whenever logcat has nothing more queued so the latest lines are always on disk
+                    if (!reader.ready()) out.flush()
                     if (written >= MAX_FILE_BYTES) {
                         out.close()
                         rotate(dir)
