@@ -569,7 +569,7 @@ class CopilotIslandService : Service() {
                 SessionAttention.NEEDS_ATTENTION ->
                     "${hostPrefix}待处理 · $cleanTitle" to "宿主机上的 Copilot 会话正在等待你的审批或回复 · 点击直达"
                 SessionAttention.COMPLETED ->
-                    "${hostPrefix}已完成 · $cleanTitle" to "后台会话已完成回复 · 点击直达查看结果"
+                    "${hostPrefix}已完成 · $cleanTitle" to "后台会话已完成运行 · 点击直达"
             }
 
             val builder = Notification.Builder(appCtx, channelId)
