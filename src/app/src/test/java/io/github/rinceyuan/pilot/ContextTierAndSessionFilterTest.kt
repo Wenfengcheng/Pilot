@@ -251,6 +251,33 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun onlyResumableErrorTurnsCanBeResumed() {
+        fun errorAction(resumable: Boolean?) = Json.parseToJsonElement(
+            """{"type":"chat/turnError","turnId":"t1","part":{"kind":"error","error":{"message":"boom"}${
+                if (resumable != null) ",\"resumable\":$resumable" else ""
+            }}}"""
+        ).jsonObject
+        val started = listOf(ChatTurn(id = "t1", isActive = true))
+
+        assertTrue(AhpParser.reduceAction(started, errorAction(true)).single().isResumable)
+        assertFalse(AhpParser.reduceAction(started, errorAction(null)).single().isResumable)
+
+        val cancelled = AhpParser.reduceAction(
+            started,
+            Json.parseToJsonElement("""{"type":"chat/turnCancelled","turnId":"t1"}""").jsonObject
+        ).single()
+        assertFalse(cancelled.isResumable)
+
+        val snapshotTurn = AhpParser.parseTurn(
+            Json.parseToJsonElement(
+                """{"id":"t2","state":"error","responseParts":[{"kind":"error","resumable":true,"error":{"message":"x"}}]}"""
+            ).jsonObject,
+            isActive = false
+        )
+        assertTrue(snapshotTurn.isResumable)
+    }
+
+    @Test
     fun filterParsesOffsetTimestamps() {
         val inWindow = SessionSummary(
             id = "s-offset",

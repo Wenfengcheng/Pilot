@@ -464,6 +464,10 @@ object AhpParser {
 
         val partsArr = (obj["responseParts"] as? JsonArray) ?: (obj["parts"] as? JsonArray)
         val parts = partsArr?.mapNotNull { (it as? JsonObject)?.let(::parsePart) }.orEmpty()
+        val lastRawPart = partsArr?.lastOrNull() as? JsonObject
+        val isResumable = state == "error" &&
+            lastRawPart?.get("kind")?.jsonPrimitive?.contentOrNull == "error" &&
+            lastRawPart["resumable"]?.jsonPrimitive?.booleanOrNull == true
 
         return ChatTurn(
             id = id,
@@ -478,7 +482,8 @@ object AhpParser {
             state = state,
             durationMs = duration,
             isInternal = isInternal,
-            attachmentLabels = attachmentLabels
+            attachmentLabels = attachmentLabels,
+            isResumable = isResumable
         )
     }
 

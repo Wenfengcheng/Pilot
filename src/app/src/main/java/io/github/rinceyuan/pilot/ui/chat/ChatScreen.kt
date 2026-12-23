@@ -1796,7 +1796,8 @@ fun ChatScreen(
                             val canResume = turn.id == lastTurnId &&
                                 !turn.isActive &&
                                 isLiveConnected &&
-                                (turn.state == "cancelled" || turn.state == "error")
+                                turn.state == "error" &&
+                                turn.isResumable
                             TurnItem(
                                 turn = turn,
                                 isLandscape = isLandscape,

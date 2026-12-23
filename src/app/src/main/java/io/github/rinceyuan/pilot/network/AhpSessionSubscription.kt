@@ -728,28 +728,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             activeHistoryBackfillChatUri = chatUri
             activeHistoryBackfillJob = backfillScope.launch {
                 try {
-                    var historicalTurns = historyDeferred.await()
-                    var hostNextCursor: String? = null
+                    val historicalTurns = historyDeferred.await()
                     if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
-                    if (historicalTurns.isEmpty() && _state.value.turns.isEmpty()) {
-                        val hostFetch = runCatchingActive {
-                            val res = rpcCall(
-                                "fetchTurns",
-                                buildJsonObject {
-                                    put("channel", chatUri)
-                                },
-                                timeoutMs = 8_000
-                            ).jsonObject
-                            val fetched = AhpParser.parseChatSnapshot(res)
-                            val nextCur = res["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-                                ?: res["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-                            fetched to nextCur
-                        }.getOrNull()
-                        if (hostFetch != null && hostFetch.first.isNotEmpty()) {
-                            historicalTurns = hostFetch.first
-                            hostNextCursor = hostFetch.second
-                        }
-                    }
                     if (historicalTurns.isNotEmpty()) {
                         backfilledHistoryChatUri = chatUri
                     }
@@ -777,7 +757,6 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                         )
                         s.copy(
                             turns = merged,
-                            turnsNextCursor = hostNextCursor ?: s.turnsNextCursor,
                             selectedModelId = resolved.modelId,
                             selectedReasoningEffort = resolved.reasoningEffort,
                             selectedContextTier = resolved.contextTier,
@@ -1007,30 +986,10 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
     }
     activeHistoryBackfillJob = backfillScope.launch {
         try {
-            var historicalTurns = runCatchingActive { api.fetchHistoricalTaskTurns(token, taskId) }
+            val historicalTurns = runCatchingActive { api.fetchHistoricalTaskTurns(token, taskId) }
                 .onFailure { Log.w("AhpClient", "Post-reconnect cloud history backfill failed for taskId=$taskId: ${it.message}") }
                 .getOrDefault(emptyList())
-            var hostNextCursor: String? = null
             if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
-            if (historicalTurns.isEmpty() && _state.value.turns.isEmpty()) {
-                val hostFetch = runCatchingActive {
-                    val res = rpcCall(
-                        "fetchTurns",
-                        buildJsonObject {
-                            put("channel", chatUri)
-                        },
-                        timeoutMs = 8_000
-                    ).jsonObject
-                    val fetched = AhpParser.parseChatSnapshot(res)
-                    val nextCur = res["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-                        ?: res["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-                    fetched to nextCur
-                }.getOrNull()
-                if (hostFetch != null && hostFetch.first.isNotEmpty()) {
-                    historicalTurns = hostFetch.first
-                    hostNextCursor = hostFetch.second
-                }
-            }
             if (historicalTurns.isNotEmpty()) {
                 backfilledHistoryChatUri = chatUri
             }
@@ -1058,7 +1017,6 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                 )
                 s.copy(
                     turns = merged,
-                    turnsNextCursor = hostNextCursor ?: s.turnsNextCursor,
                     selectedModelId = resolved.modelId,
                     selectedReasoningEffort = resolved.reasoningEffort,
                     selectedContextTier = resolved.contextTier,
@@ -1328,8 +1286,9 @@ suspend fun AhpSessionClient.attachToSession(
             val resp = rpcCall(
                 "subscribe",
                 buildChatSubscribeParams(chatUri, maxTurns = INITIAL_CHAT_MAX_TURNS),
-                timeoutMs = CHAT_SUBSCRIBE_TIMEOUT_MS,
-                maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS
+                // An explicit "reload history" tap is worth a longer wait than an automatic attach.
+                timeoutMs = if (reloadFullHistory) RELOAD_CHAT_SUBSCRIBE_TIMEOUT_MS else CHAT_SUBSCRIBE_TIMEOUT_MS,
+                maxWhileStreamingMs = if (reloadFullHistory) RELOAD_CHAT_SUBSCRIBE_MAX_STREAMING_MS else CHAT_SUBSCRIBE_MAX_STREAMING_MS
             ).jsonObject
             val receivedChunks = if (lastAssembledAtMs >= chatSubscribeSentAtMs) lastAssembledChunkTotal else 1
             if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS && chatUri !in historyUnavailableChatUris) {
@@ -1692,6 +1651,8 @@ suspend fun AhpSessionClient.discoverHostSessions(token: String, env: Environmen
 internal const val INITIAL_CHAT_MAX_TURNS = 20
 internal const val FAST_RECONNECT_CHAT_MAX_TURNS = 10
 internal const val CHAT_SUBSCRIBE_TIMEOUT_MS = 12_000L
+internal const val RELOAD_CHAT_SUBSCRIBE_TIMEOUT_MS = 45_000L
+internal const val RELOAD_CHAT_SUBSCRIBE_MAX_STREAMING_MS = 180_000L
 /**
  * The session snapshot (~200 KB, one frame) is mandatory for every attach path, including delta replay;
  * on a ~13 KB/s link it took 17 s, so the generic 20 s RPC timeout left almost no margin.

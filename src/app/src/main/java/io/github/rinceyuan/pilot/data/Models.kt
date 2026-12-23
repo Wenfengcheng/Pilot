@@ -395,7 +395,9 @@ data class ChatTurn(
     val state: String? = null,
     val durationMs: Long? = null,
     val isInternal: Boolean = false,
-    val attachmentLabels: List<String> = emptyList()
+    val attachmentLabels: List<String> = emptyList(),
+    /** AHP 0.9+: the turn stopped at an error part the host marked `resumable` (chat/turnResume allowed). */
+    val isResumable: Boolean = false
 )
 
 enum class ConnectionPhase {

@@ -583,7 +583,7 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
         "chat/turnResume" -> {
             val id = turnId ?: turns.lastOrNull()?.id ?: return turns
             updateTurn(turns, id) { turn ->
-                turn.copy(isActive = true, state = null)
+                turn.copy(isActive = true, state = null, isResumable = false)
             }
         }
 
@@ -633,7 +633,8 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                     isActive = false,
                     state = finalState,
                     durationMs = duration ?: turn.durationMs,
-                    parts = newParts
+                    parts = newParts,
+                    isResumable = isErrorAction && partObj?.get("resumable")?.jsonPrimitive?.booleanOrNull == true
                 )
             }
         }
