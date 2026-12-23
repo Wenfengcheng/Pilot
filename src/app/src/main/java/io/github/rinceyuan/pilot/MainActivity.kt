@@ -14,7 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -57,9 +57,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             PilotTheme {
                 val vm: MainViewModel = viewModel()
-                val uiState by vm.uiState.collectAsState()
-                val liveState by vm.liveState.collectAsState()
-                val pendingTargetSessionId by deepLinkSessionId.collectAsState()
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                val liveState by vm.liveState.collectAsStateWithLifecycle()
+                val pendingTargetSessionId by deepLinkSessionId.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 LaunchedEffect(pendingTargetSessionId) {

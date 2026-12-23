@@ -245,7 +245,9 @@ class AhpSessionClient(
         stopAhpKeepAliveTimer()
         val effectiveTimeoutMs = keepAliveTimeoutMs.takeIf { it > 0L } ?: 60_000L
         lastKeepAliveTimeoutMs = effectiveTimeoutMs
-        val intervalMs = (effectiveTimeoutMs / 2L).coerceIn(15_000L, 60_000L)
+        // OkHttp's 45s WebSocket ping already keeps NAT/relay paths alive and detects dead sockets;
+        // this app-level ping only has to beat the host's session timeout (typically 15 min).
+        val intervalMs = (effectiveTimeoutMs / 3L).coerceIn(15_000L, AHP_KEEPALIVE_MAX_INTERVAL_MS)
         val timer = java.util.Timer("ahp-keepalive", true)
         // Use fixed-delay schedule() instead of scheduleAtFixedRate() to avoid burst catch-up pings after Android Doze/cache wakeups
         timer.schedule(object : java.util.TimerTask() {
@@ -593,6 +595,7 @@ class AhpSessionClient(
         )
         synchronized(sessionSnapshotCacheLock) {
             sessionSnapshotCache[uri] = snapshot
+            enforceSnapshotCacheByteBudget(sessionSnapshotCache, MAX_CACHED_SNAPSHOT_TOTAL_BYTES)
         }
     }
 
@@ -1280,7 +1283,9 @@ class AhpSessionClient(
                 "session/workingDirectoryReplaced"
             )
         ) {
-            Log.d("AhpClient", "action[$actionType] keys=${action.keys} payload=${action.toString().take(360)}")
+            if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) {
+                Log.d("AhpClient", "action[$actionType] keys=${action.keys} payload=${action.toString().take(360)}")
+            }
         }
 
         if (channel == currentChatUri) {
@@ -1505,5 +1510,7 @@ class AhpSessionClient(
     companion object {
         internal const val MAX_CACHED_SESSION_SNAPSHOTS = 8
         internal const val MAX_CACHED_TURNS_PER_SESSION = 80
+        internal const val MAX_CACHED_SNAPSHOT_TOTAL_BYTES = 8L * 1024 * 1024
+        internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
     }
 }

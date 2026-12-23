@@ -101,17 +101,24 @@ class TokenStore internal constructor(
     ) {
         // Strip HPKE public keys from cold-start cache so live attach always uses fresh keys
         val compactEnvs = environments.map { it.copy(encryptionKeys = emptyList()) }
-        val snapshot = DashboardSnapshot(
+        val content = DashboardSnapshot(
             environments = compactEnvs,
             sessions = sessions.take(60),
             pinnedTaskIds = pinnedTaskIds,
-            savedAtEpochMs = System.currentTimeMillis()
+            savedAtEpochMs = 0L
         )
         runCatching {
-            val encoded = snapshotJson.encodeToString(snapshot)
+            // Skip the disk write when nothing visible changed since the last save
+            val fingerprint = snapshotJson.encodeToString(content).hashCode()
+            if (fingerprint == lastDashboardSnapshotFingerprint) return@runCatching
+            val encoded = snapshotJson.encodeToString(content.copy(savedAtEpochMs = System.currentTimeMillis()))
             prefs.edit { putString(KEY_DASHBOARD_SNAPSHOT, encoded) }
+            lastDashboardSnapshotFingerprint = fingerprint
         }
     }
+
+    @Volatile
+    private var lastDashboardSnapshotFingerprint: Int? = null
 
     fun getDisposedSessions(): Map<String, String> {
         val raw = prefs.getString("disposed_sessions", null).orEmpty()
@@ -269,6 +276,7 @@ class TokenStore internal constructor(
     }
 
     fun clearCacheOnly() {
+        lastDashboardSnapshotFingerprint = null
         prefs.edit {
             remove(KEY_DASHBOARD_SNAPSHOT)
             remove(KEY_OVERSIZED_CHAT_URIS)
@@ -314,6 +322,7 @@ class TokenStore internal constructor(
     }
 
     fun clear() {
+        lastDashboardSnapshotFingerprint = null
         prefs.edit { clear() }
     }
 

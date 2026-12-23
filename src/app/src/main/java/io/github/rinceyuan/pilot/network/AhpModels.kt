@@ -290,8 +290,40 @@ internal data class CachedSessionSnapshot(
     val changesets: List<ChangesetDescriptor>,
     val mcpServers: List<McpServerInfo>,
     val isOversizedWithoutHistory: Boolean,
-    val cachedAtMs: Long = System.currentTimeMillis()
+    val cachedAtMs: Long = System.currentTimeMillis(),
+    val estimatedBytes: Long = estimateTurnsBytes(turns)
 )
+
+/** Rough UTF-16 heap footprint of the text carried by [turns]; used to bound the snapshot cache. */
+internal fun estimateTurnsBytes(turns: List<ChatTurn>): Long {
+    var chars = 0L
+    for (turn in turns) {
+        chars += turn.userText.length
+        for (part in turn.parts) {
+            chars += when (part) {
+                is ChatPart.Markdown -> part.content.length
+                is ChatPart.Reasoning -> part.content.length
+                is ChatPart.ToolCall -> part.input.length + part.output.length +
+                    part.inlineDiff.length + part.subagentSummary.length
+                is ChatPart.InputRequest -> 256
+            }.toLong()
+        }
+    }
+    return chars * 2
+}
+
+/**
+ * Evicts least-recently-used snapshots (iteration order of an access-ordered map) until the total
+ * estimated size fits [maxBytes]. The most recent entry is always kept.
+ */
+internal fun enforceSnapshotCacheByteBudget(cache: LinkedHashMap<String, CachedSessionSnapshot>, maxBytes: Long) {
+    var total = cache.values.sumOf { it.estimatedBytes }
+    val it = cache.entries.iterator()
+    while (total > maxBytes && cache.size > 1 && it.hasNext()) {
+        total -= it.next().value.estimatedBytes
+        it.remove()
+    }
+}
 
 data class HostStatusEvent(
     val environmentId: String,

@@ -219,12 +219,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+    private val memoryCallbacks = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            // Cached session snapshots are only a fast-switch convenience; drop them when the system is
+            // under memory pressure or the process is cached in the background.
+            if (shouldDropSnapshotCacheOnTrim(level)) {
+                ahpClient.clearSessionSnapshotCache()
+            }
+        }
+
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+            ahpClient.clearSessionSnapshotCache()
+        }
+    }
     private val liveTitleCache = mutableMapOf<String, String>()
     private val discoveredHostSessions = mutableMapOf<String, List<SessionSummary>>()
     private val hydratedCloudSessionCache = mutableMapOf<String, SessionSummary>()
     private val hydratedCloudLookupAtMs = mutableMapOf<String, Long>()
     private var lastCloudSessions: List<SessionSummary> = emptyList()
     private val lastHostDiscoveryAtMs = mutableMapOf<String, Long>()
+    @Volatile
+    private var lastDashboardRefreshAtMs = 0L
     private val attentionLock = Any()
     private val lastObservedSessionStates = mutableMapOf<String, String>()
     @Volatile
@@ -345,6 +363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connectivityManager?.registerDefaultNetworkCallback(defaultNetworkCallback)
             networkCallbackRegistered = true
         }
+        application.registerComponentCallbacks(memoryCallbacks)
         CopilotIslandService.approvalActionHandler = { turnId, toolCallId, approved ->
             viewModelScope.launch {
                 confirmToolCall(turnId, toolCallId, approved)
@@ -419,9 +438,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 feedDebounceJob?.cancel()
                 feedDebounceJob = viewModelScope.launch {
                     delay(900L)
-                    if (checkScreenInteractive()) {
-                        refreshDashboard()
+                    if (!checkScreenInteractive()) return@launch
+                    // In chat the feed event above already patched the list state; only do a full REST
+                    // refresh occasionally so a busy host does not trigger 4 requests per event.
+                    val sinceLast = System.currentTimeMillis() - lastDashboardRefreshAtMs
+                    if (_uiState.value.screen == AppScreen.CHAT && sinceLast < CHAT_FEED_REFRESH_MIN_INTERVAL_MS) {
+                        return@launch
                     }
+                    refreshDashboard()
                 }
             }
         }
@@ -430,6 +454,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             ahpClient.hostStatusEvents.collect { evt ->
                 val newStatus = if (evt.isOnline) "online" else "offline"
+                if (evt.isOnline) {
+                    // A host that just came online must be re-probed on the next refresh despite the cooldown
+                    lastHostDiscoveryAtMs.remove(evt.environmentId)
+                }
                 _uiState.update { st ->
                     val updatedEnvs = st.environments.map { env ->
                         if (env.id == evt.environmentId) env.copy(status = newStatus) else env
@@ -943,6 +971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDashboard(forceHostDiscovery: Boolean = false) {
         val token = tokenStore.token ?: return
+        lastDashboardRefreshAtMs = System.currentTimeMillis()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingSessions = true, sessionsError = null) }
@@ -1022,7 +1051,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     for (host in onlineLocalHosts) {
                         val lastAt = lastHostDiscoveryAtMs[host.id] ?: 0L
                         val hasCache = discoveredHostSessions.containsKey(host.id)
-                        if (!forceHostDiscovery && hasCache && now - lastAt < 30_000L) continue
+                        // Each probe is a full tunnel + WebSocket + HPKE handshake; host online events and
+                        // pull-to-refresh bypass this cooldown, routine refreshes reuse the cached host list.
+                        if (!forceHostDiscovery && hasCache && now - lastAt < HOST_DISCOVERY_COOLDOWN_MS) continue
                         lastHostDiscoveryAtMs[host.id] = now
                         discoveryJobs += viewModelScope.launch {
                             val hostSessions = runCatchingActive {
@@ -2229,6 +2260,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { connectivityManager?.unregisterNetworkCallback(defaultNetworkCallback) }
             networkCallbackRegistered = false
         }
+        runCatching { getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks) }
         screenOffSuspendJob?.cancel()
         networkChangeJob?.cancel()
         CopilotIslandService.approvalActionHandler = null
@@ -2246,6 +2278,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
+        private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
+        private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }
 
@@ -2255,6 +2289,12 @@ private data class DashboardFetchResult(
     val pins: Set<String>,
     val activeTasks: ActiveTasksSummary?
 )
+
+@Suppress("DEPRECATION")
+internal fun shouldDropSnapshotCacheOnTrim(level: Int): Boolean =
+    level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+        level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+        level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
 internal fun isSessionLocallyRemoved(session: SessionSummary, removedKeys: Set<String>): Boolean {
     if (removedKeys.isEmpty()) return false
