@@ -506,7 +506,9 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
     passiveWarning: String?,
     historyTaskId: String? = null,
     reuseExistingConnection: Boolean = false,
-    isConfirmedOversized: Boolean = true
+    isConfirmedOversized: Boolean = true,
+    // True once a full chat/subscribe already failed: a live-only attach beats an endless retry loop.
+    acceptEmptyHistory: Boolean = false
 ): Boolean {
     if (prevSeq <= 0L) return false
 
@@ -612,41 +614,20 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         check(connectedEnvId == env.id) { "补齐历史期间实时连接已断开" }
 
         val expectedSub = Subscription(env.id, sessionUri, chatUri)
-        var initialHistory = quickHistory.orEmpty()
-        var initialNextCursor: String? = null
-        // When cloud history returned empty (e.g. HTTP 404 for host-only session), try host fetchTurns
-        // before giving up or self-healing a potentially stale oversizedChatUris cache entry.
+        val initialHistory = quickHistory.orEmpty()
+        // No host-side fallback here: per the AHP chat-channel spec `fetchTurns` needs the snapshot's
+        // turnsNextCursor (and replies via chat/turnsLoaded), which this path never receives.
         if (quickHistory != null && initialHistory.isEmpty() && _state.value.turns.isEmpty()) {
-            val hostFetch = runCatchingActive {
-                val res = rpcCall(
-                    "fetchTurns",
-                    buildJsonObject {
-                        put("channel", chatUri)
-                    },
-                    timeoutMs = 8_000
-                ).jsonObject
-                val fetched = AhpParser.parseChatSnapshot(res)
-                val nextCur = res["nextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-                    ?: res["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
-                fetched to nextCur
-            }.onFailure {
-                Log.d("AhpClient", "Host fetchTurns fallback unavailable for $chatUri: ${it.message}")
-            }.getOrNull()
-            if (hostFetch != null && hostFetch.first.isNotEmpty()) {
-                initialHistory = hostFetch.first
-                initialNextCursor = hostFetch.second
-                Log.i("AhpClient", "Host fetchTurns fallback recovered ${initialHistory.size} turns for $chatUri")
+            historyUnavailableChatUris.add(chatUri)
+            if (!isConfirmedOversized && !acceptEmptyHistory) {
+                Log.w(
+                    "AhpClient",
+                    "Lightweight attach for $chatUri has no cloud history; clearing bypass marks to retry normal chat/subscribe"
+                )
+                clearSnapshotBypassMarks(chatUri)
+                return false
             }
-        }
-        if (quickHistory != null && initialHistory.isEmpty() && _state.value.turns.isEmpty() && !isConfirmedOversized) {
-            Log.w(
-                "AhpClient",
-                "Cached oversized chat $chatUri yielded 0 cloud/host turns; clearing stale oversized mark to retry normal chat/subscribe"
-            )
-            if (oversizedChatUris.remove(chatUri)) {
-                onOversizedChatCleared?.invoke(chatUri)
-            }
-            return false
+            Log.w("AhpClient", "Lightweight attach for $chatUri continues live-only without history")
         }
         if (initialHistory.isNotEmpty()) {
             backfilledHistoryChatUri = chatUri
@@ -678,7 +659,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 sessionTitle = title,
                 workingDirectory = cwd,
                 turns = mergedTurns,
-                turnsNextCursor = initialNextCursor,
+                turnsNextCursor = null,
                 isLoadingOlderTurns = (quickHistory == null),
                 isOversizedWithoutHistory = (quickHistory != null && mergedTurns.isEmpty()),
                 pendingMessages = emptyList(),
@@ -844,7 +825,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 passiveWarning = passiveWarning,
                 historyTaskId = historyTaskId,
                 reuseExistingConnection = false,
-                isConfirmedOversized = isConfirmedOversized
+                isConfirmedOversized = isConfirmedOversized,
+                acceptEmptyHistory = acceptEmptyHistory
             )
         }
         return false
@@ -1345,7 +1327,7 @@ suspend fun AhpSessionClient.attachToSession(
                 maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS
             ).jsonObject
             val receivedChunks = if (lastAssembledAtMs >= chatSubscribeSentAtMs) lastAssembledChunkTotal else 1
-            if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS) {
+            if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS && chatUri !in historyUnavailableChatUris) {
                 // The host ignored view.turns and sent the whole transcript (compaction shrinks context
                 // tokens, not the transcript). Prefer delta-replay + cloud history next time.
                 Log.i("AhpClient", "chat/subscribe for $chatUri returned $receivedChunks chunks; marking as slow snapshot")
@@ -1386,7 +1368,8 @@ suspend fun AhpSessionClient.attachToSession(
                 passiveWarning = passiveWarning,
                 historyTaskId = historyTaskId,
                 reuseExistingConnection = false,
-                isConfirmedOversized = definitiveRelayDrop
+                isConfirmedOversized = definitiveRelayDrop,
+                acceptEmptyHistory = true
             )
             if (bypassed) {
                 recordSlowSnapshotBypass(chatUri, definitiveRelayDrop)

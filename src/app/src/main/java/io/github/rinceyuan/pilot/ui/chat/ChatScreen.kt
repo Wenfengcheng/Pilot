@@ -1699,7 +1699,7 @@ fun ChatScreen(
                                 color = GhColors.TextPrimary
                             )
                             Text(
-                                text = "该会话实时快照超出宿主机 32MB 上限，且云端暂无可回填的历史记录。你仍可直接发送指令，后续新消息会实时显示；也可在电脑端执行 /compact 精简会话。",
+                                text = "该会话历史记录较大，当前网络下未能及时传完（或超出宿主机 32MB 上限），且云端暂无可回填的历史记录。你仍可直接发送指令，后续新消息会实时显示；网络较好时可点下方按钮重新加载完整历史。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = GhColors.TextSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center

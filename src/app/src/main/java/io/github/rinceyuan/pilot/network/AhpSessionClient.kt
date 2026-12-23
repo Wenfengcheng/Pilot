@@ -178,6 +178,8 @@ class AhpSessionClient(
     internal var keepAliveTimer: java.util.Timer? = null
     internal val oversizedChatUris = ConcurrentHashMap.newKeySet<String>()
     internal val slowSnapshotChatUris = ConcurrentHashMap.newKeySet<String>()
+    /** Chats whose lightweight attach found no cloud history; routing them to delta replay only adds latency. */
+    internal val historyUnavailableChatUris = ConcurrentHashMap.newKeySet<String>()
     internal val snapshotTimeoutCounts = ConcurrentHashMap<String, Int>()
     internal val sessionSnapshotCacheLock = Any()
     internal val sessionSnapshotCache = object : LinkedHashMap<String, CachedSessionSnapshot>(16, 0.75f, true) {
@@ -212,6 +214,7 @@ class AhpSessionClient(
     fun clearOversizedChatUris() {
         oversizedChatUris.clear()
         slowSnapshotChatUris.clear()
+        historyUnavailableChatUris.clear()
         snapshotTimeoutCounts.clear()
     }
 
