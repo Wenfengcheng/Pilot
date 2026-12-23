@@ -742,16 +742,30 @@ object AhpParser {
 
     internal fun normalizeRemoteDirectoryPath(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (!trimmed.startsWith("file://", ignoreCase = true)) return trimmed
-        val decoded = runCatching {
-            java.net.URLDecoder.decode(trimmed.removePrefix("file://"), "UTF-8")
-        }.getOrDefault(trimmed.removePrefix("file://"))
-        // On Windows, file:///C:/foo decodes to /C:/foo -> strip leading slash
-        return if (decoded.length >= 3 && decoded[0] == '/' && decoded[2] == ':' && decoded[1].isLetter()) {
-            decoded.substring(1)
+        val unescaped = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            val withoutScheme = trimmed.substring("file://".length)
+            val decoded = runCatching {
+                java.net.URLDecoder.decode(withoutScheme, "UTF-8")
+            }.getOrDefault(withoutScheme)
+            // On Windows, file:///C:/foo decodes to /C:/foo -> strip leading slash
+            if (decoded.length >= 3 && decoded[0] == '/' && decoded[2] == ':' && decoded[1].isLetter()) {
+                decoded.substring(1)
+            } else if (decoded.startsWith("/\\\\?\\") || decoded.startsWith("///?/")) {
+                decoded.substring(1)
+            } else {
+                decoded
+            }
         } else {
-            decoded.ifBlank { null }
+            trimmed
         }
+        val stripped = when {
+            unescaped.startsWith("\\\\?\\UNC\\", ignoreCase = true) -> "\\\\" + unescaped.substring(8)
+            unescaped.startsWith("//?/UNC/", ignoreCase = true) -> "\\\\" + unescaped.substring(8)
+            unescaped.startsWith("\\\\?\\") -> unescaped.substring(4)
+            unescaped.startsWith("//?/") -> unescaped.substring(4)
+            else -> unescaped
+        }
+        return stripped.trim().ifBlank { null }
     }
 
     /**

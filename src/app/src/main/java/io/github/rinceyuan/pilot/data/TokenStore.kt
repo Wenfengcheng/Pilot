@@ -285,7 +285,14 @@ class TokenStore internal constructor(
         val DEFAULT_QUICK_PHRASES = listOf("确认", "暂停", "继续", "排查下有没有bug")
 
         internal fun normalizeDirectoryForStorage(raw: String?): String? {
-            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val rawTrimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val trimmed = when {
+                rawTrimmed.startsWith("\\\\?\\UNC\\", ignoreCase = true) -> "\\\\" + rawTrimmed.substring(8)
+                rawTrimmed.startsWith("//?/UNC/", ignoreCase = true) -> "\\\\" + rawTrimmed.substring(8)
+                rawTrimmed.startsWith("\\\\?\\") -> rawTrimmed.substring(4)
+                rawTrimmed.startsWith("//?/") -> rawTrimmed.substring(4)
+                else -> rawTrimmed
+            }.trim().ifBlank { return null }
             // Preserve root "/" and Windows drive root "C:\"
             if (trimmed == "/") return "/"
             if (trimmed.length == 3 && trimmed[0].isLetter() && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) {
