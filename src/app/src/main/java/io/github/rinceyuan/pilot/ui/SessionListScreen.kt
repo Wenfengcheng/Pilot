@@ -928,30 +928,25 @@ private fun SessionCard(
                     }
                     Spacer(Modifier.width(4.dp))
                 }
-                Surface(
-                    color = when {
-                        isStaleOnHost -> GhColors.Yellow.copy(alpha = 0.16f)
-                        liveControllable -> GhColors.Green.copy(alpha = 0.16f)
-                        else -> GhColors.SurfaceVariant
-                    },
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Text(
-                        text = when {
-                            isStaleOnHost -> "离线"
-                            liveControllable && hostConfirmedActive == true -> "活跃"
-                            liveControllable -> "就绪"
-                            session.state == "disposed" -> "已关"
-                            else -> "只读"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            isStaleOnHost -> GhColors.Yellow
-                            liveControllable -> GhColors.Green
-                            else -> GhColors.TextSecondary
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+                // The dot + border already show run state; this badge only flags sessions you can't drive live.
+                val connectivityBadge = when {
+                    isStaleOnHost -> "离线"
+                    liveControllable -> null
+                    session.state == "disposed" -> "已关"
+                    else -> "只读"
+                }
+                if (connectivityBadge != null) {
+                    Surface(
+                        color = if (isStaleOnHost) GhColors.Yellow.copy(alpha = 0.16f) else GhColors.SurfaceVariant,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = connectivityBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isStaleOnHost) GhColors.Yellow else GhColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
                 Box {
                     Box(
