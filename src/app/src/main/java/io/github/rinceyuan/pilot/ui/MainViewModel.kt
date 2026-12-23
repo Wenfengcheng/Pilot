@@ -180,8 +180,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var isScreenInteractive = true
     @Volatile
     private var ahpSuspendedForScreenOff = false
-    @Volatile
-    private var taskFeedSuspendedForScreenOff = false
     private val powerManager =
         application.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -416,11 +414,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     st.copy(sessions = updated)
                 }
                 reconcileSessionAttention(latestSessions, latestEnvs)
-                if (!isScreenInteractive || taskFeedSuspendedForScreenOff) return@collect
+                // Screen off: still post attention notifications above, but skip REST dashboard refreshes
+                if (!isScreenInteractive) return@collect
                 feedDebounceJob?.cancel()
                 feedDebounceJob = viewModelScope.launch {
                     delay(900L)
-                    if (isScreenInteractive && !taskFeedSuspendedForScreenOff) {
+                    if (isScreenInteractive) {
                         refreshDashboard()
                     }
                 }
@@ -828,7 +827,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         probeJob?.cancel()
         screenOffSuspendJob?.cancel()
         ahpSuspendedForScreenOff = false
-        taskFeedSuspendedForScreenOff = false
         autoReconnectAttempts = 0
         liveTitleCache.clear()
         discoveredHostSessions.clear()
@@ -876,11 +874,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cloudSessions: List<SessionSummary>,
         onlineHostIds: Set<String>
     ): List<SessionSummary> {
+        val removedKeys = tokenStore.getDeletedSessionKeys()
         val cachedHostList = discoveredHostSessions
             .filterKeys { it in onlineHostIds }
             .values
             .flatten()
             .map { applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id]) }
+            .filterNot { isSessionLocallyRemoved(it, removedKeys) }
         if (cachedHostList.isEmpty()) return cloudSessions
         val existingById = cloudSessions.associateBy { it.id }
         val missingFromCloud = cachedHostList.filter { it.id !in existingById }
@@ -1494,23 +1494,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isScreenInteractive = checkScreenInteractive()
         screenOffSuspendJob?.cancel()
         val wasAhpSuspended = ahpSuspendedForScreenOff
-        val wasFeedSuspended = taskFeedSuspendedForScreenOff
         ahpSuspendedForScreenOff = false
-        taskFeedSuspendedForScreenOff = false
         refreshBatteryOptimizationStatus()
         val st = _uiState.value
         val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
         val savedToken = tokenStore.token
-        if (!savedToken.isNullOrBlank()) {
-            if (wasFeedSuspended) {
-                taskFeedClient.start(viewModelScope, savedToken)
-            } else if (!taskFeedClient.isConnected.value) {
-                taskFeedClient.start(viewModelScope, savedToken)
-                taskFeedClient.reconnectNow()
-            }
+        if (!savedToken.isNullOrBlank() && !taskFeedClient.isConnected.value) {
+            taskFeedClient.start(viewModelScope, savedToken)
+            taskFeedClient.reconnectNow()
         }
         if (st.screen == AppScreen.SESSIONS) {
-            if (!savedToken.isNullOrBlank() && (wasFeedSuspended || bgDuration >= 4_000L)) {
+            if (!savedToken.isNullOrBlank() && (wasAhpSuspended || bgDuration >= 4_000L)) {
                 refreshDashboard()
             }
             return
@@ -1834,7 +1828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 api.archiveTask(token, taskId)
-                tokenStore.markSessionDeleted(session.id, taskId)
+                tokenStore.markSessionArchived(session.id, taskId)
                 ahpClient.evictSessionSnapshot(session.ahpResourceUri)
                 lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id || it.taskId == taskId }
                 discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id || it.taskId == taskId } }
@@ -2116,25 +2110,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun onScreenTurnedOn() {
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
+        // Without a secure lock screen ACTION_USER_PRESENT may never fire; resume immediately in that case.
+        val keyguard = getApplication<Application>().getSystemService(android.app.KeyguardManager::class.java)
+        if (ahpSuspendedForScreenOff && keyguard != null && !keyguard.isKeyguardLocked) {
+            onUserUnlockedDevice()
+        }
     }
 
     private fun onUserUnlockedDevice() {
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
-        if (!taskFeedSuspendedForScreenOff) return
-        taskFeedSuspendedForScreenOff = false
         val token = tokenStore.token
         if (token.isNullOrBlank()) return
-        taskFeedClient.start(viewModelScope, token)
-        if (!isAppInForeground) {
+        if (!taskFeedClient.isConnected.value) {
+            taskFeedClient.start(viewModelScope, token)
+            taskFeedClient.reconnectNow()
+        }
+        if (!ahpSuspendedForScreenOff) return
+        ahpSuspendedForScreenOff = false
+        // App may still be in background: resume the live session so island / lock-screen approvals work again.
+        // The foreground service was kept alive while paused, so this does not hit background FGS-start limits.
+        val st = _uiState.value
+        val session = st.activeSessionSummary
+        if (st.screen == AppScreen.CHAT && session != null && session.isLiveCapable &&
+            liveState.value.phase != ConnectionPhase.READ_ONLY_HISTORY
+        ) {
+            autoReconnectAttempts = 0
+            autoReconnectJob?.cancel()
+            openSession(session, forceReconnect = true, fromAutoReconnect = true)
+        } else if (!isAppInForeground) {
             refreshDashboard(forceHostDiscovery = false)
         }
     }
 
+    /**
+     * Screen-off power saving: pauses only the high-frequency AHP session stream. TaskFeed stays online
+     * (low-volume status changes) so completion / attention notifications still arrive, and the foreground
+     * service stays alive in a "paused" state so the process is not frozen and can resume on unlock.
+     */
     private fun enterScreenOffSleep() {
-        if (ahpSuspendedForScreenOff && taskFeedSuspendedForScreenOff) return
+        if (ahpSuspendedForScreenOff) return
         ahpSuspendedForScreenOff = true
-        taskFeedSuspendedForScreenOff = true
         autoReconnectJob?.cancel()
         probeJob?.cancel()
         feedDebounceJob?.cancel()
@@ -2142,19 +2158,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         attachJob?.cancel()
         refreshJob?.cancel()
         autoReconnectAttempts = 0
-        taskFeedClient.stop()
         ahpClient.suspendForScreenOff()
-        CopilotIslandService.stop(getApplication())
-        android.util.Log.i("MainViewModel", "Entered screen-off sleep mode (WebSockets & FGS suspended)")
+        val st = _uiState.value
+        val session = st.activeSessionSummary
+        if (st.screen == AppScreen.CHAT && session != null && session.isLiveCapable) {
+            val live = liveState.value
+            CopilotIslandService.update(
+                getApplication(),
+                IslandStatusSnapshot(
+                    sessionTitle = live.sessionTitle.ifBlank { session.displayTitle },
+                    phase = live.phase,
+                    isGenerating = false,
+                    hasTurns = live.turns.isNotEmpty(),
+                    activeToolName = null,
+                    usagePercent = null,
+                    isReconnecting = false,
+                    isPausedForScreenOff = true
+                )
+            )
+        }
+        android.util.Log.i("MainViewModel", "Entered screen-off sleep mode (AHP stream paused, TaskFeed kept)")
     }
 
     private fun handleNetworkTransition() {
-        if (ahpSuspendedForScreenOff && taskFeedSuspendedForScreenOff) return
         networkChangeJob?.cancel()
         networkChangeJob = viewModelScope.launch {
             delay(350L)
             if (_uiState.value.isNetworkOffline) return@launch
-            if (ahpSuspendedForScreenOff && taskFeedSuspendedForScreenOff) return@launch
             // Evict idle keep-alive sockets on IO dispatcher (Conscrypt TLS close_notify does network I/O)
             // so subsequent REST / WebSocket reconnects never stall on zombie pooled connections.
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -2163,10 +2193,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val token = tokenStore.token
             if (token.isNullOrBlank()) return@launch
-            if (!taskFeedSuspendedForScreenOff) {
-                taskFeedClient.start(viewModelScope, token)
-                taskFeedClient.reconnectNow()
-            }
+            taskFeedClient.start(viewModelScope, token)
+            taskFeedClient.reconnectNow()
             if (ahpSuspendedForScreenOff) return@launch
             val st = _uiState.value
             when (st.screen) {
@@ -2223,26 +2251,38 @@ private data class DashboardFetchResult(
     val activeTasks: ActiveTasksSummary?
 )
 
+internal fun isSessionLocallyRemoved(session: SessionSummary, removedKeys: Set<String>): Boolean {
+    if (removedKeys.isEmpty()) return false
+    val taskId = session.taskId?.takeIf { it.isNotBlank() }
+    return session.id in removedKeys || (taskId != null && taskId in removedKeys)
+}
+
+private fun parseIsoInstantOrNull(raw: String?): java.time.Instant? {
+    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching { java.time.Instant.parse(clean) }.getOrNull()
+}
+
 internal fun filterRemovedOrArchivedSessions(
     sessions: List<SessionSummary>,
     activeTasks: ActiveTasksSummary?,
     localDeletedKeys: Set<String>,
     onlineHostIds: Set<String>
 ): List<SessionSummary> {
+    val oldestActive = parseIsoInstantOrNull(activeTasks?.oldestUpdatedAt)
     return sessions.filter { s ->
-        val taskId = s.taskId?.takeIf { it.isNotBlank() }
-        if (s.id in localDeletedKeys || (taskId != null && taskId in localDeletedKeys)) {
-            return@filter false
-        }
+        if (isSessionLocallyRemoved(s, localDeletedKeys)) return@filter false
         val isOnlineActive = s.isLiveCapable &&
             s.environmentId in onlineHostIds &&
             (s.state == "in_progress" || s.state == "idle")
         if (isOnlineActive) return@filter true
 
+        val taskId = s.taskId?.takeIf { it.isNotBlank() }
         if (activeTasks != null && taskId != null && taskId !in activeTasks.activeTaskIds) {
-            val oldest = activeTasks.oldestUpdatedAt
-            val updated = s.lastUpdatedAt?.takeIf { it.isNotBlank() }
-            if (activeTasks.isExhaustive || oldest == null || updated == null || updated >= oldest) {
+            if (activeTasks.isExhaustive) return@filter false
+            // Non-exhaustive window: only drop when the session clearly falls inside the fetched window.
+            // Missing / unparsable timestamps are kept rather than hidden by mistake.
+            val updated = parseIsoInstantOrNull(s.lastUpdatedAt)
+            if (oldestActive != null && updated != null && !updated.isBefore(oldestActive)) {
                 return@filter false
             }
         }

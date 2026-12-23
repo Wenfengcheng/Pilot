@@ -3,6 +3,7 @@ package io.github.rinceyuan.pilot
 import io.github.rinceyuan.pilot.data.ChatTurn
 import io.github.rinceyuan.pilot.data.ModelOption
 import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.TokenStore
 import io.github.rinceyuan.pilot.network.ActiveTasksSummary
 import io.github.rinceyuan.pilot.network.AhpParser
 import io.github.rinceyuan.pilot.network.reduceAction
@@ -11,6 +12,7 @@ import io.github.rinceyuan.pilot.ui.filterRemovedOrArchivedSessions
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -181,5 +183,59 @@ class ContextTierAndSessionFilterTest {
 
         assertEquals(listOf("s-live", "s-kept", "s-old"), filtered.map { it.id })
         assertTrue(filtered.none { it.id == "s-archived" || it.id == "s-deleted" })
+    }
+
+    @Test
+    fun filterKeepsSessionsWithoutTimestampAndComparesInstantsNotStrings() {
+        val noTimestamp = SessionSummary(id = "s-none", name = "None", state = "completed", taskId = "t-none")
+        // Lexicographically "…00.5Z" < "…00Z" but the instant is later than the window start
+        val fractional = SessionSummary(
+            id = "s-frac",
+            name = "Frac",
+            state = "completed",
+            taskId = "t-frac",
+            lastUpdatedAt = "2026-12-10T00:00:00.5Z"
+        )
+        val filtered = filterRemovedOrArchivedSessions(
+            sessions = listOf(noTimestamp, fractional),
+            activeTasks = ActiveTasksSummary(
+                activeTaskIds = emptySet(),
+                isExhaustive = false,
+                oldestUpdatedAt = "2026-12-10T00:00:00Z"
+            ),
+            localDeletedKeys = emptySet(),
+            onlineHostIds = emptySet()
+        )
+        assertEquals(listOf("s-none"), filtered.map { it.id })
+    }
+
+    @Test
+    fun archiveTombstoneExpiresWhileDeleteTombstoneIsPermanent() {
+        val now = 10_000_000_000L
+        val archive = TokenStore.parseRemovedSessionEntry("archive|${now - TokenStore.ARCHIVE_TOMBSTONE_TTL_MS - 1}|t-a")!!
+        val freshArchive = TokenStore.parseRemovedSessionEntry("archive|${now - 1_000}|t-b")!!
+        val delete = TokenStore.parseRemovedSessionEntry("delete|1|t-c")!!
+        assertFalse(TokenStore.isRemovedEntryActive(archive, now))
+        assertTrue(TokenStore.isRemovedEntryActive(freshArchive, now))
+        assertTrue(TokenStore.isRemovedEntryActive(delete, now))
+        assertEquals("delete|1|t-c", TokenStore.formatRemovedSessionEntry(delete))
+        assertNull(TokenStore.parseRemovedSessionEntry("legacy-plain-id"))
+    }
+
+    @Test
+    fun pinnedManualSelectionWinsOverRemoteTurnModel() {
+        val turns = listOf(ChatTurn(id = "t1", modelId = "remote-model", modelContextTier = "default"))
+        val resolved = resolveModelSelectionFromTurns(
+            turns = turns,
+            availableModels = emptyList(),
+            fallbackModelId = "my-model",
+            fallbackEffort = "high",
+            fallbackContextTier = "long_context",
+            fallbackProviderId = null,
+            preferFallback = true
+        )
+        assertEquals("my-model", resolved.modelId)
+        assertEquals("high", resolved.reasoningEffort)
+        assertEquals("long_context", resolved.contextTier)
     }
 }

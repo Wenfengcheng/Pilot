@@ -1114,7 +1114,7 @@ class AhpSessionClient(
                     "chat/turnStarted" -> {
                         val modelObj = (action["message"] as? JsonObject)?.get("model") as? JsonObject
                         val turnModelId = modelObj?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        if (turnModelId != null) {
+                        if (turnModelId != null && !s.modelSelectionPinnedByUser) {
                             val cfg = modelObj["config"] as? JsonObject
                             nextModelId = turnModelId
                             nextEffort = cfg?.get("reasoningEffort")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }

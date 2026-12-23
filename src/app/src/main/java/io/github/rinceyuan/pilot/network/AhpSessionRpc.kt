@@ -99,17 +99,23 @@ fun AhpSessionClient.selectModel(modelId: String?) {
             selectedModelId = modelId,
             selectedReasoningEffort = effort,
             selectedContextTier = tier,
-            selectedProviderId = provider
+            selectedProviderId = provider,
+            modelSelectionPinnedByUser = modelId != null
         )
     }
 }
 
 fun AhpSessionClient.selectReasoningEffort(effort: String?) {
-    _state.update { it.copy(selectedReasoningEffort = effort) }
+    _state.update { it.copy(selectedReasoningEffort = effort, modelSelectionPinnedByUser = true) }
 }
 
 fun AhpSessionClient.selectContextTier(contextTier: String?) {
-    _state.update { it.copy(selectedContextTier = contextTier?.takeIf { t -> t.isNotBlank() }) }
+    _state.update {
+        it.copy(
+            selectedContextTier = contextTier?.takeIf { t -> t.isNotBlank() },
+            modelSelectionPinnedByUser = true
+        )
+    }
 }
 
 fun AhpSessionClient.dismissError() {
@@ -290,6 +296,8 @@ fun AhpSessionClient.sendUserMessage(
         }
         throw IllegalStateException("实时连接已中断，请先重连")
     }
+    // The manual selection has now been sent with this message; later remote turns may update it again.
+    _state.update { s -> if (s.modelSelectionPinnedByUser) s.copy(modelSelectionPinnedByUser = false) else s }
     val tracked = PendingSendAck(
         acks = ackEntries,
         chatUri = chatUri,

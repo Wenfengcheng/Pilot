@@ -12,7 +12,9 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -35,7 +37,8 @@ data class IslandStatusSnapshot(
     val hasTurns: Boolean,
     val activeToolName: String?,
     val usagePercent: Int?,
-    val isReconnecting: Boolean
+    val isReconnecting: Boolean,
+    val isPausedForScreenOff: Boolean = false
 )
 
 internal data class RenderedIslandVisualState(
@@ -51,6 +54,16 @@ internal fun renderIslandVisualState(
     snap: IslandStatusSnapshot,
     isScreenInteractive: Boolean
 ): RenderedIslandVisualState {
+    if (snap.isPausedForScreenOff) {
+        return RenderedIslandVisualState(
+            title = snap.sessionTitle.ifBlank { "Copilot CLI" },
+            shortChip = "休眠中",
+            content = "息屏省电中 · 解锁后自动恢复实时连接",
+            isIndeterminate = false,
+            progressPercent = 100,
+            coarseStatusKey = "PAUSED"
+        )
+    }
     val (shortChip, coarseStatusKey) = when {
         snap.isReconnecting || snap.phase == ConnectionPhase.CONNECTING -> "重连中" to "RECONNECTING"
         snap.phase == ConnectionPhase.ERROR || snap.phase == ConnectionPhase.DISCONNECTED -> "已断开" to "DISCONNECTED"
@@ -110,12 +123,14 @@ internal fun renderIslandVisualState(
     )
 }
 
+internal const val ISLAND_COSMETIC_INTERVAL_MS = 3_000L
+
 internal fun shouldDispatchIslandUpdate(
     previous: RenderedIslandVisualState?,
     next: RenderedIslandVisualState,
     lastNotifyAtMs: Long,
     nowMs: Long,
-    minCosmeticIntervalMs: Long = 3_000L
+    minCosmeticIntervalMs: Long = ISLAND_COSMETIC_INTERVAL_MS
 ): Boolean {
     if (previous == null) return true
     if (previous == next) return false
@@ -302,6 +317,31 @@ class CopilotIslandService : Service() {
             return runCatching { pm.isInteractive }.getOrDefault(true)
         }
 
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+        @Volatile
+        private var pendingTrailingFlush: Runnable? = null
+
+        private fun cancelTrailingFlush() {
+            pendingTrailingFlush?.let { mainHandler.removeCallbacks(it) }
+            pendingTrailingFlush = null
+        }
+
+        /**
+         * A throttled cosmetic change must still land eventually; otherwise the island can stay stuck
+         * on stale text when no further updates arrive. Re-render the latest snapshot once the window ends.
+         */
+        private fun scheduleTrailingFlush(appCtx: Context, delayMs: Long) {
+            if (pendingTrailingFlush != null) return
+            val r = Runnable {
+                pendingTrailingFlush = null
+                val snap = latestSnapshot ?: return@Runnable
+                if (isRunning) update(appCtx, snap)
+            }
+            pendingTrailingFlush = r
+            mainHandler.postDelayed(r, delayMs.coerceAtLeast(50L))
+        }
+
         fun update(context: Context, snapshot: IslandStatusSnapshot) {
             val appCtx = context.applicationContext
             val nowMs = System.currentTimeMillis()
@@ -310,9 +350,12 @@ class CopilotIslandService : Service() {
                 latestSnapshot = snapshot
                 if (isRunning) {
                     val prev = lastRenderedVisualState
+                    if (prev == rendered) return
                     if (!shouldDispatchIslandUpdate(prev, rendered, lastNotifyAtMs, nowMs)) {
+                        scheduleTrailingFlush(appCtx, lastNotifyAtMs + ISLAND_COSMETIC_INTERVAL_MS - nowMs)
                         return
                     }
+                    cancelTrailingFlush()
                     val whenMs = if (prev == null || prev.coarseStatusKey != rendered.coarseStatusKey) {
                         nowMs
                     } else {
@@ -345,6 +388,7 @@ class CopilotIslandService : Service() {
         fun stop(context: Context) {
             val appCtx = context.applicationContext
             val hadServiceOrSnapshot = isRunning || startRequested || latestSnapshot != null || lastRenderedVisualState != null
+            cancelTrailingFlush()
             latestSnapshot = null
             lastRenderedVisualState = null
             lastNotifyAtMs = 0L

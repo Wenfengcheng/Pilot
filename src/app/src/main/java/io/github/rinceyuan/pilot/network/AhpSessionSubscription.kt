@@ -96,8 +96,12 @@ internal fun resolveModelSelectionFromTurns(
     fallbackModelId: String?,
     fallbackEffort: String?,
     fallbackContextTier: String?,
-    fallbackProviderId: String?
+    fallbackProviderId: String?,
+    preferFallback: Boolean = false
 ): ResolvedModelSelection {
+    if (preferFallback && fallbackModelId != null) {
+        return ResolvedModelSelection(fallbackModelId, fallbackEffort, fallbackContextTier, fallbackProviderId)
+    }
     val latestModelTurn = turns.lastOrNull { !it.modelId.isNullOrBlank() }
     val modelId = latestModelTurn?.modelId ?: fallbackModelId
     val modelInfo = availableModels.firstOrNull { it.id == modelId }
@@ -662,7 +666,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 fallbackModelId = s.selectedModelId,
                 fallbackEffort = s.selectedReasoningEffort,
                 fallbackContextTier = s.selectedContextTier,
-                fallbackProviderId = s.selectedProviderId
+                fallbackProviderId = s.selectedProviderId,
+                preferFallback = s.modelSelectionPinnedByUser
             )
             s.copy(
                 phase = ConnectionPhase.CONNECTED,
@@ -782,7 +787,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                             fallbackModelId = s.selectedModelId,
                             fallbackEffort = s.selectedReasoningEffort,
                             fallbackContextTier = s.selectedContextTier,
-                            fallbackProviderId = s.selectedProviderId
+                            fallbackProviderId = s.selectedProviderId,
+                            preferFallback = s.modelSelectionPinnedByUser
                         )
                         s.copy(
                             turns = merged,
@@ -956,7 +962,8 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
             fallbackModelId = s.selectedModelId,
             fallbackEffort = s.selectedReasoningEffort,
             fallbackContextTier = s.selectedContextTier,
-            fallbackProviderId = s.selectedProviderId
+            fallbackProviderId = s.selectedProviderId,
+            preferFallback = s.modelSelectionPinnedByUser
         )
         val resolvedCompaction = if (chatActivityCompacting == true && !s.compaction.isCompacting) {
             s.compaction.copy(isCompacting = true, detail = chatActivityLabel.ifBlank { s.compaction.detail })
@@ -1060,7 +1067,8 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                     fallbackModelId = s.selectedModelId,
                     fallbackEffort = s.selectedReasoningEffort,
                     fallbackContextTier = s.selectedContextTier,
-                    fallbackProviderId = s.selectedProviderId
+                    fallbackProviderId = s.selectedProviderId,
+                    preferFallback = s.modelSelectionPinnedByUser
                 )
                 s.copy(
                     turns = merged,
@@ -1419,7 +1427,8 @@ suspend fun AhpSessionClient.attachToSession(
                 fallbackModelId = s.selectedModelId,
                 fallbackEffort = s.selectedReasoningEffort,
                 fallbackContextTier = s.selectedContextTier,
-                fallbackProviderId = s.selectedProviderId
+                fallbackProviderId = s.selectedProviderId,
+                preferFallback = s.modelSelectionPinnedByUser
             )
             s.copy(
                 phase = ConnectionPhase.CONNECTED,

@@ -137,6 +137,8 @@ data class LiveSessionState(
     val selectedReasoningEffort: String? = null,
     val selectedContextTier: String? = null,
     val selectedProviderId: String? = null,
+    /** True once the user changed model / effort / tier locally and has not sent a message yet. */
+    val modelSelectionPinnedByUser: Boolean = false,
     val sessionMode: String = "",
     val approvalMode: String = "",
     val effectiveApprovalMode: String = "",

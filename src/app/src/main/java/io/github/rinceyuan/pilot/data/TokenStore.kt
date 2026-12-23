@@ -225,20 +225,47 @@ class TokenStore internal constructor(
         }
     }
 
-    fun getDeletedSessionKeys(): Set<String> {
-        return prefs.getStringSet(KEY_DELETED_SESSION_KEYS, emptySet())?.toSet().orEmpty()
+    /**
+     * Session / task IDs hidden locally after delete or archive. Delete tombstones are permanent;
+     * archive tombstones expire after [ARCHIVE_TOMBSTONE_TTL_MS] so a task unarchived elsewhere
+     * (web / CLI) reappears once the server-side task list reflects it.
+     */
+    fun getDeletedSessionKeys(nowMs: Long = System.currentTimeMillis()): Set<String> {
+        val result = HashSet<String>()
+        // Legacy v1 entries (plain IDs) were only ever written by delete
+        prefs.getStringSet(KEY_DELETED_SESSION_KEYS, emptySet())?.let { result.addAll(it) }
+        val entries = prefs.getStringSet(KEY_REMOVED_SESSION_ENTRIES, emptySet()).orEmpty()
+        for (raw in entries) {
+            val entry = parseRemovedSessionEntry(raw) ?: continue
+            if (isRemovedEntryActive(entry, nowMs)) result += entry.key
+        }
+        return result
     }
 
     fun markSessionDeleted(sessionId: String, taskId: String?) {
-        val cleanSid = sessionId.trim()
-        val cleanTid = taskId?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanSid.isEmpty() && cleanTid == null) return
-        val next = LinkedHashSet<String>()
-        if (cleanSid.isNotEmpty()) next.add(cleanSid)
-        if (cleanTid != null) next.add(cleanTid)
-        next.addAll(getDeletedSessionKeys())
-        val capped = next.take(MAX_DELETED_SESSION_KEYS).toSet()
-        prefs.edit { putStringSet(KEY_DELETED_SESSION_KEYS, capped) }
+        markSessionRemoved(sessionId, taskId, REMOVED_KIND_DELETE)
+    }
+
+    fun markSessionArchived(sessionId: String, taskId: String?) {
+        markSessionRemoved(sessionId, taskId, REMOVED_KIND_ARCHIVE)
+    }
+
+    private fun markSessionRemoved(sessionId: String, taskId: String?, kind: String) {
+        val nowMs = System.currentTimeMillis()
+        val keys = listOfNotNull(
+            sessionId.trim().takeIf { it.isNotEmpty() },
+            taskId?.trim()?.takeIf { it.isNotEmpty() }
+        )
+        if (keys.isEmpty()) return
+        val existing = prefs.getStringSet(KEY_REMOVED_SESSION_ENTRIES, emptySet()).orEmpty()
+            .mapNotNull { parseRemovedSessionEntry(it) }
+            .filter { isRemovedEntryActive(it, nowMs) && it.key !in keys }
+        val fresh = keys.map { RemovedSessionEntry(kind = kind, atMs = nowMs, key = it) }
+        val next = (fresh + existing.sortedByDescending { it.atMs })
+            .take(MAX_DELETED_SESSION_KEYS)
+            .map { formatRemovedSessionEntry(it) }
+            .toSet()
+        prefs.edit { putStringSet(KEY_REMOVED_SESSION_ENTRIES, next) }
     }
 
     fun clearCacheOnly() {
@@ -296,8 +323,28 @@ class TokenStore internal constructor(
         internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
         internal const val KEY_DELETED_SESSION_KEYS = "deleted_session_keys_v1"
+        internal const val KEY_REMOVED_SESSION_ENTRIES = "removed_session_entries_v2"
         internal const val KEY_RECENT_DIRECTORIES = "recent_working_directories_v1"
         private const val MAX_DELETED_SESSION_KEYS = 200
+        internal const val REMOVED_KIND_DELETE = "delete"
+        internal const val REMOVED_KIND_ARCHIVE = "archive"
+        internal const val ARCHIVE_TOMBSTONE_TTL_MS = 30 * 60 * 1000L
+
+        internal data class RemovedSessionEntry(val kind: String, val atMs: Long, val key: String)
+
+        internal fun formatRemovedSessionEntry(entry: RemovedSessionEntry): String =
+            "${entry.kind}|${entry.atMs}|${entry.key}"
+
+        internal fun parseRemovedSessionEntry(raw: String): RemovedSessionEntry? {
+            val parts = raw.split('|', limit = 3)
+            if (parts.size != 3) return null
+            val atMs = parts[1].toLongOrNull() ?: return null
+            val key = parts[2].takeIf { it.isNotBlank() } ?: return null
+            return RemovedSessionEntry(kind = parts[0], atMs = atMs, key = key)
+        }
+
+        internal fun isRemovedEntryActive(entry: RemovedSessionEntry, nowMs: Long): Boolean =
+            entry.kind != REMOVED_KIND_ARCHIVE || nowMs - entry.atMs <= ARCHIVE_TOMBSTONE_TTL_MS
         private const val MAX_RECENT_DIRS_PER_HOST = 15
         private const val MAX_RECENT_DIR_HOSTS = 20
         val DEFAULT_QUICK_PHRASES = listOf("确认", "暂停", "继续", "排查下有没有bug")

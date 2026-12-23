@@ -28,6 +28,18 @@ class IslandNotificationThrottleTest {
     )
 
     @Test
+    fun screenOffPauseRendersStaticPausedStateAndDispatchesImmediately() {
+        val generating = renderIslandVisualState(baseGeneratingSnapshot(), isScreenInteractive = false)
+        val paused = renderIslandVisualState(
+            baseGeneratingSnapshot().copy(isPausedForScreenOff = true),
+            isScreenInteractive = false
+        )
+        assertEquals("PAUSED", paused.coarseStatusKey)
+        assertFalse(paused.isIndeterminate)
+        assertTrue(shouldDispatchIslandUpdate(generating, paused, lastNotifyAtMs = 1_000L, nowMs = 1_001L))
+    }
+
+    @Test
     fun usagePercentTicksWhileGeneratingProduceIdenticalVisualState() {
         val first = renderIslandVisualState(baseGeneratingSnapshot(usagePercent = 41), isScreenInteractive = true)
         val second = renderIslandVisualState(baseGeneratingSnapshot(usagePercent = 58), isScreenInteractive = true)
