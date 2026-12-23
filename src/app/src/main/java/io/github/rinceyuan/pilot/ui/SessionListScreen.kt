@@ -103,6 +103,8 @@ import io.github.rinceyuan.pilot.data.RemoteResourceEntry
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.data.SessionSummary
 import io.github.rinceyuan.pilot.ui.chat.ManageQuickPhrasesDialog
+import io.github.rinceyuan.pilot.network.parseIsoInstantOrNull
+import androidx.compose.foundation.layout.defaultMinSize
 import java.time.Duration
 import java.time.Instant
 
@@ -274,6 +276,9 @@ fun SessionListScreen(
     }
     val liveCount = baseSessions.count { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
     val onlineHosts = state.onlineHosts
+    val runningCounts = remember(state.sessions, onlineHosts, hostActiveSessionUris) {
+        runningSessionCountsByHost(state.sessions, onlineHosts.mapTo(HashSet()) { it.id }, hostActiveSessionUris)
+    }
 
     Scaffold(
         containerColor = GhColors.Bg,
@@ -350,14 +355,23 @@ fun SessionListScreen(
                                                 .clip(chipShape)
                                                 .clickable { onToggleHostFilter(host.id) }
                                         ) {
-                                            Text(
-                                                text = host.shortHostName,
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 13.sp,
-                                                color = GhColors.Green,
-                                                maxLines = 1,
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
+                                            ) {
+                                                Text(
+                                                    text = host.shortHostName,
+                                                    fontSize = 10.5.sp,
+                                                    lineHeight = 13.sp,
+                                                    color = GhColors.Green,
+                                                    maxLines = 1
+                                                )
+                                                val running = runningCounts[host.id] ?: 0
+                                                if (running > 0) {
+                                                    Spacer(Modifier.width(4.dp))
+                                                    HostRunningBadge(running)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -569,6 +583,7 @@ fun SessionListScreen(
                 // Online Hosts Bar (all online user-local machines, tap chip to filter)
                 HostStatusBanner(
                     state = state,
+                    runningCounts = runningCounts,
                     onToggleHostFilter = onToggleHostFilter
                 )
 
@@ -702,6 +717,7 @@ fun SessionListScreen(
 @Composable
 private fun HostStatusBanner(
     state: MainUiState,
+    runningCounts: Map<String, Int>,
     onToggleHostFilter: (String?) -> Unit
 ) {
     val hosts = state.onlineHosts
@@ -773,6 +789,8 @@ private fun HostStatusBanner(
                     hosts.forEach { host ->
                         val isSelected = state.selectedHostFilterId == host.id
                         val chipShape = RoundedCornerShape(8.dp)
+                        val running = runningCounts[host.id] ?: 0
+                        Box {
                         Surface(
                             color = if (isSelected) GhColors.Green.copy(alpha = 0.24f) else GhColors.Surface,
                             shape = chipShape,
@@ -781,6 +799,7 @@ private fun HostStatusBanner(
                                 if (isSelected) GhColors.Green else GhColors.Green.copy(alpha = 0.35f)
                             ),
                             modifier = Modifier
+                                .padding(top = 6.dp, end = 6.dp)
                                 .clip(chipShape)
                                 .clickable { onToggleHostFilter(host.id) }
                         ) {
@@ -802,6 +821,10 @@ private fun HostStatusBanner(
                                     maxLines = 1
                                 )
                             }
+                        }
+                        if (running > 0) {
+                            HostRunningBadge(running, Modifier.align(Alignment.TopEnd))
+                        }
                         }
                     }
                 }
@@ -827,6 +850,7 @@ private fun SessionCard(
         (session.state == "in_progress" || session.state == "idle")
     val isStaleOnHost = liveControllable && hostConfirmedActive == false
     val isLiveRunning = liveControllable && !isStaleOnHost && session.state == "in_progress"
+    val looksStoppedOnHost = isLikelyStaleRunningSession(session, liveControllable, isStaleOnHost)
     var menuExpanded by remember { mutableStateOf(false) }
 
     val dotColor = when {
@@ -858,12 +882,16 @@ private fun SessionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
+                if (isLiveRunning) {
+                    LowPowerBreathingDot(color = dotColor, modifier = Modifier.size(10.dp))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 if (isPinned) {
                     Icon(
@@ -990,7 +1018,7 @@ private fun SessionCard(
                         append(hostShortName)
                         append(" · ")
                     }
-                    append(session.displayState)
+                    append(if (looksStoppedOnHost) "可能已停止" else session.displayState)
                     append(" · ")
                     append(session.id.take(8))
                 }
@@ -1010,6 +1038,61 @@ private fun SessionCard(
                 )
             }
         }
+    }
+}
+
+private const val STALE_RUNNING_AFTER_MINUTES = 30L
+
+/**
+ * Cloud task state can stay "in_progress"/"queued" long after the host process died. Treat it as
+ * "possibly stopped" when the host says the session is no longer active, or when nobody can reach it
+ * live and it has not been updated for [STALE_RUNNING_AFTER_MINUTES].
+ */
+internal fun isLikelyStaleRunningSession(
+    session: SessionSummary,
+    liveControllable: Boolean,
+    isStaleOnHost: Boolean,
+    now: Instant = Instant.now()
+): Boolean {
+    val state = session.state.lowercase()
+    if (state != "in_progress" && state != "queued") return false
+    if (isStaleOnHost) return true
+    if (liveControllable) return false
+    val updated = parseIsoInstantOrNull(session.lastUpdatedAt ?: session.createdAt) ?: return false
+    return Duration.between(updated, now).toMinutes() >= STALE_RUNNING_AFTER_MINUTES
+}
+
+/** Live, host-confirmed running sessions per environment id (feeds the host chip badges). */
+internal fun runningSessionCountsByHost(
+    sessions: List<SessionSummary>,
+    onlineHostIds: Set<String>,
+    hostActiveSessionUris: Map<String, Set<String>>
+): Map<String, Int> = sessions
+    .filter { s ->
+        val envId = s.environmentId ?: return@filter false
+        s.state == "in_progress" && s.isLiveCapable && envId in onlineHostIds &&
+            hostActiveSessionUris[envId]?.let { s.ahpResourceUri in it } != false
+    }
+    .groupingBy { it.environmentId!! }
+    .eachCount()
+
+@Composable
+private fun HostRunningBadge(count: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+            .clip(CircleShape)
+            .background(GhColors.Green)
+            .padding(horizontal = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = if (count > 9) "9+" else count.toString(),
+            fontSize = 9.5.sp,
+            lineHeight = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = GhColors.Bg
+        )
     }
 }
 

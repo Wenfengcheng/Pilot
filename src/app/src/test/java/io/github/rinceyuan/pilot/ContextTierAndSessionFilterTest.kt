@@ -8,7 +8,13 @@ import io.github.rinceyuan.pilot.network.ActiveTasksSummary
 import io.github.rinceyuan.pilot.network.AhpParser
 import io.github.rinceyuan.pilot.network.reduceAction
 import io.github.rinceyuan.pilot.network.resolveModelSelectionFromTurns
+import io.github.rinceyuan.pilot.data.SessionAttention
+import io.github.rinceyuan.pilot.ui.MainUiState
+import io.github.rinceyuan.pilot.ui.SessionFilter
 import io.github.rinceyuan.pilot.ui.filterRemovedOrArchivedSessions
+import io.github.rinceyuan.pilot.ui.isLikelyStaleRunningSession
+import io.github.rinceyuan.pilot.ui.runningSessionCountsByHost
+import java.time.Instant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -275,6 +281,43 @@ class ContextTierAndSessionFilterTest {
             isActive = false
         )
         assertTrue(snapshotTurn.isResumable)
+    }
+
+    @Test
+    fun staleRunningSessionsAreFlagged() {
+        val now = Instant.parse("2026-12-23T10:00:00Z")
+        val running = SessionSummary(id = "r", state = "in_progress", lastUpdatedAt = "2026-12-23T04:00:00Z")
+        assertTrue(isLikelyStaleRunningSession(running, liveControllable = false, isStaleOnHost = false, now = now))
+        assertFalse(isLikelyStaleRunningSession(running, liveControllable = true, isStaleOnHost = false, now = now))
+        assertTrue(isLikelyStaleRunningSession(running, liveControllable = true, isStaleOnHost = true, now = now))
+        val recent = running.copy(lastUpdatedAt = "2026-12-23T09:50:00Z")
+        assertFalse(isLikelyStaleRunningSession(recent, liveControllable = false, isStaleOnHost = false, now = now))
+        assertFalse(isLikelyStaleRunningSession(running.copy(state = "idle"), liveControllable = false, isStaleOnHost = false, now = now))
+    }
+
+    @Test
+    fun runningCountsOnlyIncludeLiveHostConfirmedSessions() {
+        fun s(id: String, env: String, state: String = "in_progress") = SessionSummary(
+            id = id, state = state, environmentId = env, ahpResourceUri = "ahp-session:/$id"
+        )
+        val counts = runningSessionCountsByHost(
+            sessions = listOf(s("a", "h1"), s("b", "h1"), s("c", "h1", "idle"), s("gone", "h1"), s("d", "h2"), s("e", "off")),
+            onlineHostIds = setOf("h1", "h2"),
+            hostActiveSessionUris = mapOf("h1" to setOf("ahp-session:/a", "ahp-session:/b", "ahp-session:/c"))
+        )
+        assertEquals(mapOf("h1" to 2, "h2" to 1), counts)
+    }
+
+    @Test
+    fun attentionSessionsSortBeforePinned() {
+        val sessions = listOf("p", "x", "done", "todo").map { SessionSummary(id = it) }
+        val state = MainUiState(
+            sessions = sessions,
+            filter = SessionFilter.ALL,
+            localPinnedSessionIds = setOf("p"),
+            attentionSessions = mapOf("done" to SessionAttention.COMPLETED, "todo" to SessionAttention.NEEDS_ATTENTION)
+        )
+        assertEquals(listOf("todo", "done", "p", "x"), state.filteredSessions.map { it.id })
     }
 
     @Test

@@ -63,6 +63,16 @@ internal object LowPowerAnimationClock {
     fun spinnerStartAngleDegrees(step: Int): Float =
         ((step and 0x7FFF_FFFF) % SPINNER_STEP_COUNT) * (360f / SPINNER_STEP_COUNT) - 90f
 
+    const val BREATH_STEP_COUNT: Int = 10
+
+    /** Triangle wave over [BREATH_STEP_COUNT] ticks (2 s at 5 FPS) between [minAlpha] and 1. */
+    fun breathingAlpha(step: Int, minAlpha: Float = 0.3f): Float {
+        val phase = (step and 0x7FFF_FFFF) % BREATH_STEP_COUNT
+        val half = BREATH_STEP_COUNT / 2
+        val t = if (phase <= half) phase.toFloat() / half else (BREATH_STEP_COUNT - phase).toFloat() / half
+        return minAlpha + (1f - minAlpha) * t
+    }
+
     fun linearBarStartFraction(step: Int, barWidthFraction: Float = 0.35f): Float {
         val phase = (step and 0x7FFF_FFFF) % LINEAR_STEP_COUNT
         val travel = (1f - barWidthFraction).coerceAtLeast(0f)
@@ -146,5 +156,19 @@ fun LowPowerLinearProgressBar(
             size = Size(barWidth, size.height),
             cornerRadius = corner
         )
+    }
+}
+
+/** A status dot that slowly pulses on the shared 5 FPS clock (no high-refresh animation). */
+@Composable
+fun LowPowerBreathingDot(
+    color: Color,
+    modifier: Modifier = Modifier.size(10.dp)
+) {
+    val tickState = rememberLowPowerTickState()
+    Canvas(modifier = modifier.graphicsLayer()) {
+        val alpha = LowPowerAnimationClock.breathingAlpha(tickState.value)
+        drawCircle(color = color.copy(alpha = color.alpha * 0.35f * alpha), radius = size.minDimension / 2f)
+        drawCircle(color = color.copy(alpha = color.alpha * alpha), radius = size.minDimension * 0.36f)
     }
 }

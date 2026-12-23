@@ -135,8 +135,16 @@ data class MainUiState(
                 SessionFilter.LIVE -> byHost.filter { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
                 SessionFilter.HISTORY -> byHost.filter { !it.isLiveCapable || (it.state != "in_progress" && it.state != "idle") }
             }
-            return if (pinnedTaskIds.isEmpty() && localPinnedSessionIds.isEmpty()) filtered
-            else filtered.sortedByDescending { isPinned(it) }
+            if (attentionSessions.isEmpty() && pinnedTaskIds.isEmpty() && localPinnedSessionIds.isEmpty()) return filtered
+            // Stable sort: needs-action, then unread completions, then pinned, otherwise keep server order.
+            return filtered.sortedBy { session ->
+                when {
+                    attentionSessions[session.id] == SessionAttention.NEEDS_ATTENTION -> 0
+                    attentionSessions[session.id] == SessionAttention.COMPLETED -> 1
+                    isPinned(session) -> 2
+                    else -> 3
+                }
+            }
         }
 }
 
