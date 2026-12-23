@@ -415,11 +415,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 reconcileSessionAttention(latestSessions, latestEnvs)
                 // Screen off: still post attention notifications above, but skip REST dashboard refreshes
-                if (!isScreenInteractive) return@collect
+                if (!isScreenInteractive || !checkScreenInteractive()) return@collect
                 feedDebounceJob?.cancel()
                 feedDebounceJob = viewModelScope.launch {
                     delay(900L)
-                    if (isScreenInteractive) {
+                    if (checkScreenInteractive()) {
                         refreshDashboard()
                     }
                 }
@@ -437,7 +437,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     st.copy(environments = updatedEnvs)
                 }
                 delay(1_200L)
-                refreshDashboard()
+                // Screen off: the status chip is already updated; unlock / resume will refresh the list.
+                if (checkScreenInteractive()) {
+                    refreshDashboard()
+                }
             }
         }
 
@@ -1011,7 +1014,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Throttle host `listSessions` probes (30s cooldown; skip silent TaskFeed refreshes while in chat)
                 val now = System.currentTimeMillis()
-                val allowDiscovery = forceHostDiscovery || _uiState.value.screen == AppScreen.SESSIONS
+                // Host discovery opens one AHP WebSocket per online host; never do that while the screen is off.
+                val allowDiscovery = (forceHostDiscovery || _uiState.value.screen == AppScreen.SESSIONS) &&
+                    checkScreenInteractive()
                 val discoveryJobs = mutableListOf<Job>()
                 if (allowDiscovery) {
                     for (host in onlineLocalHosts) {
