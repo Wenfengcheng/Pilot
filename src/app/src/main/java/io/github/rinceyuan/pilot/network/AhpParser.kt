@@ -99,12 +99,16 @@ object AhpParser {
             val efforts = ((props?.get("reasoningEffort") as? JsonObject)?.get("enum") as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty()
+            val tiers = ((props?.get("contextTier") as? JsonObject)?.get("enum") as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                .orEmpty()
             ModelOption(
                 id = id,
                 name = name,
                 vendor = vendor,
                 maxContextWindow = maxCtx,
-                reasoningEfforts = efforts
+                reasoningEfforts = efforts,
+                contextTiers = tiers
             )
         }
     }
@@ -447,7 +451,12 @@ object AhpParser {
         val userText = msgObj?.get("text")?.jsonPrimitive?.contentOrNull
             ?: msgObj?.get("content")?.jsonPrimitive?.contentOrNull
             ?: ""
-        val modelId = (msgObj?.get("model") as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+        val modelObj = msgObj?.get("model") as? JsonObject
+        val modelId = modelObj?.get("id")?.jsonPrimitive?.contentOrNull
+        val modelCfg = modelObj?.get("config") as? JsonObject
+        val modelReasoningEffort = modelCfg?.get("reasoningEffort")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val modelContextTier = modelCfg?.get("contextTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val modelProviderId = modelCfg?.get("providerId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val msgMeta = msgObj?.get("_meta") as? JsonObject
         val isInternal = msgMeta?.get("copilot.visibility")?.jsonPrimitive?.contentOrNull
             .equals("internal", ignoreCase = true)
@@ -461,6 +470,9 @@ object AhpParser {
             startedAt = startedAt,
             userText = userText,
             modelId = modelId,
+            modelReasoningEffort = modelReasoningEffort,
+            modelContextTier = modelContextTier,
+            modelProviderId = modelProviderId,
             parts = parts,
             isActive = isActive,
             state = state,

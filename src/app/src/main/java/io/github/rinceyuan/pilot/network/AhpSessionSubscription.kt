@@ -83,6 +83,43 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 
+internal data class ResolvedModelSelection(
+    val modelId: String?,
+    val reasoningEffort: String?,
+    val contextTier: String?,
+    val providerId: String?
+)
+
+internal fun resolveModelSelectionFromTurns(
+    turns: List<ChatTurn>,
+    availableModels: List<ModelOption>,
+    fallbackModelId: String?,
+    fallbackEffort: String?,
+    fallbackContextTier: String?,
+    fallbackProviderId: String?
+): ResolvedModelSelection {
+    val latestModelTurn = turns.lastOrNull { !it.modelId.isNullOrBlank() }
+    val modelId = latestModelTurn?.modelId ?: fallbackModelId
+    val modelInfo = availableModels.firstOrNull { it.id == modelId }
+    val rawEffort = latestModelTurn?.modelReasoningEffort ?: fallbackEffort
+    val effort = rawEffort?.takeIf { e ->
+        val allowed = modelInfo?.reasoningEfforts.orEmpty()
+        allowed.isEmpty() || e in allowed
+    }
+    val rawTier = latestModelTurn?.modelContextTier ?: fallbackContextTier
+    val tier = rawTier?.takeIf { t ->
+        val allowed = modelInfo?.contextTiers.orEmpty()
+        allowed.isEmpty() || t in allowed
+    }
+    val provider = latestModelTurn?.modelProviderId ?: fallbackProviderId
+    return ResolvedModelSelection(
+        modelId = modelId,
+        reasoningEffort = effort,
+        contextTier = tier,
+        providerId = provider
+    )
+}
+
 internal fun AhpSessionClient.buildFullAttachProgress(hostLabel: String, includeCreate: Boolean = false): ConnectionProgress {
     val steps = buildList {
         add(ConnectStepItem("申请加密隧道", "向 GitHub 获取实时通道票据", ConnectStepState.ACTIVE))
@@ -608,7 +645,6 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         if (initialHistory.isNotEmpty()) {
             backfilledHistoryChatUri = chatUri
         }
-        val detectedModelId = initialHistory.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
         lastSubscription = expectedSub
         _state.update { s ->
             val mergedTurns = if (quickHistory == null && s.chatUri == chatUri && s.turns.isNotEmpty()) {
@@ -620,9 +656,14 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     preReconnectTurnIds = preReconnectTurnIds
                 )
             }
-            val modelId = detectedModelId ?: s.selectedModelId
-            val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
-            val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+            val resolved = resolveModelSelectionFromTurns(
+                turns = initialHistory.ifEmpty { mergedTurns },
+                availableModels = s.availableModels,
+                fallbackModelId = s.selectedModelId,
+                fallbackEffort = s.selectedReasoningEffort,
+                fallbackContextTier = s.selectedContextTier,
+                fallbackProviderId = s.selectedProviderId
+            )
             s.copy(
                 phase = ConnectionPhase.CONNECTED,
                 sessionUri = sessionUri,
@@ -634,8 +675,10 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 isLoadingOlderTurns = (quickHistory == null),
                 isOversizedWithoutHistory = (quickHistory != null && mergedTurns.isEmpty()),
                 pendingMessages = emptyList(),
-                selectedModelId = modelId,
-                selectedReasoningEffort = effort,
+                selectedModelId = resolved.modelId,
+                selectedReasoningEffort = resolved.reasoningEffort,
+                selectedContextTier = resolved.contextTier,
+                selectedProviderId = resolved.providerId,
                 sessionMode = parsedMeta.mode,
                 approvalMode = parsedMeta.approvalMode,
                 effectiveApprovalMode = parsedMeta.effectiveApprovalMode,
@@ -720,7 +763,6 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     if (historicalTurns.isNotEmpty()) {
                         backfilledHistoryChatUri = chatUri
                     }
-                    val bgModelId = historicalTurns.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
                     _state.update { s ->
                         if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
                             return@update s
@@ -734,14 +776,21 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                         } else {
                             s.turns
                         }
-                        val modelId = s.selectedModelId ?: bgModelId
-                        val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
-                        val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+                        val resolved = resolveModelSelectionFromTurns(
+                            turns = if (s.selectedModelId != null) emptyList() else historicalTurns,
+                            availableModels = s.availableModels,
+                            fallbackModelId = s.selectedModelId,
+                            fallbackEffort = s.selectedReasoningEffort,
+                            fallbackContextTier = s.selectedContextTier,
+                            fallbackProviderId = s.selectedProviderId
+                        )
                         s.copy(
                             turns = merged,
                             turnsNextCursor = hostNextCursor ?: s.turnsNextCursor,
-                            selectedModelId = modelId,
-                            selectedReasoningEffort = effort,
+                            selectedModelId = resolved.modelId,
+                            selectedReasoningEffort = resolved.reasoningEffort,
+                            selectedContextTier = resolved.contextTier,
+                            selectedProviderId = resolved.providerId,
                             isLoadingOlderTurns = false,
                             isOversizedWithoutHistory = merged.isEmpty()
                         )
@@ -900,11 +949,15 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
     val pendingMessages = AhpParser.parsePendingMessages(chatState)
     val turnsNextCursor = chatState["turnsNextCursor"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
     val (chatActivityLabel, chatActivityCompacting) = AhpParser.parseActivitySignal(chatState["activity"])
-    val detectedModelId = turns.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
     _state.update { s ->
-        val modelId = detectedModelId ?: s.selectedModelId
-        val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
-        val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+        val resolved = resolveModelSelectionFromTurns(
+            turns = turns,
+            availableModels = s.availableModels,
+            fallbackModelId = s.selectedModelId,
+            fallbackEffort = s.selectedReasoningEffort,
+            fallbackContextTier = s.selectedContextTier,
+            fallbackProviderId = s.selectedProviderId
+        )
         val resolvedCompaction = if (chatActivityCompacting == true && !s.compaction.isCompacting) {
             s.compaction.copy(isCompacting = true, detail = chatActivityLabel.ifBlank { s.compaction.detail })
         } else s.compaction
@@ -914,8 +967,10 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
             turnsNextCursor = turnsNextCursor,
             isLoadingOlderTurns = false,
             pendingMessages = pendingMessages,
-            selectedModelId = modelId,
-            selectedReasoningEffort = effort,
+            selectedModelId = resolved.modelId,
+            selectedReasoningEffort = resolved.reasoningEffort,
+            selectedContextTier = resolved.contextTier,
+            selectedProviderId = resolved.providerId,
             compaction = resolvedCompaction,
             activityStatus = chatActivityLabel.ifBlank { s.activityStatus },
             changesets = if (mergedChangesets.isNotEmpty()) mergedChangesets else s.changesets
@@ -986,7 +1041,6 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
             if (historicalTurns.isNotEmpty()) {
                 backfilledHistoryChatUri = chatUri
             }
-            val bgModelId = historicalTurns.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
             _state.update { s ->
                 if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
                     return@update s
@@ -1000,14 +1054,21 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                 } else {
                     s.turns
                 }
-                val modelId = s.selectedModelId ?: bgModelId
-                val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
-                val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+                val resolved = resolveModelSelectionFromTurns(
+                    turns = if (s.selectedModelId != null) emptyList() else historicalTurns,
+                    availableModels = s.availableModels,
+                    fallbackModelId = s.selectedModelId,
+                    fallbackEffort = s.selectedReasoningEffort,
+                    fallbackContextTier = s.selectedContextTier,
+                    fallbackProviderId = s.selectedProviderId
+                )
                 s.copy(
                     turns = merged,
                     turnsNextCursor = hostNextCursor ?: s.turnsNextCursor,
-                    selectedModelId = modelId,
-                    selectedReasoningEffort = effort,
+                    selectedModelId = resolved.modelId,
+                    selectedReasoningEffort = resolved.reasoningEffort,
+                    selectedContextTier = resolved.contextTier,
+                    selectedProviderId = resolved.providerId,
                     isLoadingOlderTurns = false,
                     isOversizedWithoutHistory = merged.isEmpty()
                 )
@@ -1038,8 +1099,10 @@ fun AhpSessionClient.prepareSessionTransition(
     val current = _state.value
     val isSameSession = !sessionUri.isNullOrBlank() && current.sessionUri == sessionUri
     if (!isSameSession) {
+        cacheCurrentSessionSnapshot()
         cancelHistoryBackfill()
     }
+    val cached = if (!isSameSession) getCachedSessionSnapshot(sessionUri) else null
     _state.update { prev ->
         val stillSame = !sessionUri.isNullOrBlank() && prev.sessionUri == sessionUri
         val backfillInFlight = activeHistoryBackfillJob?.isActive == true &&
@@ -1054,6 +1117,15 @@ fun AhpSessionClient.prepareSessionTransition(
                 connectionProgress = buildFullAttachProgress(prev.environmentName.ifBlank { "宿主机" }),
                 isLoadingOlderTurns = backfillInFlight,
                 errorMessage = null
+            )
+        } else if (cached != null && cached.turns.isNotEmpty()) {
+            val canHot = webSocket != null && connectedEnvId != null && connectedEnvId == cached.envId
+            val hostLabel = cached.environmentName.ifBlank { prev.environmentName.ifBlank { "宿主机" } }
+            val progress = if (canHot) buildHotSwitchProgress(hostLabel) else buildFullAttachProgress(hostLabel)
+            prev.withRestoredSnapshot(
+                cached = cached,
+                phase = ConnectionPhase.CONNECTING,
+                connectionProgress = progress
             )
         } else {
             prev.resetForSession(
@@ -1106,6 +1178,7 @@ suspend fun AhpSessionClient.attachToSession(
 
     unsubscribeCurrent()
     val canHotSwitch = !forceReconnect && webSocket != null && connectedEnvId == env.id
+    val cachedTarget = getCachedSessionSnapshot(sessionUri)
     _state.update { prev ->
         val isSameSession = prev.sessionUri == sessionUri && prev.turns.isNotEmpty()
         val progress = if (preserveProgress && prev.connectionProgress.steps.isNotEmpty()) {
@@ -1122,6 +1195,13 @@ suspend fun AhpSessionClient.attachToSession(
                 environmentName = envLabel,
                 connectionProgress = progress,
                 errorMessage = null
+            )
+        } else if (cachedTarget != null && cachedTarget.turns.isNotEmpty()) {
+            prev.withRestoredSnapshot(
+                cached = cachedTarget,
+                phase = ConnectionPhase.CONNECTING,
+                environmentName = envLabel,
+                connectionProgress = progress
             )
         } else {
             prev.resetForSession(
@@ -1331,13 +1411,16 @@ suspend fun AhpSessionClient.attachToSession(
             parsedMeta.compaction
         }
         val resolvedActivity = chatActivityLabel.ifBlank { parsedMeta.activityLabel }
-        val detectedModelId = turns.lastOrNull { !it.modelId.isNullOrBlank() }?.modelId
-
         lastSubscription = Subscription(env.id, sessionUri, chatUri)
         _state.update { s ->
-            val modelId = detectedModelId ?: s.selectedModelId
-            val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
-            val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+            val resolved = resolveModelSelectionFromTurns(
+                turns = turns,
+                availableModels = s.availableModels,
+                fallbackModelId = s.selectedModelId,
+                fallbackEffort = s.selectedReasoningEffort,
+                fallbackContextTier = s.selectedContextTier,
+                fallbackProviderId = s.selectedProviderId
+            )
             s.copy(
                 phase = ConnectionPhase.CONNECTED,
                 sessionUri = sessionUri,
@@ -1348,8 +1431,10 @@ suspend fun AhpSessionClient.attachToSession(
                 turnsNextCursor = turnsNextCursor,
                 isLoadingOlderTurns = false,
                 pendingMessages = pendingMessages,
-                selectedModelId = modelId,
-                selectedReasoningEffort = effort,
+                selectedModelId = resolved.modelId,
+                selectedReasoningEffort = resolved.reasoningEffort,
+                selectedContextTier = resolved.contextTier,
+                selectedProviderId = resolved.providerId,
                 sessionMode = parsedMeta.mode,
                 approvalMode = parsedMeta.approvalMode,
                 effectiveApprovalMode = parsedMeta.effectiveApprovalMode,

@@ -806,6 +806,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLocalCache() {
         tokenStore.clearCacheOnly()
         ahpClient.clearOversizedChatUris()
+        ahpClient.clearSessionSnapshotCache()
         liveTitleCache.clear()
         hydratedCloudSessionCache.clear()
         hydratedCloudLookupAtMs.clear()
@@ -943,16 +944,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingSessions = true, sessionsError = null) }
             try {
-                val (envs, sessions, pins) = coroutineScope {
+                val (envs, sessions, pins, activeTasks) = coroutineScope {
                     val envsDeferred = async { api.listEnvironments(token) }
                     val sessionsDeferred = async { api.listSessions(token, pageSize = 50) }
                     val pinsDeferred = async { runCatching { api.listPinnedTaskIds(token) }.getOrDefault(_uiState.value.pinnedTaskIds) }
-                    Triple(envsDeferred.await(), sessionsDeferred.await(), pinsDeferred.await())
+                    val tasksDeferred = async { runCatchingActive { api.listActiveTasksSummary(token, pageSize = 100) }.getOrNull() }
+                    DashboardFetchResult(
+                        envs = envsDeferred.await(),
+                        sessions = sessionsDeferred.await(),
+                        pins = pinsDeferred.await(),
+                        activeTasks = tasksDeferred.await()
+                    )
                 }
                 val login = tokenStore.login.orEmpty().ifBlank {
                     runCatching { api.getCurrentUser(token).login }.getOrDefault("")
                 }
-                val enrichedSessions = enrichSessionTitles(sessions, liveTitleCache)
+                val onlineLocalHosts = envs.filter { it.kind == "user-local" && it.status == "online" }
+                val onlineHostIds = onlineLocalHosts.mapTo(HashSet()) { it.id }
+                val visibleCloudSessions = filterRemovedOrArchivedSessions(
+                    sessions = sessions,
+                    activeTasks = activeTasks,
+                    localDeletedKeys = tokenStore.getDeletedSessionKeys(),
+                    onlineHostIds = onlineHostIds
+                )
+                val enrichedSessions = enrichSessionTitles(visibleCloudSessions, liveTitleCache)
                 val (normalizedSessions, revivedIds) = applyDisposedSessionState(
                     enrichedSessions,
                     tokenStore.getDisposedSessions()
@@ -960,8 +975,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (revivedIds.isNotEmpty()) {
                     tokenStore.unmarkDisposedSessions(revivedIds)
                 }
-                val onlineLocalHosts = envs.filter { it.kind == "user-local" && it.status == "online" }
-                val onlineHostIds = onlineLocalHosts.mapTo(HashSet()) { it.id }
                 lastCloudSessions = normalizedSessions
                 discoveredHostSessions.keys.retainAll(onlineHostIds)
                 val mergedInitial = mergeSessionsWithHostCache(normalizedSessions, onlineHostIds)
@@ -1345,6 +1358,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.selectReasoningEffort(effort)
     }
 
+    fun selectContextTier(contextTier: String?) {
+        ahpClient.selectContextTier(contextTier)
+    }
+
     fun cancelActiveTurn() {
         val sent = runCatching { ahpClient.cancelActiveTurn() }.getOrDefault(false)
         _uiState.update {
@@ -1400,6 +1417,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 ahpClient.disposeCurrentSession()
+                ahpClient.evictSessionSnapshot(activeSummary?.ahpResourceUri ?: liveState.value.sessionUri)
                 if (!targetId.isNullOrBlank()) {
                     tokenStore.markSessionDisposed(targetId, targetUpdatedAt)
                 }
@@ -1816,12 +1834,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 api.archiveTask(token, taskId)
-                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id }
-                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id } }
+                tokenStore.markSessionDeleted(session.id, taskId)
+                ahpClient.evictSessionSnapshot(session.ahpResourceUri)
+                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id || it.taskId == taskId }
+                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id || it.taskId == taskId } }
+                val updatedSessions = _uiState.value.sessions.filterNot { it.id == session.id || it.taskId == taskId }
+                val updatedPins = _uiState.value.pinnedTaskIds - taskId
+                tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, updatedPins)
                 _uiState.update { st ->
                     st.copy(
-                        sessions = st.sessions.filterNot { it.id == session.id },
-                        pinnedTaskIds = st.pinnedTaskIds - taskId,
+                        sessions = updatedSessions,
+                        pinnedTaskIds = updatedPins,
                         toastMessage = "已归档会话"
                     )
                 }
@@ -1842,12 +1865,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 api.deleteTask(token, taskId)
-                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id }
-                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id } }
+                tokenStore.markSessionDeleted(session.id, taskId)
+                ahpClient.evictSessionSnapshot(session.ahpResourceUri)
+                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id || it.taskId == taskId }
+                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id || it.taskId == taskId } }
+                val updatedSessions = _uiState.value.sessions.filterNot { it.id == session.id || it.taskId == taskId }
+                val updatedPins = _uiState.value.pinnedTaskIds - taskId
+                tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, updatedPins)
                 _uiState.update { st ->
                     st.copy(
-                        sessions = st.sessions.filterNot { it.id == session.id },
-                        pinnedTaskIds = st.pinnedTaskIds - taskId,
+                        sessions = updatedSessions,
+                        pinnedTaskIds = updatedPins,
                         toastMessage = "已永久删除会话"
                     )
                 }
@@ -2185,6 +2213,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
+    }
+}
+
+private data class DashboardFetchResult(
+    val envs: List<EnvironmentInfo>,
+    val sessions: List<SessionSummary>,
+    val pins: Set<String>,
+    val activeTasks: ActiveTasksSummary?
+)
+
+internal fun filterRemovedOrArchivedSessions(
+    sessions: List<SessionSummary>,
+    activeTasks: ActiveTasksSummary?,
+    localDeletedKeys: Set<String>,
+    onlineHostIds: Set<String>
+): List<SessionSummary> {
+    return sessions.filter { s ->
+        val taskId = s.taskId?.takeIf { it.isNotBlank() }
+        if (s.id in localDeletedKeys || (taskId != null && taskId in localDeletedKeys)) {
+            return@filter false
+        }
+        val isOnlineActive = s.isLiveCapable &&
+            s.environmentId in onlineHostIds &&
+            (s.state == "in_progress" || s.state == "idle")
+        if (isOnlineActive) return@filter true
+
+        if (activeTasks != null && taskId != null && taskId !in activeTasks.activeTaskIds) {
+            val oldest = activeTasks.oldestUpdatedAt
+            val updated = s.lastUpdatedAt?.takeIf { it.isNotBlank() }
+            if (activeTasks.isExhaustive || oldest == null || updated == null || updated >= oldest) {
+                return@filter false
+            }
+        }
+        true
     }
 }
 

@@ -207,6 +207,7 @@ class MainActivity : ComponentActivity() {
                             onDismissCompactionNotice = vm::dismissCompactionNotice,
                             onSelectModel = vm::selectModel,
                             onSelectReasoningEffort = vm::selectReasoningEffort,
+                            onSelectContextTier = vm::selectContextTier,
                             onUpdateSessionMode = vm::updateSessionMode,
                             onUpdateApprovalMode = vm::updateApprovalMode,
                             onRepairSandbox = vm::repairSandbox,

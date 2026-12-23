@@ -225,6 +225,22 @@ class TokenStore internal constructor(
         }
     }
 
+    fun getDeletedSessionKeys(): Set<String> {
+        return prefs.getStringSet(KEY_DELETED_SESSION_KEYS, emptySet())?.toSet().orEmpty()
+    }
+
+    fun markSessionDeleted(sessionId: String, taskId: String?) {
+        val cleanSid = sessionId.trim()
+        val cleanTid = taskId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanSid.isEmpty() && cleanTid == null) return
+        val next = LinkedHashSet<String>()
+        if (cleanSid.isNotEmpty()) next.add(cleanSid)
+        if (cleanTid != null) next.add(cleanTid)
+        next.addAll(getDeletedSessionKeys())
+        val capped = next.take(MAX_DELETED_SESSION_KEYS).toSet()
+        prefs.edit { putStringSet(KEY_DELETED_SESSION_KEYS, capped) }
+    }
+
     fun clearCacheOnly() {
         prefs.edit {
             remove(KEY_DASHBOARD_SNAPSHOT)
@@ -279,7 +295,9 @@ class TokenStore internal constructor(
         internal const val KEY_OAUTH_TOKEN_LEGACY = "oauth_token"
         internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
+        internal const val KEY_DELETED_SESSION_KEYS = "deleted_session_keys_v1"
         internal const val KEY_RECENT_DIRECTORIES = "recent_working_directories_v1"
+        private const val MAX_DELETED_SESSION_KEYS = 200
         private const val MAX_RECENT_DIRS_PER_HOST = 15
         private const val MAX_RECENT_DIR_HOSTS = 20
         val DEFAULT_QUICK_PHRASES = listOf("确认", "暂停", "继续", "排查下有没有bug")

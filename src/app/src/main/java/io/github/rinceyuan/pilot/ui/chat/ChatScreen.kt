@@ -216,6 +216,7 @@ fun ChatScreen(
     onDismissCompactionNotice: () -> Unit,
     onSelectModel: (String?) -> Unit,
     onSelectReasoningEffort: (String?) -> Unit,
+    onSelectContextTier: (String?) -> Unit = {},
     onUpdateSessionMode: (String) -> Unit,
     onUpdateApprovalMode: (String) -> Unit,
     onRepairSandbox: () -> Unit = {},
@@ -356,6 +357,7 @@ fun ChatScreen(
             liveState = liveState,
             onSelectModel = onSelectModel,
             onSelectEffort = onSelectReasoningEffort,
+            onSelectContextTier = onSelectContextTier,
             onDismiss = { showModelSheet = false }
         )
     }

@@ -135,6 +135,8 @@ data class LiveSessionState(
     val availableModels: List<ModelOption> = emptyList(),
     val selectedModelId: String? = null,
     val selectedReasoningEffort: String? = null,
+    val selectedContextTier: String? = null,
+    val selectedProviderId: String? = null,
     val sessionMode: String = "",
     val approvalMode: String = "",
     val effectiveApprovalMode: String = "",
@@ -220,7 +222,74 @@ data class LiveSessionState(
         hostActiveSessionUris = hostActiveSessionUris,
         errorMessage = errorMessage
     )
+
+    internal fun withRestoredSnapshot(
+        cached: CachedSessionSnapshot,
+        phase: ConnectionPhase = ConnectionPhase.CONNECTING,
+        environmentName: String = cached.environmentName.ifBlank { this.environmentName },
+        connectionProgress: ConnectionProgress = ConnectionProgress()
+    ): LiveSessionState = LiveSessionState(
+        phase = phase,
+        environmentName = environmentName,
+        defaultDirectory = defaultDirectory,
+        sessionUri = cached.sessionUri,
+        chatUri = cached.chatUri,
+        sessionTitle = cached.sessionTitle,
+        workingDirectory = cached.workingDirectory,
+        turns = cached.turns,
+        pendingMessages = cached.pendingMessages,
+        availableModels = availableModels,
+        selectedModelId = cached.selectedModelId,
+        selectedReasoningEffort = cached.selectedReasoningEffort,
+        selectedContextTier = cached.selectedContextTier,
+        selectedProviderId = cached.selectedProviderId,
+        sessionMode = cached.sessionMode,
+        approvalMode = cached.approvalMode,
+        effectiveApprovalMode = cached.effectiveApprovalMode,
+        usageInfo = cached.usageInfo,
+        autoModeResolution = cached.autoModeResolution,
+        checkpoints = cached.checkpoints,
+        githubReferences = cached.githubReferences,
+        changes = cached.changes,
+        changesets = cached.changesets,
+        remoteProjects = remoteProjects,
+        mcpServers = cached.mcpServers,
+        turnsNextCursor = cached.turnsNextCursor,
+        isOversizedWithoutHistory = cached.isOversizedWithoutHistory,
+        connectionProgress = connectionProgress,
+        localClientId = localClientId,
+        hostActiveSessionUris = hostActiveSessionUris,
+        errorMessage = null
+    )
 }
+
+internal data class CachedSessionSnapshot(
+    val sessionUri: String,
+    val chatUri: String?,
+    val envId: String?,
+    val environmentName: String,
+    val sessionTitle: String,
+    val workingDirectory: String,
+    val turns: List<ChatTurn>,
+    val turnsNextCursor: String?,
+    val pendingMessages: List<PendingChatMessage>,
+    val selectedModelId: String?,
+    val selectedReasoningEffort: String?,
+    val selectedContextTier: String?,
+    val selectedProviderId: String?,
+    val sessionMode: String,
+    val approvalMode: String,
+    val effectiveApprovalMode: String,
+    val usageInfo: SessionUsageInfo?,
+    val autoModeResolution: AutoModeResolution?,
+    val checkpoints: List<CheckpointSummary>,
+    val githubReferences: List<GitHubReferenceItem>,
+    val changes: SessionChangesSummary?,
+    val changesets: List<ChangesetDescriptor>,
+    val mcpServers: List<McpServerInfo>,
+    val isOversizedWithoutHistory: Boolean,
+    val cachedAtMs: Long = System.currentTimeMillis()
+)
 
 data class HostStatusEvent(
     val environmentId: String,

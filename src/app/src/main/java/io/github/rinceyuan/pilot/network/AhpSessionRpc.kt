@@ -84,15 +84,32 @@ fun AhpSessionClient.selectModel(modelId: String?) {
     _state.update { s ->
         val modelInfo = s.availableModels.firstOrNull { it.id == modelId }
         val effort = s.selectedReasoningEffort?.takeIf { modelInfo?.reasoningEfforts?.contains(it) == true }
+        val tier = if (modelId == null) {
+            null
+        } else {
+            val allowedTiers = modelInfo?.contextTiers.orEmpty()
+            when {
+                allowedTiers.isEmpty() -> s.selectedContextTier?.takeIf { modelId == s.selectedModelId }
+                s.selectedContextTier != null && s.selectedContextTier in allowedTiers -> s.selectedContextTier
+                else -> null
+            }
+        }
+        val provider = if (modelId == null) null else s.selectedProviderId
         s.copy(
             selectedModelId = modelId,
-            selectedReasoningEffort = effort
+            selectedReasoningEffort = effort,
+            selectedContextTier = tier,
+            selectedProviderId = provider
         )
     }
 }
 
 fun AhpSessionClient.selectReasoningEffort(effort: String?) {
     _state.update { it.copy(selectedReasoningEffort = effort) }
+}
+
+fun AhpSessionClient.selectContextTier(contextTier: String?) {
+    _state.update { it.copy(selectedContextTier = contextTier?.takeIf { t -> t.isNotBlank() }) }
 }
 
 fun AhpSessionClient.dismissError() {
@@ -133,6 +150,20 @@ fun AhpSessionClient.sendUserMessage(
     val nowIso = Instant.now().toString()
     val modelId = snapshotState.selectedModelId?.takeIf { it.isNotBlank() }
     val reasoningEffort = snapshotState.selectedReasoningEffort?.takeIf { it.isNotBlank() }
+    val contextTier = snapshotState.selectedContextTier?.takeIf { it.isNotBlank() }
+    val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() }
+    val modelJson = modelId?.let { id ->
+        buildJsonObject {
+            put("id", id)
+            if (reasoningEffort != null || contextTier != null || providerId != null) {
+                putJsonObject("config") {
+                    if (reasoningEffort != null) put("reasoningEffort", reasoningEffort)
+                    if (contextTier != null) put("contextTier", contextTier)
+                    if (providerId != null) put("providerId", providerId)
+                }
+            }
+        }
+    }
     val shouldPending = snapshotState.activeTurnId != null
     val pendingKind = if (sendAsSteering) "steering" else "queued"
     val attachmentJsonArray = if (attachments.isNotEmpty()) {
@@ -188,15 +219,8 @@ fun AhpSessionClient.sendUserMessage(
                             put("copilot.mobile.sendType", "steering")
                         }
                     }
-                    if (modelId != null) {
-                        putJsonObject("model") {
-                            put("id", modelId)
-                            if (reasoningEffort != null) {
-                                putJsonObject("config") {
-                                    put("reasoningEffort", reasoningEffort)
-                                }
-                            }
-                        }
+                    if (modelJson != null) {
+                        put("model", modelJson)
                     }
                 }
             }
@@ -211,6 +235,9 @@ fun AhpSessionClient.sendUserMessage(
                     startedAt = nowIso,
                     userText = trimmed,
                     modelId = modelId,
+                    modelReasoningEffort = reasoningEffort,
+                    modelContextTier = contextTier,
+                    modelProviderId = providerId,
                     isActive = true,
                     attachmentLabels = attachments.map { it.label }
                 )
@@ -231,15 +258,8 @@ fun AhpSessionClient.sendUserMessage(
                     if (attachmentJsonArray != null) {
                         put("attachments", attachmentJsonArray)
                     }
-                    if (modelId != null) {
-                        putJsonObject("model") {
-                            put("id", modelId)
-                            if (reasoningEffort != null) {
-                                putJsonObject("config") {
-                                    put("reasoningEffort", reasoningEffort)
-                                }
-                            }
-                        }
+                    if (modelJson != null) {
+                        put("model", modelJson)
                     }
                 }
             }

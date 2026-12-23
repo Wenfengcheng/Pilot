@@ -177,7 +177,12 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
             val startedAt = action["startedAt"]?.jsonPrimitive?.contentOrNull
             val msgObj = action["message"] as? JsonObject
             val text = msgObj?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val modelId = (msgObj?.get("model") as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+            val modelObj = msgObj?.get("model") as? JsonObject
+            val modelId = modelObj?.get("id")?.jsonPrimitive?.contentOrNull
+            val modelCfg = modelObj?.get("config") as? JsonObject
+            val modelReasoningEffort = modelCfg?.get("reasoningEffort")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val modelContextTier = modelCfg?.get("contextTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val modelProviderId = modelCfg?.get("providerId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val isInternal = (msgObj?.get("_meta") as? JsonObject)
                 ?.get("copilot.visibility")?.jsonPrimitive?.contentOrNull
                 .equals("internal", ignoreCase = true)
@@ -189,6 +194,9 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                         isActive = true,
                         userText = text.ifBlank { this[existingIdx].userText },
                         modelId = modelId ?: this[existingIdx].modelId,
+                        modelReasoningEffort = modelReasoningEffort ?: this[existingIdx].modelReasoningEffort,
+                        modelContextTier = modelContextTier ?: this[existingIdx].modelContextTier,
+                        modelProviderId = modelProviderId ?: this[existingIdx].modelProviderId,
                         isInternal = isInternal || this[existingIdx].isInternal,
                         attachmentLabels = attachmentLabels.ifEmpty { this[existingIdx].attachmentLabels }
                     )
@@ -199,6 +207,9 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                     startedAt = startedAt,
                     userText = text,
                     modelId = modelId,
+                    modelReasoningEffort = modelReasoningEffort,
+                    modelContextTier = modelContextTier,
+                    modelProviderId = modelProviderId,
                     isActive = true,
                     isInternal = isInternal,
                     attachmentLabels = attachmentLabels
@@ -739,7 +750,10 @@ fun AhpParser.mergeDeltaBypassTurns(
         isActive = firstLive.isActive,
         state = firstLive.state ?: lastHist.state,
         durationMs = firstLive.durationMs ?: lastHist.durationMs,
-        modelId = firstLive.modelId ?: lastHist.modelId
+        modelId = firstLive.modelId ?: lastHist.modelId,
+        modelReasoningEffort = firstLive.modelReasoningEffort ?: lastHist.modelReasoningEffort,
+        modelContextTier = firstLive.modelContextTier ?: lastHist.modelContextTier,
+        modelProviderId = firstLive.modelProviderId ?: lastHist.modelProviderId
     )
     return historicalTurns.dropLast(1) + folded + liveNewTurns.drop(1)
 }

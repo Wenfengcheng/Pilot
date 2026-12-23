@@ -168,6 +168,11 @@ class AhpSessionClient(
     internal val oversizedChatUris = ConcurrentHashMap.newKeySet<String>()
     internal val slowSnapshotChatUris = ConcurrentHashMap.newKeySet<String>()
     internal val snapshotTimeoutCounts = ConcurrentHashMap<String, Int>()
+    internal val sessionSnapshotCacheLock = Any()
+    internal val sessionSnapshotCache = object : LinkedHashMap<String, CachedSessionSnapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSessionSnapshot>?): Boolean =
+            size > MAX_CACHED_SESSION_SNAPSHOTS
+    }
     internal val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -555,7 +560,64 @@ class AhpSessionClient(
     }
 
 
+    fun cacheCurrentSessionSnapshot() {
+        val s = _state.value
+        val uri = s.sessionUri?.takeIf { it.isNotBlank() } ?: return
+        if (s.phase == ConnectionPhase.READ_ONLY_HISTORY) return
+        if (s.turns.isEmpty() && s.phase != ConnectionPhase.CONNECTED) return
+        val snapshot = CachedSessionSnapshot(
+            sessionUri = uri,
+            chatUri = s.chatUri ?: currentChatUri,
+            envId = connectedEnvId ?: lastReconnectEnvId,
+            environmentName = s.environmentName,
+            sessionTitle = s.sessionTitle,
+            workingDirectory = s.workingDirectory,
+            turns = s.turns.takeLast(MAX_CACHED_TURNS_PER_SESSION),
+            turnsNextCursor = s.turnsNextCursor,
+            pendingMessages = s.pendingMessages,
+            selectedModelId = s.selectedModelId,
+            selectedReasoningEffort = s.selectedReasoningEffort,
+            selectedContextTier = s.selectedContextTier,
+            selectedProviderId = s.selectedProviderId,
+            sessionMode = s.sessionMode,
+            approvalMode = s.approvalMode,
+            effectiveApprovalMode = s.effectiveApprovalMode,
+            usageInfo = s.usageInfo,
+            autoModeResolution = s.autoModeResolution,
+            checkpoints = s.checkpoints,
+            githubReferences = s.githubReferences,
+            changes = s.changes,
+            changesets = s.changesets,
+            mcpServers = s.mcpServers,
+            isOversizedWithoutHistory = s.isOversizedWithoutHistory
+        )
+        synchronized(sessionSnapshotCacheLock) {
+            sessionSnapshotCache[uri] = snapshot
+        }
+    }
+
+    internal fun getCachedSessionSnapshot(sessionUri: String?): CachedSessionSnapshot? {
+        if (sessionUri.isNullOrBlank()) return null
+        return synchronized(sessionSnapshotCacheLock) {
+            sessionSnapshotCache[sessionUri]
+        }
+    }
+
+    fun evictSessionSnapshot(sessionUri: String?) {
+        if (sessionUri.isNullOrBlank()) return
+        synchronized(sessionSnapshotCacheLock) {
+            sessionSnapshotCache.remove(sessionUri)
+        }
+    }
+
+    fun clearSessionSnapshotCache() {
+        synchronized(sessionSnapshotCacheLock) {
+            sessionSnapshotCache.clear()
+        }
+    }
+
     fun unsubscribeCurrent() {
+        cacheCurrentSessionSnapshot()
         cancelHistoryBackfill()
         lastSubscription = null
         closeChangeset()
@@ -572,6 +634,7 @@ class AhpSessionClient(
 
     fun disconnect() {
         unsubscribeCurrent()
+        clearSessionSnapshotCache()
         closeSocketInternal()
         lastReconnectEnvId = null
         lastReconnectClientId = null
@@ -593,6 +656,7 @@ class AhpSessionClient(
      * for fast delta replay when the user returns to the app.
      */
     fun suspendForScreenOff() {
+        cacheCurrentSessionSnapshot()
         stopAhpKeepAliveTimer()
         cancelHistoryBackfill(clearBackfilled = false)
         val ws = webSocket
@@ -1032,6 +1096,10 @@ class AhpSessionClient(
             var nextTurnsNextCursor = s.turnsNextCursor
             var nextLoadingOlderTurns = s.isLoadingOlderTurns
             var nextChangesets = s.changesets
+            var nextModelId = s.selectedModelId
+            var nextEffort = s.selectedReasoningEffort
+            var nextContextTier = s.selectedContextTier
+            var nextProviderId = s.selectedProviderId
 
             for ((params, action) in batch) {
                 val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1043,6 +1111,17 @@ class AhpSessionClient(
                     shouldClearStaleError = true
                 }
                 when (actionType) {
+                    "chat/turnStarted" -> {
+                        val modelObj = (action["message"] as? JsonObject)?.get("model") as? JsonObject
+                        val turnModelId = modelObj?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        if (turnModelId != null) {
+                            val cfg = modelObj["config"] as? JsonObject
+                            nextModelId = turnModelId
+                            nextEffort = cfg?.get("reasoningEffort")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            nextContextTier = cfg?.get("contextTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            nextProviderId = cfg?.get("providerId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        }
+                    }
                     "chat/turnsLoaded" -> {
                         val loadedTurns = AhpParser.parseChatSnapshot(action)
                         if (loadedTurns.isNotEmpty()) {
@@ -1127,6 +1206,10 @@ class AhpSessionClient(
                 backgroundWork = nextBgWork,
                 remoteDraftText = nextRemoteDraft,
                 changesets = nextChangesets,
+                selectedModelId = nextModelId,
+                selectedReasoningEffort = nextEffort,
+                selectedContextTier = nextContextTier,
+                selectedProviderId = nextProviderId,
                 errorMessage = if (shouldClearStaleError) null else s.errorMessage
             )
         }
@@ -1214,15 +1297,29 @@ class AhpSessionClient(
                     }
                 }
                 "session/configChanged" -> {
-                    val key = action["key"]?.jsonPrimitive?.contentOrNull
-                    val value = action["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    if (key != null) {
+                    val cfgObj = action["config"] as? JsonObject
+                    if (cfgObj != null) {
+                        val mode = cfgObj["mode"]?.jsonPrimitive?.contentOrNull
+                        val approval = cfgObj["approvalMode"]?.jsonPrimitive?.contentOrNull
+                        val effApproval = cfgObj["effectiveApprovalMode"]?.jsonPrimitive?.contentOrNull
                         _state.update { s ->
-                            when (key) {
-                                "mode" -> s.copy(sessionMode = value)
-                                "approvalMode" -> s.copy(approvalMode = value)
-                                "effectiveApprovalMode" -> s.copy(effectiveApprovalMode = value)
-                                else -> s
+                            s.copy(
+                                sessionMode = mode ?: s.sessionMode,
+                                approvalMode = approval ?: s.approvalMode,
+                                effectiveApprovalMode = effApproval ?: s.effectiveApprovalMode
+                            )
+                        }
+                    } else {
+                        val key = action["key"]?.jsonPrimitive?.contentOrNull
+                        val value = action["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (key != null) {
+                            _state.update { s ->
+                                when (key) {
+                                    "mode" -> s.copy(sessionMode = value)
+                                    "approvalMode" -> s.copy(approvalMode = value)
+                                    "effectiveApprovalMode" -> s.copy(effectiveApprovalMode = value)
+                                    else -> s
+                                }
                             }
                         }
                     }
@@ -1403,5 +1500,10 @@ class AhpSessionClient(
                 s.copy(changesetViewer = AhpParser.reduceChangesetAction(s.changesetViewer, action))
             }
         }
+    }
+
+    companion object {
+        internal const val MAX_CACHED_SESSION_SNAPSHOTS = 8
+        internal const val MAX_CACHED_TURNS_PER_SESSION = 80
     }
 }

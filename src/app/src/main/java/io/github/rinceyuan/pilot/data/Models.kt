@@ -387,6 +387,9 @@ data class ChatTurn(
     val startedAt: String? = null,
     val userText: String = "",
     val modelId: String? = null,
+    val modelReasoningEffort: String? = null,
+    val modelContextTier: String? = null,
+    val modelProviderId: String? = null,
     val parts: List<ChatPart> = emptyList(),
     val isActive: Boolean = false,
     val state: String? = null,
@@ -428,7 +431,8 @@ data class ModelOption(
     val name: String,
     val vendor: String = "",
     val maxContextWindow: Int? = null,
-    val reasoningEfforts: List<String> = emptyList()
+    val reasoningEfforts: List<String> = emptyList(),
+    val contextTiers: List<String> = emptyList()
 )
 
 data class SessionUsageInfo(

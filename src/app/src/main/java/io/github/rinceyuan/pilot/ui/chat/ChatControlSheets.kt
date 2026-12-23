@@ -160,6 +160,7 @@ internal fun ModelPickerBottomSheet(
     liveState: LiveSessionState,
     onSelectModel: (String?) -> Unit,
     onSelectEffort: (String?) -> Unit,
+    onSelectContextTier: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val selectedModel = liveState.availableModels.firstOrNull { it.id == liveState.selectedModelId }
@@ -210,6 +211,43 @@ internal fun ModelPickerBottomSheet(
                             selected = liveState.selectedReasoningEffort == eff,
                             onClick = { onSelectEffort(eff) },
                             label = { Text(eff) }
+                        )
+                    }
+                }
+            }
+
+            val availableTiers = selectedModel?.contextTiers.orEmpty()
+            val showContextTierSelector = availableTiers.isNotEmpty() || liveState.selectedContextTier != null
+            if (showContextTierSelector) {
+                val tierOptions = if (availableTiers.isNotEmpty()) availableTiers else listOf("default", "long_context")
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "上下文窗口 (contextTier)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GhColors.Primary
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = liveState.selectedContextTier == null,
+                        onClick = { onSelectContextTier(null) },
+                        label = { Text("跟随会话") }
+                    )
+                    tierOptions.forEach { tier ->
+                        val label = when (tier) {
+                            "long_context" -> "长上下文 (1M)"
+                            "default" -> "标准 (200K)"
+                            else -> tier
+                        }
+                        FilterChip(
+                            selected = liveState.selectedContextTier == tier,
+                            onClick = { onSelectContextTier(tier) },
+                            label = { Text(label) }
                         )
                     }
                 }
@@ -283,6 +321,7 @@ internal fun ModelPickerBottomSheet(
                                         if (model.vendor.isNotBlank()) append(" · ${model.vendor}")
                                         val ctx = model.maxContextWindow
                                         if (ctx != null && ctx > 0) append(" · ${formatK(ctx.toLong())}")
+                                        if ("long_context" in model.contextTiers) append(" · 支持 1M")
                                     }
                                     Text(
                                         text = sub,

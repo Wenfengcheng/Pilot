@@ -48,6 +48,12 @@ internal suspend inline fun <T> runCatchingActive(block: () -> T): Result<T> {
     return result
 }
 
+data class ActiveTasksSummary(
+    val activeTaskIds: Set<String>,
+    val isExhaustive: Boolean,
+    val oldestUpdatedAt: String?
+)
+
 class CmcApiClient(
     private val http: OkHttpClient,
     private val json: Json = Json { ignoreUnknownKeys = true }
@@ -106,6 +112,43 @@ class CmcApiClient(
             is JsonObject -> json.decodeFromString<SessionsEnvelope>(raw).sessions
             else -> emptyList()
         }
+    }
+
+    /**
+     * Fetches the active (non-archived, non-deleted) Mission Control tasks list so
+     * [listSessions] can filter out orphaned sessions whose parent task was deleted or archived.
+     */
+    suspend fun listActiveTasksSummary(token: String, pageSize: Int = 100): ActiveTasksSummary {
+        val raw = getJson(
+            "https://api.github.com/cmc_internal/api/agents/tasks?page_size=$pageSize",
+            token
+        )
+        val root = json.parseToJsonElement(raw)
+        val arr = when (root) {
+            is JsonArray -> root
+            is JsonObject -> root["tasks"] as? JsonArray ?: emptyList<JsonElement>()
+            else -> emptyList<JsonElement>()
+        }
+        val activeIds = HashSet<String>(arr.size)
+        var oldestUpdatedAt: String? = null
+        for (item in arr) {
+            val obj = item as? JsonObject ?: continue
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            val archivedAt = obj["archived_at"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val deletedAt = obj["deleted_at"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            if (archivedAt == null && deletedAt == null) {
+                activeIds += id
+            }
+            val updatedAt = obj["updated_at"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            if (updatedAt != null && (oldestUpdatedAt == null || updatedAt < oldestUpdatedAt)) {
+                oldestUpdatedAt = updatedAt
+            }
+        }
+        return ActiveTasksSummary(
+            activeTaskIds = activeIds,
+            isExhaustive = arr.size < pageSize,
+            oldestUpdatedAt = oldestUpdatedAt
+        )
     }
 
     suspend fun getSession(token: String, sessionId: String): SessionSummary? {
