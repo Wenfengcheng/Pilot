@@ -1204,8 +1204,16 @@ suspend fun AhpSessionClient.attachToSession(
 
         advanceStep("同步对话记录", "拉取最近对话快照...")
         val sessionFromSeq = sessionSnapObj["fromSeq"]?.jsonPrimitive?.longOrNull ?: lastSeenServerSeq.get()
-        if (shouldUseLightweightAttach(chatUri)) {
-            Log.d("AhpClient", "Known heavy/oversized chat ($chatUri); attaching directly via 0-byte delta-replay bypass")
+        val proactivelyHeavy = isProactivelyHeavySession(
+            usageInfo = parsedMeta.usageInfo,
+            checkpointCount = parsedMeta.checkpoints.size,
+            historyTaskId = historyTaskId
+        )
+        if (shouldUseLightweightAttach(chatUri) || proactivelyHeavy) {
+            Log.d(
+                "AhpClient",
+                "Using 0-byte delta-replay fast path for chat ($chatUri; cached=${shouldUseLightweightAttach(chatUri)}, proactivelyHeavy=$proactivelyHeavy, tokens=${parsedMeta.usageInfo?.currentTokens}, checkpoints=${parsedMeta.checkpoints.size})"
+            )
             advanceStep("同步对话记录", "切换轻量实时通道...")
             val bypassed = tryDeltaBypassForLargeChat(
                 token = token,
@@ -1253,110 +1261,48 @@ suspend fun AhpSessionClient.attachToSession(
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            var failure = t
-            var failureKind = classifySubscribeFailure(failure)
-            if (failureKind == SubscribeFailureKind.OTHER) throw failure
+            val failureKind = classifySubscribeFailure(t)
+            if (failureKind == SubscribeFailureKind.OTHER) throw t
 
-            // On a timeout (socket still open), first try a smaller turn window so hosts supporting
-            // SubscribeParams.view.turns can return quickly and paginate older turns via fetchTurns.
-            if (failureKind == SubscribeFailureKind.TIMEOUT && webSocket != null && connectedEnvId == env.id) {
-                Log.w("AhpClient", "chat/subscribe(maxTurns=$INITIAL_CHAT_MAX_TURNS) timed out; retrying with maxTurns=$FALLBACK_CHAT_MAX_TURNS")
-                advanceStep("同步对话记录", "上下文较长，切换轻量窗口重试...")
-                val smallerResp = try {
-                    rpcCall(
-                        "subscribe",
-                        buildChatSubscribeParams(chatUri, maxTurns = FALLBACK_CHAT_MAX_TURNS),
-                        timeoutMs = FALLBACK_CHAT_SUBSCRIBE_TIMEOUT_MS
-                    ).jsonObject
-                } catch (ce2: kotlinx.coroutines.CancellationException) {
-                    throw ce2
-                } catch (t2: Throwable) {
-                    failure = t2
-                    failureKind = classifySubscribeFailure(t2)
-                    if (failureKind == SubscribeFailureKind.OTHER) throw t2
-                    null
-                }
-                if (smallerResp != null) {
-                    clearSnapshotBypassMarks(chatUri)
-                    smallerResp
-                } else {
-                    val definitiveRelayDrop = failureKind == SubscribeFailureKind.RELAY_DROP
-                    val msg = failure.message.orEmpty()
-                    Log.w("AhpClient", "chat/subscribe fallback failed ($msg, definitive=$definitiveRelayDrop); attempting delta-replay bypass from seq=$sessionFromSeq")
-                    advanceStep(
-                        "同步对话记录",
-                        if (definitiveRelayDrop) "会话快照超 32MB，切换轻量实时通道..." else "上下文较长，切换轻量实时通道..."
-                    )
-                    val bypassed = tryDeltaBypassForLargeChat(
-                        token = token,
-                        env = env,
-                        sessionUri = sessionUri,
-                        chatUri = chatUri,
-                        title = title,
-                        cwd = cwd,
-                        parsedMeta = parsedMeta,
-                        initialChangesets = initialChangesets,
-                        initialActiveClients = initialActiveClients,
-                        prevSeq = sessionFromSeq,
-                        passiveWarning = passiveWarning,
-                        historyTaskId = historyTaskId,
-                        reuseExistingConnection = false,
-                        isConfirmedOversized = definitiveRelayDrop
-                    )
-                    if (bypassed) {
-                        recordSlowSnapshotBypass(chatUri, definitiveRelayDrop)
-                        return
-                    }
-                    if (!definitiveRelayDrop) {
-                        Log.w("AhpClient", "Delta-replay bypass unavailable after timeout; rethrowing for transient reconnect")
-                        throw failure
-                    }
-                    Log.w("AhpClient", "Delta-replay bypass unavailable; falling back to cloud history")
-                    throw ChatSnapshotTooLargeException(
-                        "该会话实时快照超出宿主机 32MB 传输上限（${msg.ifBlank { "中继通道关闭" }}）"
-                    )
-                }
-            } else {
-                // Copilot CLI <=1.0.129 ignores SubscribeParams.view.turns on chat/subscribe and closes the relay
-                // when the full ChatState snapshot exceeds 32 MiB. Attempt a delta-replay reconnect using the
-                // just-received session fromSeq so we attach to the live chat stream without pulling the 32 MiB blob,
-                // and backfill past turns from cloud history.
-                val definitiveRelayDrop = failureKind == SubscribeFailureKind.RELAY_DROP
-                val msg = failure.message.orEmpty()
-                Log.w("AhpClient", "chat/subscribe hit snapshot limit ($msg, definitive=$definitiveRelayDrop); attempting delta-replay bypass from seq=$sessionFromSeq")
-                advanceStep(
-                    "同步对话记录",
-                    if (definitiveRelayDrop) "会话快照超 32MB，切换轻量实时通道..." else "上下文较长，切换轻量实时通道..."
-                )
-                val bypassed = tryDeltaBypassForLargeChat(
-                    token = token,
-                    env = env,
-                    sessionUri = sessionUri,
-                    chatUri = chatUri,
-                    title = title,
-                    cwd = cwd,
-                    parsedMeta = parsedMeta,
-                    initialChangesets = initialChangesets,
-                    initialActiveClients = initialActiveClients,
-                    prevSeq = sessionFromSeq,
-                    passiveWarning = passiveWarning,
-                    historyTaskId = historyTaskId,
-                    reuseExistingConnection = false,
-                    isConfirmedOversized = definitiveRelayDrop
-                )
-                if (bypassed) {
-                    recordSlowSnapshotBypass(chatUri, definitiveRelayDrop)
-                    return
-                }
-                if (!definitiveRelayDrop) {
-                    Log.w("AhpClient", "Delta-replay bypass unavailable after timeout; rethrowing for transient reconnect")
-                    throw failure
-                }
-                Log.w("AhpClient", "Delta-replay bypass unavailable; falling back to cloud history")
-                throw ChatSnapshotTooLargeException(
-                    "该会话实时快照超出宿主机 32MB 传输上限（${msg.ifBlank { "中继通道关闭" }}）"
-                )
+            // Copilot CLI <=1.0.129 ignores SubscribeParams.view.turns on chat/subscribe and sends the full
+            // ChatState snapshot (or closes the relay above 32 MiB). Switch directly to 0-byte delta-replay
+            // reconnect using the just-received session fromSeq + cloud history backfill without a redundant
+            // second subscribe wait.
+            val definitiveRelayDrop = failureKind == SubscribeFailureKind.RELAY_DROP
+            val msg = t.message.orEmpty()
+            Log.w("AhpClient", "chat/subscribe failed ($msg, definitive=$definitiveRelayDrop); attempting delta-replay bypass from seq=$sessionFromSeq")
+            advanceStep(
+                "同步对话记录",
+                if (definitiveRelayDrop) "会话快照超 32MB，切换轻量实时通道..." else "上下文较长，切换轻量实时通道..."
+            )
+            val bypassed = tryDeltaBypassForLargeChat(
+                token = token,
+                env = env,
+                sessionUri = sessionUri,
+                chatUri = chatUri,
+                title = title,
+                cwd = cwd,
+                parsedMeta = parsedMeta,
+                initialChangesets = initialChangesets,
+                initialActiveClients = initialActiveClients,
+                prevSeq = sessionFromSeq,
+                passiveWarning = passiveWarning,
+                historyTaskId = historyTaskId,
+                reuseExistingConnection = false,
+                isConfirmedOversized = definitiveRelayDrop
+            )
+            if (bypassed) {
+                recordSlowSnapshotBypass(chatUri, definitiveRelayDrop)
+                return
             }
+            if (!definitiveRelayDrop) {
+                Log.w("AhpClient", "Delta-replay bypass unavailable after timeout; rethrowing for transient reconnect")
+                throw t
+            }
+            Log.w("AhpClient", "Delta-replay bypass unavailable; falling back to cloud history")
+            throw ChatSnapshotTooLargeException(
+                "该会话实时快照超出宿主机 32MB 传输上限（${msg.ifBlank { "中继通道关闭" }}）"
+            )
         }
         val chatSnapObj = chatSnapResp["snapshot"] as? JsonObject
         updateServerSeq(chatSnapObj?.get("fromSeq")?.jsonPrimitive?.longOrNull)
@@ -1654,10 +1600,20 @@ suspend fun AhpSessionClient.discoverHostSessions(token: String, env: Environmen
 
 internal const val INITIAL_CHAT_MAX_TURNS = 20
 internal const val FAST_RECONNECT_CHAT_MAX_TURNS = 10
-internal const val FALLBACK_CHAT_MAX_TURNS = 5
-internal const val CHAT_SUBSCRIBE_TIMEOUT_MS = 20_000L
-internal const val FALLBACK_CHAT_SUBSCRIBE_TIMEOUT_MS = 12_000L
+internal const val CHAT_SUBSCRIBE_TIMEOUT_MS = 12_000L
+internal const val HEAVY_CONTEXT_TOKEN_THRESHOLD = 100_000L
+internal const val HEAVY_CONTEXT_CHECKPOINT_THRESHOLD = 15
 internal const val REPEATED_TIMEOUT_PROMOTION_THRESHOLD = 2
+
+internal fun isProactivelyHeavySession(
+    usageInfo: SessionUsageInfo?,
+    checkpointCount: Int,
+    historyTaskId: String?
+): Boolean {
+    if (historyTaskId.isNullOrBlank()) return false
+    val tokens = usageInfo?.conversationTokens ?: usageInfo?.currentTokens ?: 0L
+    return tokens >= HEAVY_CONTEXT_TOKEN_THRESHOLD || checkpointCount >= HEAVY_CONTEXT_CHECKPOINT_THRESHOLD
+}
 
 internal enum class SubscribeFailureKind {
     RELAY_DROP,

@@ -1,12 +1,14 @@
 package io.github.rinceyuan.pilot
 
+import io.github.rinceyuan.pilot.data.SessionUsageInfo
 import io.github.rinceyuan.pilot.network.AhpSessionClient
 import io.github.rinceyuan.pilot.network.CmcApiClient
-import io.github.rinceyuan.pilot.network.FALLBACK_CHAT_MAX_TURNS
+import io.github.rinceyuan.pilot.network.FAST_RECONNECT_CHAT_MAX_TURNS
 import io.github.rinceyuan.pilot.network.RelayClosedException
 import io.github.rinceyuan.pilot.network.SubscribeFailureKind
 import io.github.rinceyuan.pilot.network.buildChatSubscribeParams
 import io.github.rinceyuan.pilot.network.classifySubscribeFailure
+import io.github.rinceyuan.pilot.network.isProactivelyHeavySession
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -84,11 +86,26 @@ class LongContextAttachTest {
     }
 
     @Test
+    fun isProactivelyHeavySession_triggersOnHighTokensOrManyCheckpointsOnlyWithHistoryTaskId() {
+        val light = SessionUsageInfo(currentTokens = 25_000L, tokenLimit = 200_000L)
+        val heavy = SessionUsageInfo(currentTokens = 120_000L, tokenLimit = 200_000L)
+        val heavyConv = SessionUsageInfo(currentTokens = 130_000L, conversationTokens = 105_000L)
+
+        assertFalse(isProactivelyHeavySession(light, checkpointCount = 3, historyTaskId = "task-1"))
+        assertTrue(isProactivelyHeavySession(heavy, checkpointCount = 2, historyTaskId = "task-1"))
+        assertTrue(isProactivelyHeavySession(heavyConv, checkpointCount = 0, historyTaskId = "task-1"))
+        assertTrue(isProactivelyHeavySession(light, checkpointCount = 15, historyTaskId = "task-1"))
+        // Without a cloud historyTaskId, do not skip chat/subscribe proactively
+        assertFalse(isProactivelyHeavySession(heavy, checkpointCount = 20, historyTaskId = null))
+        assertFalse(isProactivelyHeavySession(heavy, checkpointCount = 20, historyTaskId = "  "))
+    }
+
+    @Test
     fun buildChatSubscribeParams_appliesCustomMaxTurns() {
         val http = OkHttpClient()
         val client = AhpSessionClient(http, CmcApiClient(http))
-        val params = client.buildChatSubscribeParams("ahp-chat:/test", maxTurns = FALLBACK_CHAT_MAX_TURNS)
+        val params = client.buildChatSubscribeParams("ahp-chat:/test", maxTurns = FAST_RECONNECT_CHAT_MAX_TURNS)
         val view = params["view"]!!.jsonObject
-        assertEquals(FALLBACK_CHAT_MAX_TURNS, view["turns"]!!.jsonPrimitive.int)
+        assertEquals(FAST_RECONNECT_CHAT_MAX_TURNS, view["turns"]!!.jsonPrimitive.int)
     }
 }
