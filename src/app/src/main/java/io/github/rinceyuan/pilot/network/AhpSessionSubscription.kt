@@ -407,7 +407,7 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                     return@withLock false
                 }
                 if (sessionUri in missing) {
-                    val snapResp = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }).jsonObject
+                    val snapResp = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }, timeoutMs = SESSION_SUBSCRIBE_TIMEOUT_MS, maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS).jsonObject
                     val snapObj = snapResp["snapshot"] as? JsonObject
                     updateServerSeq(snapObj?.get("fromSeq")?.jsonPrimitive?.longOrNull)
                     (snapObj?.get("state") as? JsonObject)?.let { applySessionSnapshot(sessionUri, it, fallbackTitle) }
@@ -598,7 +598,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         currentChatUri = chatUri
         if (sessionUri in missing) {
             runCatchingActive {
-                val snapResp = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }).jsonObject
+                val snapResp = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }, timeoutMs = SESSION_SUBSCRIBE_TIMEOUT_MS, maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS).jsonObject
                 updateServerSeq((snapResp["snapshot"] as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull)
             }
         }
@@ -1221,7 +1221,7 @@ suspend fun AhpSessionClient.attachToSession(
 
     try {
         val sessionSnapResp = try {
-            rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }).jsonObject
+            rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }, timeoutMs = SESSION_SUBSCRIBE_TIMEOUT_MS, maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS).jsonObject
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -1239,7 +1239,7 @@ suspend fun AhpSessionClient.attachToSession(
             }
             Log.d("AhpClient", "listSessions returned ${listedUris.size} item(s): $listedUris")
             try {
-                rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }).jsonObject
+                rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }, timeoutMs = SESSION_SUBSCRIBE_TIMEOUT_MS, maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS).jsonObject
             } catch (ce2: kotlinx.coroutines.CancellationException) {
                 throw ce2
             } catch (t2: Throwable) {
@@ -1317,7 +1317,7 @@ suspend fun AhpSessionClient.attachToSession(
                     preserveProgressStep = true
                 )
                 runCatchingActive {
-                    val resnap = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }).jsonObject
+                    val resnap = rpcCall("subscribe", buildJsonObject { put("channel", sessionUri) }, timeoutMs = SESSION_SUBSCRIBE_TIMEOUT_MS, maxWhileStreamingMs = CHAT_SUBSCRIBE_MAX_STREAMING_MS).jsonObject
                     updateServerSeq((resnap["snapshot"] as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull)
                     currentSessionUri = sessionUri
                 }
@@ -1692,6 +1692,11 @@ suspend fun AhpSessionClient.discoverHostSessions(token: String, env: Environmen
 internal const val INITIAL_CHAT_MAX_TURNS = 20
 internal const val FAST_RECONNECT_CHAT_MAX_TURNS = 10
 internal const val CHAT_SUBSCRIBE_TIMEOUT_MS = 12_000L
+/**
+ * The session snapshot (~200 KB, one frame) is mandatory for every attach path, including delta replay;
+ * on a ~13 KB/s link it took 17 s, so the generic 20 s RPC timeout left almost no margin.
+ */
+internal const val SESSION_SUBSCRIBE_TIMEOUT_MS = 45_000L
 /** Upper bound for a chat snapshot that is actively streaming chunks on a slow link. */
 internal const val CHAT_SUBSCRIBE_MAX_STREAMING_MS = 90_000L
 /** Host chunks are roughly 0.7 MB each; 5+ chunks means a multi-MB full transcript. */

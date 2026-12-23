@@ -1015,6 +1015,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDashboard(forceHostDiscovery: Boolean = false) {
         val token = tokenStore.token ?: return
+        if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) {
+            val caller = Throwable().stackTrace.drop(1)
+                .firstOrNull { !it.methodName.startsWith("refreshDashboard") }
+                ?.let { "${it.methodName}:${it.lineNumber}" }
+            Log.d(CONN_LOG_TAG, "refreshDashboard(force=$forceHostDiscovery) from $caller screen=${_uiState.value.screen}")
+        }
         lastDashboardRefreshAtMs = System.currentTimeMillis()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -1097,7 +1103,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val hasCache = discoveredHostSessions.containsKey(host.id)
                         // Each probe is a full tunnel + WebSocket + HPKE handshake; host online events and
                         // pull-to-refresh bypass this cooldown, routine refreshes reuse the cached host list.
-                        if (!forceHostDiscovery && hasCache && now - lastAt < HOST_DISCOVERY_COOLDOWN_MS) continue
+                        if (!forceHostDiscovery && hasCache && now - lastAt < HOST_DISCOVERY_COOLDOWN_MS) {
+                            Log.d(CONN_LOG_TAG, "host discovery skip ${host.id} (cooldown ${(now - lastAt) / 1000}s ago)")
+                            continue
+                        }
+                        Log.d(
+                            CONN_LOG_TAG,
+                            "host discovery probe ${host.id} (force=$forceHostDiscovery, hasCache=$hasCache, lastAt=${if (lastAt > 0) "${(now - lastAt) / 1000}s ago" else "never"})"
+                        )
                         lastHostDiscoveryAtMs[host.id] = now
                         discoveryJobs += viewModelScope.launch {
                             val hostSessions = runCatchingActive {
@@ -1357,7 +1370,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     // Transient reconnect failure on a live session: keep retrying instead of downgrading to read-only
                     maybeScheduleAutoReconnect(session, e.message)
                     if (!fromAutoReconnect && !_uiState.value.isNetworkOffline) {
-                        _uiState.update { it.copy(toastMessage = "连接失败，正在自动重连: ${e.message}") }
+                        // Device logs: a host busy with an active turn can leave `initialize` unanswered for
+                        // ~45 s and then recover; say so instead of reporting a generic connection failure.
+                        val toast = if (e.message.orEmpty().contains("宿主机响应超时")) {
+                            "宿主机暂时没有响应（电脑端可能正忙），正在自动重试…"
+                        } else {
+                            "连接失败，正在自动重连: ${e.message}"
+                        }
+                        _uiState.update { it.copy(toastMessage = toast) }
                     }
                 } else if (!session.taskId.isNullOrBlank()) {
                     try {
