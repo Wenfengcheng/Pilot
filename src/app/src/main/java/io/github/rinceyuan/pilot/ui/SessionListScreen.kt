@@ -816,6 +816,7 @@ private fun SessionCard(
     val liveControllable = session.isLiveCapable && isHostOnline &&
         (session.state == "in_progress" || session.state == "idle")
     val isStaleOnHost = liveControllable && hostConfirmedActive == false
+    val isLiveRunning = liveControllable && !isStaleOnHost && session.state == "in_progress"
     var menuExpanded by remember { mutableStateOf(false) }
 
     val dotColor = when {
@@ -832,8 +833,9 @@ private fun SessionCard(
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = GhColors.Surface),
         border = BorderStroke(
-            1.dp,
+            if (isLiveRunning) 1.5.dp else 1.dp,
             when {
+                isLiveRunning -> GhColors.Green.copy(alpha = 0.8f)
                 isPinned -> GhColors.Yellow.copy(alpha = 0.55f)
                 liveControllable -> GhColors.Primary.copy(alpha = 0.45f)
                 else -> GhColors.Border
