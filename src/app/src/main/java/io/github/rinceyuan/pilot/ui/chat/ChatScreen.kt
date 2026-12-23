@@ -235,9 +235,11 @@ fun ChatScreen(
     var showSessionSwitcherSheet by remember { mutableStateOf(false) }
     var sendAsSteering by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    // Bumped on every successful send so the transcript re-attaches to the bottom and shows the new message
+    var sendTick by remember { mutableIntStateOf(0) }
     val hapticSendReply: (String, Boolean) -> Boolean = { msg, steer ->
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        onSendReply(msg, steer)
+        onSendReply(msg, steer).also { if (it) sendTick++ }
     }
     val hapticCancelTurn: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -265,6 +267,7 @@ fun ChatScreen(
     var followBottom by remember(sessionKey) { mutableStateOf(true) }
     var hasNewWhileAway by remember(sessionKey) { mutableStateOf(false) }
     var userGestureScroll by remember(sessionKey) { mutableStateOf(false) }
+    val lastSeenTotalTurns = remember(sessionKey) { intArrayOf(-1) }
     var pendingAnchorIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
 
     // Filter internal system-injected turns (`copilot.visibility == "internal"`) to keep mobile chat clean
@@ -329,9 +332,19 @@ fun ChatScreen(
             if (!listState.isScrollInProgress) {
                 listState.scrollToItem(bottomAnchorIndex)
             }
-        } else {
+        } else if (totalTurns - lastSeenTotalTurns[0] in 0..1) {
+            // A jump of several turns is a history merge, not new output
             hasNewWhileAway = true
         }
+        lastSeenTotalTurns[0] = totalTurns
+    }
+
+    LaunchedEffect(sendTick) {
+        if (sendTick == 0) return@LaunchedEffect
+        followBottom = true
+        hasNewWhileAway = false
+        val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+        listState.scrollToItem(target)
     }
 
     LaunchedEffect(listState) {

@@ -730,12 +730,21 @@ fun AhpParser.mergeDeltaBypassTurns(
     currentStateTurns: List<ChatTurn>,
     preReconnectTurnIds: Set<String>
 ): List<ChatTurn> {
-    // Cloud history also contains the in-flight turn, but never as active. Keep the live copy of a
-    // still-running turn, or activeTurnId drops to null and the next send becomes a rejected turnStarted.
+    // Cloud history also contains the in-flight turn, but never as active. Keep it running (or activeTurnId
+    // drops to null and the next send becomes a rejected turnStarted) and keep both its earlier cloud parts
+    // and the newer live parts: a live-only attach only holds parts streamed since the reconnect.
     val activeLiveById = currentStateTurns.filter { it.isActive }.associateBy { it.id }
     @Suppress("NAME_SHADOWING")
     val historicalTurns = if (activeLiveById.isEmpty()) historicalTurns
-    else historicalTurns.map { activeLiveById[it.id] ?: it }
+    else historicalTurns.map { hist ->
+        val live = activeLiveById[hist.id] ?: return@map hist
+        val livePartsById = live.parts.associateBy { it.id }
+        val histPartIds = hist.parts.mapTo(HashSet()) { it.id }
+        live.copy(
+            userText = live.userText.ifBlank { hist.userText },
+            parts = hist.parts.map { livePartsById[it.id] ?: it } + live.parts.filter { it.id !in histPartIds }
+        )
+    }
     val historicalIds = historicalTurns.mapTo(HashSet()) { it.id }
     val liveNewTurns = currentStateTurns.filter { it.id !in preReconnectTurnIds && it.id !in historicalIds }
     if (liveNewTurns.isEmpty() || historicalTurns.isEmpty()) {

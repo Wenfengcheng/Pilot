@@ -1277,19 +1277,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         probeJob?.cancel()
         prewarmJob?.cancel()
         isOpeningSession = true
-        _uiState.update {
-            it.copy(
-                screen = AppScreen.CHAT,
-                activeSessionSummary = session,
-                attentionSessions = it.attentionSessions - session.id
-            )
+        try {
+            _uiState.update {
+                it.copy(
+                    screen = AppScreen.CHAT,
+                    activeSessionSummary = session,
+                    attentionSessions = it.attentionSessions - session.id
+                )
+            }
+            if (!fromAutoReconnect) {
+                ahpClient.prepareSessionTransition(session.ahpResourceUri, session.displayTitle)
+            }
+            attachJob?.cancel()
+        } finally {
+            isOpeningSession = false
         }
-        if (!fromAutoReconnect) {
-            ahpClient.prepareSessionTransition(session.ahpResourceUri, session.displayTitle)
-        }
-
-        attachJob?.cancel()
-        isOpeningSession = false
         attachJob = viewModelScope.launch {
             // Refresh environments when missing/offline/lacking HPKE keys, or on forceReconnect unless
             // we already have a cached online host + AWPS native resume token (avoids an extra REST RTT on handoff).

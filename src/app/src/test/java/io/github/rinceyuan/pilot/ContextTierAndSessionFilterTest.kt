@@ -1,5 +1,6 @@
 package io.github.rinceyuan.pilot
 
+import io.github.rinceyuan.pilot.data.ChatPart
 import io.github.rinceyuan.pilot.data.ChatTurn
 import io.github.rinceyuan.pilot.data.ModelOption
 import io.github.rinceyuan.pilot.data.SessionSummary
@@ -333,6 +334,19 @@ class ContextTierAndSessionFilterTest {
         )
         assertEquals(listOf("t1", "t2"), merged.map { it.id })
         assertTrue(merged.last().isActive)
+
+        // Live-only attach: the live copy holds only parts streamed after reconnect
+        val earlier = ChatPart.Markdown(id = "p1", content = "before reconnect")
+        val stale = ChatPart.Markdown(id = "p2", content = "par")
+        val fresh = ChatPart.Markdown(id = "p2", content = "partial now complete")
+        val newer = ChatPart.Markdown(id = "p3", content = "after reconnect")
+        val mergedParts = AhpParser.mergeDeltaBypassTurns(
+            historicalTurns = listOf(cloudCopyOfRunning.copy(parts = listOf(earlier, stale))),
+            currentStateTurns = listOf(running.copy(parts = listOf(fresh, newer))),
+            preReconnectTurnIds = emptySet()
+        ).single()
+        assertTrue(mergedParts.isActive)
+        assertEquals(listOf(earlier, fresh, newer), mergedParts.parts)
     }
 
     @Test
