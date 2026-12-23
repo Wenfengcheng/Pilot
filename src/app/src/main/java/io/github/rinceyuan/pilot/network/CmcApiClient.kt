@@ -48,6 +48,16 @@ internal suspend inline fun <T> runCatchingActive(block: () -> T): Result<T> {
     return result
 }
 
+/**
+ * Parses an ISO-8601 timestamp into an [java.time.Instant]. Accepts both `Z` and numeric offsets
+ * (older Android java.time rejects offsets in `Instant.parse`). Returns null when blank or unparsable.
+ */
+internal fun parseIsoInstantOrNull(raw: String?): java.time.Instant? {
+    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching { java.time.Instant.parse(clean) }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(clean).toInstant() }.getOrNull()
+}
+
 data class ActiveTasksSummary(
     val activeTaskIds: Set<String>,
     val isExhaustive: Boolean,
@@ -131,6 +141,7 @@ class CmcApiClient(
         }
         val activeIds = HashSet<String>(arr.size)
         var oldestUpdatedAt: String? = null
+        var oldestInstant: java.time.Instant? = null
         for (item in arr) {
             val obj = item as? JsonObject ?: continue
             val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
@@ -140,7 +151,9 @@ class CmcApiClient(
                 activeIds += id
             }
             val updatedAt = obj["updated_at"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            if (updatedAt != null && (oldestUpdatedAt == null || updatedAt < oldestUpdatedAt)) {
+            val updatedInstant = parseIsoInstantOrNull(updatedAt)
+            if (updatedInstant != null && (oldestInstant == null || updatedInstant.isBefore(oldestInstant))) {
+                oldestInstant = updatedInstant
                 oldestUpdatedAt = updatedAt
             }
         }

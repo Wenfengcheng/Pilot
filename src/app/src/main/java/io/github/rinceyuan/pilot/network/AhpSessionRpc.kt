@@ -100,7 +100,7 @@ fun AhpSessionClient.selectModel(modelId: String?) {
             selectedReasoningEffort = effort,
             selectedContextTier = tier,
             selectedProviderId = provider,
-            modelSelectionPinnedByUser = modelId != null
+            modelSelectionPinnedByUser = true
         )
     }
 }

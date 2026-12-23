@@ -2257,11 +2257,6 @@ internal fun isSessionLocallyRemoved(session: SessionSummary, removedKeys: Set<S
     return session.id in removedKeys || (taskId != null && taskId in removedKeys)
 }
 
-private fun parseIsoInstantOrNull(raw: String?): java.time.Instant? {
-    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return runCatching { java.time.Instant.parse(clean) }.getOrNull()
-}
-
 internal fun filterRemovedOrArchivedSessions(
     sessions: List<SessionSummary>,
     activeTasks: ActiveTasksSummary?,

@@ -99,7 +99,8 @@ internal fun resolveModelSelectionFromTurns(
     fallbackProviderId: String?,
     preferFallback: Boolean = false
 ): ResolvedModelSelection {
-    if (preferFallback && fallbackModelId != null) {
+    // A null fallback model while pinned means the user explicitly picked "default model"
+    if (preferFallback) {
         return ResolvedModelSelection(fallbackModelId, fallbackEffort, fallbackContextTier, fallbackProviderId)
     }
     val latestModelTurn = turns.lastOrNull { !it.modelId.isNullOrBlank() }

@@ -237,5 +237,38 @@ class ContextTierAndSessionFilterTest {
         assertEquals("my-model", resolved.modelId)
         assertEquals("high", resolved.reasoningEffort)
         assertEquals("long_context", resolved.contextTier)
+
+        val pinnedDefault = resolveModelSelectionFromTurns(
+            turns = turns,
+            availableModels = emptyList(),
+            fallbackModelId = null,
+            fallbackEffort = null,
+            fallbackContextTier = null,
+            fallbackProviderId = null,
+            preferFallback = true
+        )
+        assertNull(pinnedDefault.modelId)
+    }
+
+    @Test
+    fun filterParsesOffsetTimestamps() {
+        val inWindow = SessionSummary(
+            id = "s-offset",
+            name = "Offset",
+            state = "completed",
+            taskId = "t-offset",
+            lastUpdatedAt = "2026-12-10T08:00:01+08:00"
+        )
+        val filtered = filterRemovedOrArchivedSessions(
+            sessions = listOf(inWindow),
+            activeTasks = ActiveTasksSummary(
+                activeTaskIds = emptySet(),
+                isExhaustive = false,
+                oldestUpdatedAt = "2026-12-10T00:00:00Z"
+            ),
+            localDeletedKeys = emptySet(),
+            onlineHostIds = emptySet()
+        )
+        assertTrue(filtered.isEmpty())
     }
 }
