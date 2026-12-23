@@ -113,6 +113,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -259,6 +260,11 @@ fun ChatScreen(
     var visibleCount by remember(sessionKey) { mutableIntStateOf(initialWindow) }
     var didInitialJump by remember(sessionKey) { mutableStateOf(false) }
     var userHasDragged by remember(sessionKey) { mutableStateOf(false) }
+    // Follow streaming output only while the user hasn't dragged away from the bottom. A running turn is a
+    // single very tall item, so "last item visible" cannot tell whether the user is reading further up.
+    var followBottom by remember(sessionKey) { mutableStateOf(true) }
+    var hasNewWhileAway by remember(sessionKey) { mutableStateOf(false) }
+    var userGestureScroll by remember(sessionKey) { mutableStateOf(false) }
     var pendingAnchorIndex by remember(sessionKey) { mutableStateOf<Int?>(null) }
 
     // Filter internal system-injected turns (`copilot.visibility == "internal"`) to keep mobile chat clean
@@ -319,12 +325,33 @@ fun ChatScreen(
             }
             listState.scrollToItem(bottomAnchorIndex)
             didInitialJump = true
-        } else {
-            val layoutInfo = listState.layoutInfo
-            val lastVisibleIdx = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val nearBottom = lastVisibleIdx >= layoutInfo.totalItemsCount - 3
-            if (nearBottom && !listState.isScrollInProgress) {
+        } else if (followBottom) {
+            if (!listState.isScrollInProgress) {
                 listState.scrollToItem(bottomAnchorIndex)
+            }
+        } else {
+            hasNewWhileAway = true
+        }
+    }
+
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                followBottom = false
+                userGestureScroll = true
+            }
+        }
+    }
+    // Re-attach only when the user's own drag/fling settles at the very bottom. History merges and other
+    // layout changes can momentarily report "cannot scroll forward" and must not yank the reader back down.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && userGestureScroll) {
+                userGestureScroll = false
+                if (!listState.canScrollForward) {
+                    followBottom = true
+                    hasNewWhileAway = false
+                }
             }
         }
     }
@@ -1824,7 +1851,7 @@ fun ChatScreen(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showJumpToBottom,
+                        visible = showJumpToBottom || (!followBottom && listState.canScrollForward),
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
@@ -1834,6 +1861,8 @@ fun ChatScreen(
                     ) {
                         Surface(
                             onClick = {
+                                followBottom = true
+                                hasNewWhileAway = false
                                 uiScope.launch {
                                     val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                     listState.animateScrollToItem(target)
@@ -1856,7 +1885,7 @@ fun ChatScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "回到底部",
+                                    text = if (hasNewWhileAway) "有新输出" else "回到底部",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = GhColors.Primary
