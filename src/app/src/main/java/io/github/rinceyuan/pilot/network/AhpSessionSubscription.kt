@@ -199,10 +199,9 @@ suspend fun AhpSessionClient.ensureConnected(
             ?.let { ((it as? JsonObject)?.get("state") as? JsonObject)?.get("activeSessions") as? JsonArray }
             ?.let(AhpParser::parseActiveSessionUris)
         val models = AhpParser.parseAvailableModels(initResult)
-        val defaultDir = initResult["defaultDirectory"]?.jsonPrimitive?.contentOrNull
-            ?.removePrefix("file:///")
-            ?.removePrefix("file://")
-            .orEmpty()
+        val defaultDir = AhpParser.normalizeRemoteDirectoryPath(
+            initResult["defaultDirectory"]?.jsonPrimitive?.contentOrNull
+        ).orEmpty()
         val initMeta = initResult["_meta"] as? JsonObject
         val keepAliveMs = initMeta?.get("copilot.keepAliveTimeoutMs")?.jsonPrimitive?.longOrNull
             ?.takeIf { it > 0L }
@@ -798,12 +797,11 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
         sessionState["title"]?.jsonPrimitive?.contentOrNull,
         fallbackTitle
     )
-    val cwd = ((sessionState["_meta"] as? JsonObject)?.get("copilot.context") as? JsonObject)
-        ?.get("cwd")?.jsonPrimitive?.contentOrNull
-        ?: (sessionState["workingDirectories"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
-            ?.removePrefix("file:///")
-            ?.removePrefix("file://")
-        ?: ""
+    val cwd = AhpParser.normalizeRemoteDirectoryPath(
+        ((sessionState["_meta"] as? JsonObject)?.get("copilot.context") as? JsonObject)
+            ?.get("cwd")?.jsonPrimitive?.contentOrNull
+            ?: (sessionState["workingDirectories"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
+    ).orEmpty()
     val parsedMeta = AhpParser.parseSessionMeta(sessionState)
     val changesets = AhpParser.parseChangesetDescriptors(sessionState["changesets"] as? JsonArray)
     if (changesets.isNotEmpty()) {
@@ -1183,12 +1181,11 @@ suspend fun AhpSessionClient.attachToSession(
             sessionState["title"]?.jsonPrimitive?.contentOrNull,
             fallbackTitle
         )
-        val cwd = ((sessionState["_meta"] as? JsonObject)?.get("copilot.context") as? JsonObject)
-            ?.get("cwd")?.jsonPrimitive?.contentOrNull
-            ?: (sessionState["workingDirectories"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
-                ?.removePrefix("file:///")
-                ?.removePrefix("file://")
-            ?: ""
+        val cwd = AhpParser.normalizeRemoteDirectoryPath(
+            ((sessionState["_meta"] as? JsonObject)?.get("copilot.context") as? JsonObject)
+                ?.get("cwd")?.jsonPrimitive?.contentOrNull
+                ?: (sessionState["workingDirectories"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
+        ).orEmpty()
         val parsedMeta = AhpParser.parseSessionMeta(sessionState)
         val initialChangesets = AhpParser.parseChangesetDescriptors(sessionState["changesets"] as? JsonArray)
         val initialActiveClients = AhpParser.parseActiveClients(sessionState["activeClients"] as? JsonArray)

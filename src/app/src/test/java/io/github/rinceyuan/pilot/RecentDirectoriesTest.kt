@@ -23,7 +23,17 @@ class RecentDirectoriesTest {
         assertEquals("C:\\", TokenStore.normalizeDirectoryForStorage("c:/"))
         assertEquals("D:\\", TokenStore.normalizeDirectoryForStorage("D:\\"))
         assertEquals("C:\\Users\\demo\\Pilot", TokenStore.normalizeDirectoryForStorage("  C:\\Users\\demo\\Pilot\\  "))
+        assertEquals("C:\\Users\\demo", TokenStore.normalizeDirectoryForStorage("\\\\?\\C:\\Users\\demo\\"))
+        assertEquals("\\\\server\\share\\repo", TokenStore.normalizeDirectoryForStorage("\\\\?\\UNC\\server\\share\\repo\\"))
         assertEquals("/home/dev/pilot", TokenStore.normalizeDirectoryForStorage("/home/dev/pilot/"))
+    }
+
+    @Test
+    fun normalizeRemoteDirectoryPath_stripsWindowsVerbatimPrefixes() {
+        assertEquals("C:\\Users\\demo", AhpParser.normalizeRemoteDirectoryPath("\\\\?\\C:\\Users\\demo"))
+        assertEquals("C:/Users/demo", AhpParser.normalizeRemoteDirectoryPath("//?/C:/Users/demo"))
+        assertEquals("\\\\server\\share\\proj", AhpParser.normalizeRemoteDirectoryPath("\\\\?\\UNC\\server\\share\\proj"))
+        assertEquals("C:\\Users\\demo", AhpParser.normalizeRemoteDirectoryPath("file:///\\\\?\\C:\\Users\\demo"))
     }
 
     @Test
