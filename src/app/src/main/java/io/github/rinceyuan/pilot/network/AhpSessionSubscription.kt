@@ -1113,31 +1113,58 @@ suspend fun AhpSessionClient.attachToSession(
     reloadFullHistory: Boolean = false
 ) {
     val previous = lastSubscription
-    if (forceReconnect &&
-        !reloadFullHistory &&
-        lastReconnectEnvId == env.id &&
-        previous?.envId == env.id &&
-        previous.sessionUri == sessionUri
+    val cachedBeforeUnsub = getCachedSessionSnapshot(sessionUri)
+    val resumeChatUri = when {
+        previous?.envId == env.id && previous.sessionUri == sessionUri -> previous.chatUri
+        cachedBeforeUnsub?.canIncrementalReplayFor(env.id) == true -> cachedBeforeUnsub.chatUri
+        else -> null
+    }
+    val hasMatchingResumeTarget = lastReconnectEnvId == env.id && !resumeChatUri.isNullOrBlank()
+    if (shouldAttemptFastResume(
+            forceReconnect = forceReconnect,
+            hasLiveSocket = webSocket != null,
+            reloadFullHistory = reloadFullHistory,
+            hasMatchingTarget = hasMatchingResumeTarget
+        ) && resumeChatUri != null
     ) {
-        if (tryAwpsNativeResume(env, sessionUri, previous.chatUri)) {
-            ensureOversizedHistoryBackfill(token, sessionUri, previous.chatUri, historyTaskId)
+        // Restore cached turns first if the UI currently has no turns for this session,
+        // so L1/L2 delta replay actions apply cleanly on top of the cached transcript.
+        if (cachedBeforeUnsub != null && cachedBeforeUnsub.turns.isNotEmpty() &&
+            (_state.value.sessionUri != sessionUri || _state.value.turns.isEmpty())
+        ) {
+            _state.update { prev ->
+                prev.withRestoredSnapshot(
+                    cached = cachedBeforeUnsub,
+                    phase = ConnectionPhase.CONNECTING,
+                    environmentName = env.name.ifBlank { env.hostname ?: env.id },
+                    connectionProgress = buildFastReconnectProgress(env.shortHostName)
+                )
+            }
+        }
+        if (tryAwpsNativeResume(env, sessionUri, resumeChatUri)) {
+            ensureOversizedHistoryBackfill(token, sessionUri, resumeChatUri, historyTaskId)
             return
         }
-        if (lastSeenServerSeq.get() > 0L &&
-            tryFastReconnect(token, env, sessionUri, previous.chatUri, fallbackTitle)
-        ) {
-            ensureOversizedHistoryBackfill(token, sessionUri, previous.chatUri, historyTaskId)
-            return
+        val resumeSeq = maxOf(lastSeenServerSeq.get(), cachedBeforeUnsub?.lastServerSeq ?: 0L)
+        if (resumeSeq > 0L) {
+            updateServerSeq(resumeSeq)
+            if (tryFastReconnect(token, env, sessionUri, resumeChatUri, fallbackTitle)) {
+                ensureOversizedHistoryBackfill(token, sessionUri, resumeChatUri, historyTaskId)
+                return
+            }
         }
     }
 
     unsubscribeCurrent()
     val canHotSwitch = !forceReconnect && webSocket != null && connectedEnvId == env.id
     val cachedTarget = getCachedSessionSnapshot(sessionUri)
+    val canTryHotIncremental = canHotSwitch && !reloadFullHistory && cachedTarget?.canIncrementalReplayFor(env.id) == true
     _state.update { prev ->
         val isSameSession = prev.sessionUri == sessionUri && prev.turns.isNotEmpty()
         val progress = if (preserveProgress && prev.connectionProgress.steps.isNotEmpty()) {
             prev.connectionProgress
+        } else if (canTryHotIncremental) {
+            buildFastReconnectProgress(env.shortHostName)
         } else if (canHotSwitch) {
             buildHotSwitchProgress(env.shortHostName)
         } else {
@@ -1166,6 +1193,16 @@ suspend fun AhpSessionClient.attachToSession(
                 sessionTitle = fallbackTitle,
                 connectionProgress = progress
             )
+        }
+    }
+
+    val passiveWarningEarly = if (isPassiveConnection) {
+        "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
+    } else null
+    if (canTryHotIncremental && cachedTarget != null) {
+        if (tryHotIncrementalReplay(token, env, cachedTarget, passiveWarningEarly)) {
+            ensureOversizedHistoryBackfill(token, sessionUri, cachedTarget.chatUri!!, historyTaskId)
+            return
         }
     }
 
@@ -1711,6 +1748,128 @@ internal fun classifySubscribeFailure(t: Throwable): SubscribeFailureKind {
         msg.contains("宿主机主动断开") -> SubscribeFailureKind.RELAY_DROP
         msg.contains("宿主机响应超时") || msg.contains("WebSocket 已关闭") -> SubscribeFailureKind.TIMEOUT
         else -> SubscribeFailureKind.OTHER
+    }
+}
+
+internal fun shouldAttemptFastResume(
+    forceReconnect: Boolean,
+    hasLiveSocket: Boolean,
+    reloadFullHistory: Boolean,
+    hasMatchingTarget: Boolean
+): Boolean = !reloadFullHistory && hasMatchingTarget && (forceReconnect || !hasLiveSocket)
+
+/**
+ * Re-attaches to a previously loaded session over the already-open host WebSocket using a single
+ * incremental `reconnect(lastSeenServerSeq = cached.lastServerSeq)` RPC, replaying only missed
+ * delta actions on top of the restored cached turns instead of re-downloading the full chat snapshot.
+ */
+internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
+    token: String,
+    env: EnvironmentInfo,
+    cached: CachedSessionSnapshot,
+    passiveWarning: String?
+): Boolean {
+    val chatUri = cached.chatUri?.takeIf { it.isNotBlank() } ?: return false
+    val activeClientId = lastReconnectClientId?.takeIf { it.isNotBlank() } ?: return false
+    if (webSocket == null || connectedEnvId != env.id || cached.lastServerSeq <= 0L) return false
+
+    return try {
+        advanceStep("补齐增量状态", "增量同步离线期间变更...")
+        val reconnectParams = buildJsonObject {
+            put("channel", "ahp-root://")
+            put("clientId", activeClientId)
+            put("lastSeenServerSeq", cached.lastServerSeq)
+            put("subscriptions", buildJsonArray {
+                add(JsonPrimitive("ahp-root://"))
+                add(JsonPrimitive(cached.sessionUri))
+                add(JsonPrimitive(chatUri))
+            })
+        }
+        val result = rpcCall("reconnect", reconnectParams, timeoutMs = 12_000).jsonObject
+        val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val missing = (result["missing"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        Log.d("AhpClient", "Hot incremental replay: type=$resultType, missing=$missing, seq=${cached.lastServerSeq}")
+        if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing) {
+            return false
+        }
+
+        // `reconnect` bumps the host connection generation and clears the previous generation's auth token.
+        val hpkeKey = env.findAuthHpkeKey()
+        val reAuthChallenge = ((result["_meta"] as? JsonObject)
+            ?.get("copilot.authChallenge") as? JsonObject)
+            ?.get("challenge")?.jsonPrimitive?.contentOrNull
+            ?: lastAuthChallenge
+        if (hpkeKey != null && !reAuthChallenge.isNullOrBlank()) {
+            val sealedToken = HpkeSealer.sealAuthToken(
+                keyId = hpkeKey.keyId,
+                publicKeyBase64Url = hpkeKey.publicKey,
+                challenge = reAuthChallenge,
+                oauthToken = token
+            )
+            rpcCall(
+                "authenticate",
+                buildJsonObject {
+                    put("channel", "ahp-root://")
+                    put("resource", "https://api.github.com")
+                    put("token", sealedToken)
+                },
+                timeoutMs = 12_000
+            )
+            lastAuthChallenge = reAuthChallenge
+        }
+
+        updateServerSeq(result["serverSeq"]?.jsonPrimitive?.longOrNull)
+        connectedEnvId = env.id
+        lastReconnectEnvId = env.id
+        lastReconnectClientId = activeClientId
+        currentSessionUri = cached.sessionUri
+        currentChatUri = chatUri
+
+        val actions = result["actions"] as? JsonArray
+        actions?.forEach { el ->
+            val envObj = el as? JsonObject ?: return@forEach
+            handleActionParams(envObj)
+        }
+
+        lastSubscription = Subscription(env.id, cached.sessionUri, chatUri)
+        _state.update {
+            it.copy(
+                phase = ConnectionPhase.CONNECTED,
+                sessionUri = cached.sessionUri,
+                chatUri = chatUri,
+                localClientId = activeClientId,
+                connectionProgress = ConnectionProgress(),
+                errorMessage = passiveWarning
+            )
+        }
+        announceActiveClient(cached.sessionUri)
+        true
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Log.w("AhpClient", "Hot incremental replay unavailable (${t.message}), falling back to subscribe")
+        false
+    }
+}
+
+/**
+ * Silently warms the host WebSocket + HPKE handshake while the user is on the foreground session list,
+ * so opening any session hits `canHotSwitch = true` and skips steps 1-3.
+ */
+suspend fun AhpSessionClient.prewarmHostConnection(token: String, env: EnvironmentInfo) {
+    if (isConnectedToHost(env.id) || currentSessionUri != null) return
+    runCatchingActive {
+        ensureConnected(
+            token = token,
+            env = env,
+            forceReconnect = false,
+            keepConnectingPhase = false,
+            preserveProgressStep = true
+        )
+    }.onFailure { err ->
+        Log.d("AhpClient", "Host prewarm skipped/failed for ${env.id}: ${err.message}")
     }
 }
 

@@ -178,6 +178,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var draftSyncJob: Job? = null
     private var completionJob: Job? = null
     private var directoryJob: Job? = null
+    private var prewarmJob: Job? = null
+    private var lastPrewarmAtMs: Long = 0L
     private var attachJob: Job? = null
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
@@ -1104,6 +1106,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // Host discovery opens one AHP WebSocket per online host; never do that while the screen is off.
                 val allowDiscovery = (forceHostDiscovery || _uiState.value.screen == AppScreen.SESSIONS) &&
                     checkScreenInteractive()
+                if (_uiState.value.screen == AppScreen.SESSIONS && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
+                    maybePrewarmHostConnection(token, onlineLocalHosts)
+                }
                 val discoveryJobs = mutableListOf<Job>()
                 if (allowDiscovery) {
                     for (host in onlineLocalHosts) {
@@ -1248,6 +1253,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearTransientChatUi()
         }
         probeJob?.cancel()
+        prewarmJob?.cancel()
         _uiState.update {
             it.copy(
                 screen = AppScreen.CHAT,
@@ -1678,12 +1684,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun maybePrewarmHostConnection(token: String, onlineLocalHosts: List<EnvironmentInfo>) {
+        if (_uiState.value.isNetworkOffline || ahpSuspendedForScreenOff || !checkScreenInteractive()) return
+        if (_uiState.value.screen != AppScreen.SESSIONS) return
+        if (attachJob?.isActive == true || prewarmJob?.isActive == true) return
+        val preferredHostId = _uiState.value.selectedHostFilterId
+        val targetHost = (preferredHostId?.let { id -> onlineLocalHosts.firstOrNull { it.id == id } }
+            ?: onlineLocalHosts.firstOrNull())
+            ?.takeIf { it.findAuthHpkeKey() != null }
+            ?: return
+        if (ahpClient.isConnectedToHost(targetHost.id)) return
+        val now = System.currentTimeMillis()
+        if (now - lastPrewarmAtMs < 20_000L) return
+        lastPrewarmAtMs = now
+        prewarmJob = viewModelScope.launch {
+            ahpClient.prewarmHostConnection(token, targetHost)
+        }
+    }
+
     fun backToSessions() {
         pendingDeepLinkSessionId = null
         ahpSuspendedForScreenOff = false
         attachJob?.cancel()
         autoReconnectJob?.cancel()
         probeJob?.cancel()
+        prewarmJob?.cancel()
         autoReconnectAttempts = 0
         clearTransientChatUi()
         CopilotIslandService.stop(getApplication())
