@@ -143,7 +143,9 @@ fun AhpSessionClient.sendUserMessage(
     sendAsSteering: Boolean = false,
     attachments: List<PendingImageAttachment> = emptyList(),
     // Marks the automatic resend after a credential-binding failure; a second failure is not retried.
-    autoRetry: Boolean = false
+    autoRetry: Boolean = false,
+    // Sends the model without an exact providerId so the host resolves the provider itself.
+    omitProviderId: Boolean = false
 ): SendUserMessageResult {
     val subscription = lastSubscription
         ?: throw IllegalStateException("尚未连接到实时会话")
@@ -161,7 +163,7 @@ fun AhpSessionClient.sendUserMessage(
     val modelId = snapshotState.selectedModelId?.takeIf { it.isNotBlank() }
     val reasoningEffort = snapshotState.selectedReasoningEffort?.takeIf { it.isNotBlank() }
     val contextTier = snapshotState.selectedContextTier?.takeIf { it.isNotBlank() }
-    val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() }
+    val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() && !omitProviderId }
     // Omitting autoTier keeps the session's committed tier, so only an explicit pick is sent.
     val autoTier = snapshotState.selectedAutoTier?.takeIf { it.isNotBlank() && modelId == "auto" }
     val modelJson = modelId?.let { id ->

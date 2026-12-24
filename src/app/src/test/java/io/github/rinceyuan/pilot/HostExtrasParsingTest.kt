@@ -191,6 +191,12 @@ class HostExtrasParsingTest {
         assertTrue(AhpExtrasParser.isCredentialPinFailure("the message sponsor's credentials could no longer be resolved"))
         assertFalse(AhpExtrasParser.isCredentialPinFailure("The selected model is unavailable from the requested provider"))
         assertFalse(AhpExtrasParser.isCredentialPinFailure(null))
+        assertTrue(AhpExtrasParser.isModelCatalogMiss(
+            "internal error: copilot-sdk session.model.switchTo: RPC error -32603: Request session.model.switchTo failed " +
+                "with message: The selected model is unavailable from the requested provider. Refresh the model list " +
+                "and select an available provider/model pair."
+        ))
+        assertFalse(AhpExtrasParser.isModelCatalogMiss(msg))
     }
 
     @Test

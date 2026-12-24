@@ -476,6 +476,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.onCredentialPinFailure = { send ->
             viewModelScope.launch { resendAfterCredentialPinFailure(send) }
         }
+        ahpClient.onModelCatalogMiss = { send ->
+            viewModelScope.launch { resendAfterModelCatalogMiss(send) }
+        }
         _uiState.update {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
@@ -2120,6 +2123,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (failure != null) restoreDraft("$failure，消息已放回输入框，请稍后手动重发")
     }
 
+    /**
+     * The host reopened the session runtime but its model catalog lacked the requested provider/model pair
+     * (seen right after a host wakes). Resend once after a short wait without the exact providerId.
+     */
+    private suspend fun resendAfterModelCatalogMiss(send: io.github.rinceyuan.pilot.data.RetryableSend) {
+        val draftKey = send.sessionUri.removePrefix("ahp-session:/")
+        fun restoreDraft(message: String) {
+            _uiState.update { st ->
+                val drafts = if (st.draftFor(draftKey).isBlank()) st.draftMessages + (draftKey to send.text) else st.draftMessages
+                st.copy(draftMessages = drafts, toastMessage = message)
+            }
+        }
+        if (send.isRetry) {
+            diagnosticsLog.record("ChatPerf", "model-catalog resend rejected again session=${send.sessionUri}")
+            restoreDraft("宿主机仍找不到所选模型，消息已放回输入框；请在模型菜单换一个模型后重发")
+            return
+        }
+        _uiState.update { it.copy(toastMessage = "宿主机模型列表尚未就绪，2 秒后自动重发…") }
+        delay(MODEL_CATALOG_RETRY_DELAY_MS)
+        val live = liveState.value
+        val canResend = live.phase == ConnectionPhase.CONNECTED && live.sessionUri == send.sessionUri && live.activeTurnId == null
+        val failure = if (!canResend) {
+            "自动重发未成功"
+        } else {
+            runCatchingActive {
+                val result = ahpClient.sendUserMessage(send.text, attachments = send.attachments, autoRetry = true, omitProviderId = true)
+                ahpClient.awaitUserMessageAck(result.pendingAck, timeoutMs = 5_000L)
+            }.getOrElse { it.message ?: "自动重发未成功" }
+        }
+        diagnosticsLog.record("ChatPerf", "model-catalog resend session=${send.sessionUri} delivered=${failure == null}")
+        if (failure != null) restoreDraft("$failure，消息已放回输入框，请稍后手动重发")
+    }
+
     fun addImageFromUri(uri: Uri) {
         if (_uiState.value.pendingImages.size >= 3) {
             _uiState.update { it.copy(toastMessage = "单条消息最多附带 3 张图片") }
@@ -2972,6 +3008,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L
+        private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }

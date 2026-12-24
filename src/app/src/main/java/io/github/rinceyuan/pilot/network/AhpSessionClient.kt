@@ -132,6 +132,9 @@ class AhpSessionClient(
     /** Invoked (on the socket thread) when the host rejected one of [retryableSends] for unbound credentials. */
     @Volatile var onCredentialPinFailure: ((io.github.rinceyuan.pilot.data.RetryableSend) -> Unit)? = null
 
+    /** Invoked (on the socket thread) when the host's model catalog lacked the requested provider/model pair. */
+    @Volatile var onModelCatalogMiss: ((io.github.rinceyuan.pilot.data.RetryableSend) -> Unit)? = null
+
     /** Host whose projects `remoteProjects` holds, and the host of the latest listProjects request. */
     @Volatile internal var remoteProjectsEnvId: String? = null
     @Volatile internal var remoteProjectsRequestEnvId: String? = null
@@ -1594,12 +1597,19 @@ class AhpSessionClient(
     private fun detectCredentialPinFailure(action: JsonObject) {
         val type = action["type"]?.jsonPrimitive?.contentOrNull
         if (type != "chat/turnError" && type != "chat/error") return
-        if (!AhpExtrasParser.isCredentialPinFailure(AhpExtrasParser.turnErrorMessage(action))) return
+        val message = AhpExtrasParser.turnErrorMessage(action)
+        val credentialPin = AhpExtrasParser.isCredentialPinFailure(message)
+        if (!credentialPin && !AhpExtrasParser.isModelCatalogMiss(message)) return
         val turnId = action["turnId"]?.jsonPrimitive?.contentOrNull ?: _state.value.turns.lastOrNull()?.id ?: return
         val send = retryableSends.remove(turnId) ?: return
         if (System.currentTimeMillis() - send.sentAtMs > 3 * 60_000L) return
-        Log.w("AhpClient", "turn $turnId rejected: host could not bind this client's credentials; requesting re-auth + resend")
-        onCredentialPinFailure?.invoke(send)
+        if (credentialPin) {
+            Log.w("AhpClient", "turn $turnId rejected: host could not bind this client's credentials; requesting re-auth + resend")
+            onCredentialPinFailure?.invoke(send)
+        } else {
+            Log.w("AhpClient", "turn $turnId rejected: provider/model pair missing from host model catalog; resending")
+            onModelCatalogMiss?.invoke(send)
+        }
     }
 
     internal fun handleActionParams(params: JsonObject) {

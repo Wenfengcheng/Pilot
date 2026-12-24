@@ -151,6 +151,14 @@ internal object AhpExtrasParser {
         message != null && credentialPinFailureMarkers.any { message.contains(it, ignoreCase = true) }
 
     /**
+     * `session.model.switchTo` found no `(providerId, modelId)` entry in the runtime's model catalog
+     * (runtime.node session_control). Seen transiently while a host reopens a session runtime, e.g. right
+     * after waking, before its catalog has loaded.
+     */
+    fun isModelCatalogMiss(message: String?): Boolean =
+        message != null && message.contains("unavailable from the requested provider", ignoreCase = true)
+
+    /**
      * `getSessionQuota` returns the Copilot user quota snapshots (`premium_interactions` with
      * `percent_remaining`, `remaining`, `entitlement`, `unlimited`, `overage_count`, `quota_reset_at`).
      * The wrapper and key casing are not fixed, so the premium snapshot is located leniently.
