@@ -60,4 +60,42 @@ class ConnectionDiagnosticsLogTest {
         val afterClear = log.exportText(versionName = "1.0.1", sdkInt = 35, deviceModel = "TestDevice")
         assertTrue(afterClear.contains("no diagnostic events recorded yet"))
     }
+
+    @Test
+    fun sessionAttachPerfTracker_emitsTotalAndPerStepBreakdown() {
+        var now = 10_000L
+        val tracker = io.github.rinceyuan.pilot.data.SessionAttachPerfTracker(clockMs = { now })
+
+        // Step 1 starts with cached turns already visible
+        tracker.onState(
+            phase = io.github.rinceyuan.pilot.data.ConnectionPhase.CONNECTING,
+            sessionUri = "ahp-session:/s1",
+            activeStepLabel = "申请连接票据: ...",
+            turnCount = 12,
+            errorMessage = null
+        )
+        now += 250L
+        tracker.onState(
+            phase = io.github.rinceyuan.pilot.data.ConnectionPhase.CONNECTING,
+            sessionUri = "ahp-session:/s1",
+            activeStepLabel = "建立实时通道: ...",
+            turnCount = 12,
+            errorMessage = null
+        )
+        now += 400L
+        val summary = tracker.onState(
+            phase = io.github.rinceyuan.pilot.data.ConnectionPhase.CONNECTED,
+            sessionUri = "ahp-session:/s1",
+            activeStepLabel = null,
+            turnCount = 15,
+            errorMessage = null
+        )
+        assertTrue(summary != null)
+        assertTrue(summary!!.contains("outcome=CONNECTED"))
+        assertTrue(summary.contains("totalMs=650ms"))
+        assertTrue(summary.contains("cachedHit=true"))
+        assertTrue(summary.contains("turns=15"))
+        assertTrue(summary.contains("申请连接票据=250ms"))
+        assertTrue(summary.contains("建立实时通道=400ms"))
+    }
 }

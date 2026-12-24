@@ -1112,8 +1112,14 @@ suspend fun AhpSessionClient.attachToSession(
     // Skip AWPS/fast resume and the delta-replay shortcut so a live-only chat gets its full transcript
     reloadFullHistory: Boolean = false
 ) {
+    val attachStartMs = System.currentTimeMillis()
     val previous = lastSubscription
     val cachedBeforeUnsub = loadCachedSessionSnapshot(sessionUri)
+    onDiagEvent?.invoke(
+        "AhpPerf",
+        "attach start session=$sessionUri force=$forceReconnect reloadFull=$reloadFullHistory " +
+            "cachedTurns=${cachedBeforeUnsub?.turns?.size ?: 0} cachedSeq=${cachedBeforeUnsub?.lastServerSeq ?: 0L}"
+    )
     val resumeChatUri = when {
         previous?.envId == env.id && previous.sessionUri == sessionUri -> previous.chatUri
         cachedBeforeUnsub?.canIncrementalReplayFor(env.id) == true -> cachedBeforeUnsub.chatUri
@@ -1142,6 +1148,10 @@ suspend fun AhpSessionClient.attachToSession(
             }
         }
         if (tryAwpsNativeResume(env, sessionUri, resumeChatUri)) {
+            onDiagEvent?.invoke(
+                "AhpPerf",
+                "attach done session=$sessionUri path=awpsNativeResume totalMs=${System.currentTimeMillis() - attachStartMs} turns=${_state.value.turns.size}"
+            )
             ensureOversizedHistoryBackfill(token, sessionUri, resumeChatUri, historyTaskId)
             return
         }
@@ -1149,6 +1159,10 @@ suspend fun AhpSessionClient.attachToSession(
         if (resumeSeq > 0L) {
             updateServerSeq(resumeSeq)
             if (tryFastReconnect(token, env, sessionUri, resumeChatUri, fallbackTitle)) {
+                onDiagEvent?.invoke(
+                    "AhpPerf",
+                    "attach done session=$sessionUri path=fastReconnect totalMs=${System.currentTimeMillis() - attachStartMs} turns=${_state.value.turns.size}"
+                )
                 ensureOversizedHistoryBackfill(token, sessionUri, resumeChatUri, historyTaskId)
                 return
             }
@@ -1201,12 +1215,19 @@ suspend fun AhpSessionClient.attachToSession(
     } else null
     if (canTryHotIncremental && cachedTarget != null) {
         if (tryHotIncrementalReplay(token, env, cachedTarget, passiveWarningEarly)) {
+            onDiagEvent?.invoke(
+                "AhpPerf",
+                "attach done session=$sessionUri path=hotIncremental totalMs=${System.currentTimeMillis() - attachStartMs} turns=${_state.value.turns.size}"
+            )
             ensureOversizedHistoryBackfill(token, sessionUri, cachedTarget.chatUri!!, historyTaskId)
             return
         }
     }
 
+    val connectStartMs = System.currentTimeMillis()
     ensureConnected(token, env, forceReconnect = forceReconnect, keepConnectingPhase = true)
+    val connectMs = System.currentTimeMillis() - connectStartMs
+    onDiagEvent?.invoke("AhpPerf", "ensureConnected session=$sessionUri ms=$connectMs hotSwitch=$canHotSwitch")
 
     val passiveWarning = if (isPassiveConnection) {
         "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
@@ -1219,6 +1240,10 @@ suspend fun AhpSessionClient.attachToSession(
         val replayed = tryHotIncrementalReplay(token, env, cachedTarget, passiveWarning)
         Log.i("AhpClient", "Cold-socket incremental replay for $sessionUri from seq=${cachedTarget.lastServerSeq}: $replayed")
         if (replayed) {
+            onDiagEvent?.invoke(
+                "AhpPerf",
+                "attach done session=$sessionUri path=coldIncremental connectMs=$connectMs totalMs=${System.currentTimeMillis() - attachStartMs} turns=${_state.value.turns.size}"
+            )
             ensureOversizedHistoryBackfill(token, sessionUri, cachedTarget.chatUri!!, historyTaskId)
             return
         }
@@ -1479,9 +1504,17 @@ suspend fun AhpSessionClient.attachToSession(
             )
         }
         announceActiveClient(sessionUri)
+        onDiagEvent?.invoke(
+            "AhpPerf",
+            "attach done session=$sessionUri path=chatSubscribe connectMs=$connectMs totalMs=${System.currentTimeMillis() - attachStartMs} turns=${_state.value.turns.size}"
+        )
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
+        onDiagEvent?.invoke(
+            "AhpPerf",
+            "attach error session=$sessionUri connectMs=$connectMs totalMs=${System.currentTimeMillis() - attachStartMs} err=${t.message}"
+        )
         _state.update {
             it.copy(
                 phase = ConnectionPhase.ERROR,

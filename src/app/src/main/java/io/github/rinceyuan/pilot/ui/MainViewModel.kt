@@ -357,6 +357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.snapshotDiskCache = io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache.create(application)
         // Connection diagnostics: record every phase / error / history-state transition and every toast,
         // so a reported "it showed an error" can be traced afterwards.
+        val attachPerfTracker = io.github.rinceyuan.pilot.data.SessionAttachPerfTracker()
         viewModelScope.launch {
             liveState
                 .map { s ->
@@ -376,6 +377,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "historyNotSynced=${d.historyNotSynced} turns=${d.turnCount} error=${d.errorMessage}"
                     Log.i(CONN_LOG_TAG, line)
                     diagnosticsLog.record(CONN_LOG_TAG, line)
+                    val perfLine = attachPerfTracker.onState(
+                        phase = d.phase,
+                        sessionUri = d.sessionUri,
+                        activeStepLabel = d.activeStep,
+                        turnCount = d.turnCount,
+                        errorMessage = d.errorMessage
+                    )
+                    if (perfLine != null) {
+                        Log.i(CONN_LOG_TAG, perfLine)
+                        diagnosticsLog.record("PilotPerf", perfLine)
+                    }
                 }
         }
         viewModelScope.launch {
@@ -400,6 +412,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         ahpClient.onOversizedChatCleared = { chatUri ->
             tokenStore.unmarkOversizedChatUri(chatUri)
+        }
+        ahpClient.onDiagEvent = { tag, msg ->
+            diagnosticsLog.record(tag, msg)
         }
         _uiState.update {
             it.copy(

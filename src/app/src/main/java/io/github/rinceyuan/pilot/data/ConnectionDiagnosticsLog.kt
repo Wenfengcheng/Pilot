@@ -114,3 +114,87 @@ class ConnectionDiagnosticsLog internal constructor(
         }
     }
 }
+
+/**
+ * Tracks per-session attach latency and per-step timing breakdown from [ConnectionPhase] transitions,
+ * emitting a single structured `attachPerf` line when an attach completes or fails.
+ */
+internal class SessionAttachPerfTracker(
+    private val clockMs: () -> Long = System::currentTimeMillis
+) {
+    private var trackingSession: String? = null
+    private var startedAtMs: Long = 0L
+    private var cachedHit: Boolean = false
+    private var currentStepLabel: String? = null
+    private var currentStepStartedMs: Long = 0L
+    private val completedSteps = mutableListOf<Pair<String, Long>>()
+
+    fun onState(
+        phase: ConnectionPhase,
+        sessionUri: String?,
+        activeStepLabel: String?,
+        turnCount: Int,
+        errorMessage: String?
+    ): String? {
+        val now = clockMs()
+        when (phase) {
+            ConnectionPhase.CONNECTING -> {
+                val isNewAttempt = startedAtMs == 0L ||
+                    (sessionUri != null && trackingSession != null && sessionUri != trackingSession)
+                if (isNewAttempt) {
+                    trackingSession = sessionUri
+                    startedAtMs = now
+                    cachedHit = turnCount > 0
+                    currentStepLabel = null
+                    currentStepStartedMs = now
+                    completedSteps.clear()
+                } else if (trackingSession == null && sessionUri != null) {
+                    trackingSession = sessionUri
+                }
+                val cleanStep = activeStepLabel?.substringBefore(':')?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanStep != null && cleanStep != currentStepLabel) {
+                    flushCurrentStep(now)
+                    currentStepLabel = cleanStep
+                    currentStepStartedMs = now
+                }
+                return null
+            }
+            ConnectionPhase.CONNECTED,
+            ConnectionPhase.READ_ONLY_HISTORY,
+            ConnectionPhase.ERROR -> {
+                if (startedAtMs == 0L) return null
+                flushCurrentStep(now)
+                val totalMs = (now - startedAtMs).coerceAtLeast(0L)
+                val session = sessionUri ?: trackingSession ?: "<unknown>"
+                val stepsSummary = completedSteps.joinToString(", ") { (label, ms) -> "$label=${ms}ms" }
+                val errSuffix = if (phase == ConnectionPhase.ERROR && !errorMessage.isNullOrBlank()) {
+                    " error=${errorMessage.take(120)}"
+                } else ""
+                val wasCached = cachedHit
+                reset()
+                return "attachPerf outcome=$phase session=$session totalMs=${totalMs}ms " +
+                    "cachedHit=$wasCached turns=$turnCount steps=[$stepsSummary]$errSuffix"
+            }
+            ConnectionPhase.DISCONNECTED -> {
+                reset()
+                return null
+            }
+        }
+    }
+
+    private fun flushCurrentStep(now: Long) {
+        val label = currentStepLabel ?: return
+        val elapsed = (now - currentStepStartedMs).coerceAtLeast(0L)
+        completedSteps.add(label to elapsed)
+        currentStepLabel = null
+    }
+
+    private fun reset() {
+        trackingSession = null
+        startedAtMs = 0L
+        cachedHit = false
+        currentStepLabel = null
+        currentStepStartedMs = 0L
+        completedSteps.clear()
+    }
+}
