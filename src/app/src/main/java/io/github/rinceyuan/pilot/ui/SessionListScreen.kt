@@ -457,39 +457,41 @@ fun SessionListScreen(
                     }
                 }
             } else {
+                // Single-line title on a 48dp bar leaves more height for the host/session list.
                 TopAppBar(
+                    expandedHeight = 48.dp,
                     title = {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { showAccountSheet = true }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Pilot",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                maxLines = 1
                             )
                             if (state.userLogin.isNotBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "@${state.userLogin}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = GhColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(
-                                        imageVector = Icons.Default.ExpandMore,
-                                        contentDescription = "账号与设置",
-                                        tint = GhColors.TextSecondary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "@${state.userLogin}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GhColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
                             }
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Default.ExpandMore,
+                                contentDescription = "账号与设置",
+                                tint = GhColors.TextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
