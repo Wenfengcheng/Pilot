@@ -168,6 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .build()
 
     private val tokenStore = TokenStore(application)
+    private val diagnosticsLog = io.github.rinceyuan.pilot.data.ConnectionDiagnosticsLog.create(application)
     private val deviceAuth = GitHubDeviceAuth(restHttp)
     private val api = CmcApiClient(restHttp)
     private val ahpClient = AhpSessionClient(wsHttp, api)
@@ -220,6 +221,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val prevHandle = activeNetworkHandle
             val wasOffline = _uiState.value.isNetworkOffline
             Log.i(CONN_LOG_TAG, "network available handle=$handle prev=$prevHandle wasOffline=$wasOffline")
+            diagnosticsLog.record(CONN_LOG_TAG, "network available handle=$handle prev=$prevHandle wasOffline=$wasOffline")
             activeNetworkHandle = handle
             if (wasOffline) {
                 _uiState.update { it.copy(isNetworkOffline = false) }
@@ -233,6 +235,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         override fun onLost(network: Network) {
             val currentActive = connectivityManager?.activeNetwork
             Log.i(CONN_LOG_TAG, "network lost handle=${network.networkHandle} active=${currentActive?.networkHandle}")
+            diagnosticsLog.record(CONN_LOG_TAG, "network lost handle=${network.networkHandle} active=${currentActive?.networkHandle}")
             if (currentActive == null || currentActive.networkHandle == network.networkHandle) {
                 if (connectivityManager?.activeNetwork == null) {
                     networkChangeJob?.cancel()
@@ -369,16 +372,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .distinctUntilChanged { old, new -> old.copy(turnCount = 0) == new.copy(turnCount = 0) }
                 .collect { d ->
-                    Log.i(
-                        CONN_LOG_TAG,
-                        "state phase=${d.phase} session=${d.sessionUri} step=${d.activeStep} " +
-                            "historyNotSynced=${d.historyNotSynced} turns=${d.turnCount} error=${d.errorMessage}"
-                    )
+                    val line = "state phase=${d.phase} session=${d.sessionUri} step=${d.activeStep} " +
+                        "historyNotSynced=${d.historyNotSynced} turns=${d.turnCount} error=${d.errorMessage}"
+                    Log.i(CONN_LOG_TAG, line)
+                    diagnosticsLog.record(CONN_LOG_TAG, line)
                 }
         }
         viewModelScope.launch {
             uiState.map { it.toastMessage }.distinctUntilChanged().collect { msg ->
-                if (!msg.isNullOrBlank()) Log.i(CONN_LOG_TAG, "toast: $msg")
+                if (!msg.isNullOrBlank()) {
+                    Log.i(CONN_LOG_TAG, "toast: $msg")
+                    diagnosticsLog.record(CONN_LOG_TAG, "toast: $msg")
+                }
+            }
+        }
+        viewModelScope.launch {
+            uiState.map { it.sessionsError }.distinctUntilChanged().collect { err ->
+                if (!err.isNullOrBlank()) {
+                    Log.w(CONN_LOG_TAG, "sessionsError: $err")
+                    diagnosticsLog.record(CONN_LOG_TAG, "sessionsError: $err")
+                }
             }
         }
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris())
@@ -914,8 +927,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         taskFeedClient.start(viewModelScope, token)
     }
 
+    fun exportDiagnosticLogsToUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val content = diagnosticsLog.exportText()
+                    val resolver = getApplication<Application>().contentResolver
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("无法打开目标文件")
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    toastMessage = result.fold(
+                        onSuccess = { "诊断日志已导出（已自动脱敏）" },
+                        onFailure = { err -> "导出诊断日志失败: ${err.message ?: "写入异常"}" }
+                    )
+                )
+            }
+        }
+    }
+
     fun clearLocalCache() {
         tokenStore.clearCacheOnly()
+        diagnosticsLog.clear()
         ahpClient.clearOversizedChatUris()
         ahpClient.clearSessionSnapshotCache()
         liveTitleCache.clear()
@@ -942,6 +979,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoReconnectAttempts = 0
         liveTitleCache.clear()
         discoveredHostSessions.clear()
+        diagnosticsLog.clear()
         hydratedCloudSessionCache.clear()
         hydratedCloudLookupAtMs.clear()
         lastCloudSessions = emptyList()

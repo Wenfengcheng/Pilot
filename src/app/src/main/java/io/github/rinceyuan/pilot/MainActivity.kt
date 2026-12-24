@@ -98,30 +98,44 @@ class MainActivity : ComponentActivity() {
                         onManualTokenLogin = vm::loginWithManualToken
                     )
 
-                    AppScreen.SESSIONS -> SessionListScreen(
-                        state = uiState,
-                        defaultDirectory = liveState.defaultDirectory,
-                        remoteProjects = liveState.remoteProjects,
-                        availableModels = liveState.availableModels,
-                        hostActiveSessionUris = liveState.hostActiveSessionUris,
-                        onRefresh = { vm.refreshDashboard(forceHostDiscovery = true) },
-                        onSelectFilter = vm::setFilter,
-                        onToggleHostFilter = vm::toggleHostFilter,
-                        onOpenSession = vm::openSession,
-                        onCreateSession = vm::createNewRemoteSession,
-                        onTogglePin = vm::togglePinSession,
-                        onArchiveSession = vm::archiveSession,
-                        onDeleteSession = vm::deleteSession,
-                        onDismissBatteryPrompt = vm::dismissBatteryPrompt,
-                        onLoadRemoteProjects = vm::loadRemoteProjects,
-                        onBrowseDirectory = vm::browseRemoteDirectory,
-                        onClearDirectory = vm::clearDirectoryEntries,
-                        onClearLocalCache = vm::clearLocalCache,
-                        onAddQuickPhrase = vm::addQuickPhrase,
-                        onRemoveQuickPhrase = vm::removeQuickPhrase,
-                        onResetQuickPhrases = vm::resetQuickPhrases,
-                        onLogout = vm::logout
-                    )
+                    AppScreen.SESSIONS -> {
+                        val exportLogLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.CreateDocument("text/plain")
+                        ) { uri ->
+                            if (uri != null) vm.exportDiagnosticLogsToUri(uri)
+                        }
+                        SessionListScreen(
+                            state = uiState,
+                            defaultDirectory = liveState.defaultDirectory,
+                            remoteProjects = liveState.remoteProjects,
+                            availableModels = liveState.availableModels,
+                            hostActiveSessionUris = liveState.hostActiveSessionUris,
+                            onRefresh = { vm.refreshDashboard(forceHostDiscovery = true) },
+                            onSelectFilter = vm::setFilter,
+                            onToggleHostFilter = vm::toggleHostFilter,
+                            onOpenSession = vm::openSession,
+                            onCreateSession = vm::createNewRemoteSession,
+                            onTogglePin = vm::togglePinSession,
+                            onArchiveSession = vm::archiveSession,
+                            onDeleteSession = vm::deleteSession,
+                            onDismissBatteryPrompt = vm::dismissBatteryPrompt,
+                            onLoadRemoteProjects = vm::loadRemoteProjects,
+                            onBrowseDirectory = vm::browseRemoteDirectory,
+                            onClearDirectory = vm::clearDirectoryEntries,
+                            onClearLocalCache = vm::clearLocalCache,
+                            onExportDiagnosticLogs = {
+                                val stamp = java.time.format.DateTimeFormatter
+                                    .ofPattern("yyyyMMdd-HHmmss")
+                                    .withZone(java.time.ZoneId.systemDefault())
+                                    .format(java.time.Instant.now())
+                                exportLogLauncher.launch("pilot-diag-$stamp.log")
+                            },
+                            onAddQuickPhrase = vm::addQuickPhrase,
+                            onRemoveQuickPhrase = vm::removeQuickPhrase,
+                            onResetQuickPhrases = vm::resetQuickPhrases,
+                            onLogout = vm::logout
+                        )
+                    }
 
                     AppScreen.CHAT -> {
                         BackHandler(onBack = vm::backToSessions)

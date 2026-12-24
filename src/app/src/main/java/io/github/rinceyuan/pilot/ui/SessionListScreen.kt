@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
@@ -136,6 +137,7 @@ fun SessionListScreen(
     onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit = { _, _ -> },
     onClearDirectory: () -> Unit = {},
     onClearLocalCache: () -> Unit = {},
+    onExportDiagnosticLogs: () -> Unit = {},
     onAddQuickPhrase: (String) -> Unit = {},
     onRemoveQuickPhrase: (String) -> Unit = {},
     onResetQuickPhrases: () -> Unit = {},
@@ -214,6 +216,10 @@ fun SessionListScreen(
             onClearLocalCache = {
                 showAccountSheet = false
                 onClearLocalCache()
+            },
+            onExportDiagnosticLogs = {
+                showAccountSheet = false
+                onExportDiagnosticLogs()
             },
             onForceRefresh = {
                 showAccountSheet = false
@@ -1548,6 +1554,7 @@ private fun AccountMenuBottomSheet(
     state: MainUiState,
     onOpenQuickPhrases: () -> Unit,
     onClearLocalCache: () -> Unit,
+    onExportDiagnosticLogs: () -> Unit,
     onForceRefresh: () -> Unit,
     onRequestLogout: () -> Unit,
     onDismiss: () -> Unit
@@ -1718,6 +1725,14 @@ private fun AccountMenuBottomSheet(
                         title = "自定义快捷指令",
                         subtitle = "编辑聊天底部的快捷回复短语（当前 ${state.quickPhrases.size} 条）",
                         onClick = onOpenQuickPhrases
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Description,
+                        iconTint = GhColors.Primary,
+                        title = "导出诊断日志",
+                        subtitle = "导出脱敏的连接/网络日志（不含对话内容）",
+                        onClick = onExportDiagnosticLogs
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
                     AccountMenuRow(
