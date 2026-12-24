@@ -6,8 +6,11 @@ import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetAddress
@@ -16,6 +19,9 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLHandshakeException
 
 class ResilientDnsTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun retriesOnceOnTransientUnknownHostException_andSucceeds() {
@@ -27,15 +33,19 @@ class ResilientDnsTest {
             expected
         }
         val slept = mutableListOf<Long>()
+        val events = mutableListOf<String>()
         val dns = ResilientDns(
             delegate = delegate,
             sleeper = { slept.add(it) },
-            retryDelayMs = 250L
+            retryDelayMs = 250L,
+            onDiagEvent = { tag, msg -> events.add("$tag:$msg") }
         )
 
         assertEquals(expected, dns.lookup("api.github.com"))
         assertEquals(2, calls)
         assertEquals(listOf(250L), slept)
+        assertTrue(events.any { it.contains("dns miss") })
+        assertTrue(events.any { it.contains("dns retry ok") })
     }
 
     @Test
@@ -68,6 +78,52 @@ class ResilientDnsTest {
         var threw = false
         try {
             dns.lookup("api.github.com")
+        } catch (_: UnknownHostException) {
+            threw = true
+        }
+        assertTrue(threw)
+    }
+
+    @Test
+    fun persistsCacheAcrossColdStarts_andClearCacheRemovesFile() {
+        val cacheFile = File(tempFolder.newFolder("diag"), "dns_cache.txt")
+        var nowMs = 10_000L
+        val expected = listOf(InetAddress.getByAddress("api.github.com", byteArrayOf(140.toByte(), 82, 114, 6)))
+
+        // Instance 1 resolves and persists to disk
+        val dns1 = ResilientDns(
+            delegate = Dns { expected },
+            clockMs = { nowMs },
+            sleeper = {},
+            retryDelayMs = 0L,
+            staleTtlMs = 60_000L,
+            cacheFile = cacheFile
+        )
+        assertEquals(expected, dns1.lookup("api.github.com"))
+        assertTrue(cacheFile.isFile)
+
+        // Instance 2 simulates a cold start with broken cellular DNS -> falls back to persisted IP
+        nowMs = 40_000L
+        val events = mutableListOf<String>()
+        val dns2 = ResilientDns(
+            delegate = Dns { throw UnknownHostException("cold start 4G DNS failure") },
+            clockMs = { nowMs },
+            sleeper = {},
+            retryDelayMs = 0L,
+            staleTtlMs = 60_000L,
+            cacheFile = cacheFile,
+            onDiagEvent = { tag, msg -> events.add("$tag:$msg") }
+        )
+        val resolved = dns2.lookup("api.github.com")
+        assertEquals(listOf("140.82.114.6"), resolved.map { it.hostAddress })
+        assertTrue(events.any { it.contains("dns fallback") })
+
+        // Clearing cache removes the file and evicts entries
+        dns2.clearCache()
+        assertFalse(cacheFile.exists())
+        var threw = false
+        try {
+            dns2.lookup("api.github.com")
         } catch (_: UnknownHostException) {
             threw = true
         }

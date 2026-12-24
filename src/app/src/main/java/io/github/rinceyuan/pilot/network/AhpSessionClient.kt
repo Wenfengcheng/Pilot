@@ -347,8 +347,10 @@ class AhpSessionClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-
-                Log.w("AhpClient", "WebSocket failure (current=${this@AhpSessionClient.webSocket === webSocket}, http=${response?.code}): ${t.javaClass.simpleName}: ${t.message}")
+                val isCurrent = this@AhpSessionClient.webSocket === webSocket
+                val msg = "ws failure (current=$isCurrent, http=${response?.code}): ${t.javaClass.simpleName}: ${t.message}"
+                Log.w("AhpClient", msg)
+                onDiagEvent?.invoke("WsDiag", msg)
                 if (!opened.isCompleted) opened.completeExceptionally(t)
                 if (this@AhpSessionClient.webSocket === webSocket) {
                     stopAhpKeepAliveTimer()
@@ -367,8 +369,10 @@ class AhpSessionClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-
-                Log.w("AhpClient", "WebSocket closed (current=${this@AhpSessionClient.webSocket === webSocket}): code=$code reason=$reason")
+                val isCurrent = this@AhpSessionClient.webSocket === webSocket
+                val msg = "ws closed (current=$isCurrent): code=$code reason=$reason"
+                Log.w("AhpClient", msg)
+                onDiagEvent?.invoke("WsDiag", msg)
                 if (this@AhpSessionClient.webSocket === webSocket) {
                     stopAhpKeepAliveTimer()
                     if (code == 1008 || code in 4000..4999) {
@@ -486,7 +490,10 @@ class AhpSessionClient(
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    Log.w("AhpClient", "WebSocket failure (current=${this@AhpSessionClient.webSocket === webSocket}, http=${response?.code}): ${t.javaClass.simpleName}: ${t.message}")
+                    val isCurrent = this@AhpSessionClient.webSocket === webSocket
+                    val msg = "ws failure (current=$isCurrent, http=${response?.code}): ${t.javaClass.simpleName}: ${t.message}"
+                    Log.w("AhpClient", msg)
+                    onDiagEvent?.invoke("WsDiag", msg)
                     if (!opened.isCompleted) opened.completeExceptionally(t)
                     if (this@AhpSessionClient.webSocket === webSocket) {
                         stopAhpKeepAliveTimer()
@@ -504,7 +511,10 @@ class AhpSessionClient(
                     }
                 }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    Log.w("AhpClient", "WebSocket closed (current=${this@AhpSessionClient.webSocket === webSocket}): code=$code reason=$reason")
+                    val isCurrent = this@AhpSessionClient.webSocket === webSocket
+                    val msg = "ws closed (current=$isCurrent): code=$code reason=$reason"
+                    Log.w("AhpClient", msg)
+                    onDiagEvent?.invoke("WsDiag", msg)
                     if (this@AhpSessionClient.webSocket === webSocket) {
                         stopAhpKeepAliveTimer()
                         if (code == 1008 || code in 4000..4999) {
