@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -1343,6 +1344,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val waitStart = System.currentTimeMillis()
                                 while (attachJob?.isActive == true && System.currentTimeMillis() - waitStart < 10_000L) {
                                     delay(250L)
+                                }
+                            }
+                            // The prewarm is already handshaking with this host on the main client; wait for
+                            // it so listSessions reuses that socket instead of a second tunnel + HPKE probe.
+                            if (prewarmingHostId == host.id) {
+                                prewarmJob?.takeIf { it.isActive }?.let { warm ->
+                                    withTimeoutOrNull(PREWARM_DISCOVERY_WAIT_MS) { warm.join() }
                                 }
                             }
                             val hostSessions = runCatchingActive {
@@ -3033,6 +3041,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val HOST_DISCOVERY_STAGGER_MS = 700L
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L
         private const val STABLE_CONNECTION_MS = 30_000L
+        private const val PREWARM_DISCOVERY_WAIT_MS = 12_000L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }

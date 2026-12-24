@@ -189,7 +189,10 @@ suspend fun AhpSessionClient.ensureConnected(
     env: EnvironmentInfo,
     forceReconnect: Boolean = false,
     keepConnectingPhase: Boolean = false,
-    preserveProgressStep: Boolean = false
+    preserveProgressStep: Boolean = false,
+    // Throwaway probes only call listSessions; skipping the root subscription avoids the ~40 KB root
+    // snapshot (model catalogue with config schemas) in every probe's initialize response.
+    subscribeRoot: Boolean = true
 ) = connectMutex.withLock {
     if (!forceReconnect && webSocket != null && connectedEnvId == env.id) return@withLock
 
@@ -236,7 +239,7 @@ suspend fun AhpSessionClient.ensureConnected(
                 put("version", "1.0.1")
                 put("title", "Copilot Android")
             }
-            put("initialSubscriptions", buildJsonArray { add(JsonPrimitive("ahp-root://")) })
+            put("initialSubscriptions", buildJsonArray { if (subscribeRoot) add(JsonPrimitive("ahp-root://")) })
             put("locale", "zh-CN")
         }
         val initResult = rpcCall("initialize", initParams).jsonObject
@@ -1794,12 +1797,23 @@ suspend fun AhpSessionClient.discoverHostSessions(token: String, env: Environmen
     }
     val probe = AhpSessionClient(wsHttp, api, json)
     return try {
-        probe.ensureConnected(token, env)
-        val res = probe.rpcCall(
+        probe.ensureConnected(token, env, subscribeRoot = false)
+        suspend fun listOnProbe() = probe.rpcCall(
             "listSessions",
             buildJsonObject { put("channel", "ahp-root://") },
             timeoutMs = 10_000
         ).jsonObject
+        val res = try {
+            listOnProbe()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            // Fallback should a host ever require the root subscription before listing sessions.
+            if (probe.webSocket == null) throw t
+            Log.w("AhpClient", "listSessions without root subscription failed (${t.message}); subscribing root and retrying")
+            probe.rpcCall("subscribe", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 10_000)
+            listOnProbe()
+        }
         val sessions = AhpParser.parseHostListSessions(res, env)
         val activeUris = sessions.mapNotNull { it.ahpResourceUri }.toSet()
         _state.update { s ->
