@@ -126,6 +126,21 @@ data class MainUiState(
     val onlineHost: EnvironmentInfo?
         get() = onlineHosts.firstOrNull()
 
+    /** Hosts that dropped off recently (e.g. `/remote off` or a stopped CLI); long-gone ones stay hidden. */
+    val recentlyOfflineHosts: List<EnvironmentInfo>
+        get() = recentlyOfflineHosts(environments, System.currentTimeMillis())
+
+    companion object {
+        private const val OFFLINE_HOST_VISIBLE_MS = 7L * 24 * 60 * 60 * 1000
+
+        internal fun recentlyOfflineHosts(environments: List<EnvironmentInfo>, nowMs: Long): List<EnvironmentInfo> =
+            environments.filter { env ->
+                env.kind == "user-local" && env.status != "online" &&
+                    env.lastHeartbeatAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+                        ?.let { nowMs - it in 0..OFFLINE_HOST_VISIBLE_MS } == true
+            }
+    }
+
     fun hostShortNameFor(envId: String?): String? {
         if (envId.isNullOrBlank()) return null
         return environments.firstOrNull { it.id == envId }?.shortHostName
@@ -1276,7 +1291,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val discoveryJobs = mutableListOf<Job>()
                 if (allowDiscovery) {
-                    for (host in onlineLocalHosts) {
+                    // Probe the host the user is most likely to open first (already-connected / filtered / prewarm
+                    // target); stagger the rest so cold start does not run N tunnel+HPKE handshakes at once.
+                    val preferredHostId = _uiState.value.selectedHostFilterId ?: onlineLocalHosts.firstOrNull()?.id
+                    val orderedHosts = onlineLocalHosts.sortedByDescending {
+                        ahpClient.isConnectedToHost(it.id) || it.id == preferredHostId
+                    }
+                    var probeIndex = 0
+                    for (host in orderedHosts) {
                         val lastAt = lastHostDiscoveryAtMs[host.id] ?: 0L
                         val hasCache = discoveredHostSessions.containsKey(host.id)
                         // Each probe is a full tunnel + WebSocket + HPKE handshake; host online events and
@@ -1290,7 +1312,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "host discovery probe ${host.id} (force=$forceHostDiscovery, hasCache=$hasCache, lastAt=${if (lastAt > 0) "${(now - lastAt) / 1000}s ago" else "never"})"
                         )
                         lastHostDiscoveryAtMs[host.id] = now
+                        val staggerIndex = probeIndex++
                         discoveryJobs += viewModelScope.launch {
+                            if (staggerIndex > 0 && !forceHostDiscovery) {
+                                delay(staggerIndex * HOST_DISCOVERY_STAGGER_MS)
+                                // A session the user just opened gets its handshake through first.
+                                val waitStart = System.currentTimeMillis()
+                                while (attachJob?.isActive == true && System.currentTimeMillis() - waitStart < 10_000L) {
+                                    delay(250L)
+                                }
+                            }
                             val hostSessions = runCatchingActive {
                                 ahpClient.discoverHostSessions(token, host)
                             }.getOrNull() ?: return@launch
@@ -2940,6 +2971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
+        private const val HOST_DISCOVERY_STAGGER_MS = 700L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }

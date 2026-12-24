@@ -45,7 +45,8 @@ data class EnvironmentInfo(
     val status: String = "",
     val hostname: String? = null,
     val platform: String? = null,
-    @SerialName("encryption_keys") val encryptionKeys: List<EncryptionKeyInfo> = emptyList()
+    @SerialName("encryption_keys") val encryptionKeys: List<EncryptionKeyInfo> = emptyList(),
+    @SerialName("last_heartbeat_at") val lastHeartbeatAt: String? = null
 ) {
     val shortHostName: String
         get() {

@@ -234,6 +234,27 @@ class HostExtrasParsingTest {
     }
 
     @Test
+    fun offlineHosts_onlyRecentUserLocalOnesAreShown() {
+        val now = java.time.Instant.parse("2026-12-24T14:20:00Z").toEpochMilli()
+        val envs = listOf(
+            EnvironmentInfo(id = "a", kind = "user-local", status = "offline", lastHeartbeatAt = "2026-12-24T13:23:02.983998192Z"),
+            EnvironmentInfo(id = "b", kind = "user-local", status = "online", lastHeartbeatAt = "2026-12-24T14:20:00Z"),
+            EnvironmentInfo(id = "c", kind = "user-local", status = "offline", lastHeartbeatAt = "2026-11-01T00:00:00Z"),
+            EnvironmentInfo(id = "d", kind = "managed-actions", status = "offline", lastHeartbeatAt = "2026-12-24T13:00:00Z"),
+            EnvironmentInfo(id = "e", kind = "user-local", status = "offline", lastHeartbeatAt = null)
+        )
+        assertEquals(listOf("a"), io.github.rinceyuan.pilot.ui.MainUiState.recentlyOfflineHosts(envs, now).map { it.id })
+
+        val shanghai = java.time.ZoneId.of("Asia/Shanghai")
+        val today = java.time.LocalDate.now(shanghai)
+        val todayIso = today.atTime(21, 23).atZone(shanghai).toInstant().toString()
+        assertEquals("21:23", io.github.rinceyuan.pilot.ui.formatLastSeen(todayIso, shanghai))
+        val earlier = today.minusDays(3).atTime(9, 5).atZone(shanghai)
+        assertEquals("${earlier.monthValue}/${earlier.dayOfMonth} 09:05", io.github.rinceyuan.pilot.ui.formatLastSeen(earlier.toInstant().toString(), shanghai))
+        assertNull(io.github.rinceyuan.pilot.ui.formatLastSeen("not a date", shanghai))
+    }
+
+    @Test
     fun groupSessionsByProject_groupsByDirectoryLeafIgnoringCase() {
         val groups = io.github.rinceyuan.pilot.ui.groupSessionsByProject(
             listOf(

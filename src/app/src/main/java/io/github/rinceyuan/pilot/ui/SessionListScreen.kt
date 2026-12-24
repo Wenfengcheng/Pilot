@@ -810,6 +810,27 @@ private fun HostStatusBanner(
     onToggleHostFilter: (String?) -> Unit
 ) {
     val hosts = state.onlineHosts
+    val offlineHosts = state.recentlyOfflineHosts
+    var offlineInfo by remember { mutableStateOf<EnvironmentInfo?>(null) }
+    offlineInfo?.let { host ->
+        AlertDialog(
+            onDismissRequest = { offlineInfo = null },
+            containerColor = GhColors.Surface,
+            title = { Text("${host.shortHostName} 已离线", color = GhColors.TextPrimary) },
+            text = {
+                Text(
+                    buildString {
+                        formatLastSeen(host.lastHeartbeatAt)?.let { append("最后在线：$it\n\n") }
+                        append("这台电脑上的 Copilot CLI 已停止远程控制（关闭了 CLI、执行了 /remote off，或宿主服务自行退出）。")
+                        append("\n\n在该电脑的 Copilot CLI 中执行 /remote on 即可恢复；不行的话执行 /restart 后再 /remote on。")
+                    },
+                    color = GhColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = { TextButton(onClick = { offlineInfo = null }) { Text("知道了", color = GhColors.Primary) } }
+        )
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -822,6 +843,7 @@ private fun HostStatusBanner(
         )
     ) {
         if (hosts.isEmpty()) {
+            Column {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -838,6 +860,18 @@ private fun HostStatusBanner(
                     style = MaterialTheme.typography.labelMedium,
                     color = GhColors.TextSecondary
                 )
+            }
+            if (offlineHosts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    offlineHosts.forEach { host -> OfflineHostChip(host) { offlineInfo = host } }
+                }
+            }
             }
         } else {
             Column(
@@ -916,10 +950,54 @@ private fun HostStatusBanner(
                         }
                         }
                     }
+                    offlineHosts.forEach { host ->
+                        OfflineHostChip(host, Modifier.padding(top = 6.dp)) { offlineInfo = host }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun OfflineHostChip(host: EnvironmentInfo, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val chipShape = RoundedCornerShape(8.dp)
+    Surface(
+        color = GhColors.Surface,
+        shape = chipShape,
+        border = BorderStroke(1.dp, GhColors.Border),
+        modifier = modifier
+            .clip(chipShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(GhColors.TextSecondary)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = host.shortHostName + (formatLastSeen(host.lastHeartbeatAt)?.let { " · 离线 $it" } ?: " · 离线"),
+                style = MaterialTheme.typography.labelMedium,
+                color = GhColors.TextSecondary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** "21:23" today, "12/23 21:23" otherwise, in the device time zone. */
+internal fun formatLastSeen(iso: String?, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String? {
+    val instant = iso?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() } ?: return null
+    val at = instant.atZone(zone)
+    val today = java.time.LocalDate.now(zone)
+    val pattern = if (at.toLocalDate() == today) "HH:mm" else "M/d HH:mm"
+    return at.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
 }
 
 @Composable
