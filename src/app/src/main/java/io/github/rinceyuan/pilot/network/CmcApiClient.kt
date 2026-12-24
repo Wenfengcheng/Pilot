@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -284,6 +285,53 @@ class CmcApiClient(
             .post(emptyJsonBody)
             .build()
         executeJson(req)
+    }
+
+    /**
+     * Steers a cloud coding-agent task (`POST tasks/{id}/steer`), mirroring the GitHub app:
+     * `{type: "user_message", content: {type, message}}` to add a follow-up, `{type: "abort"}` to stop it.
+     */
+    suspend fun steerTask(token: String, taskId: String, message: String?) {
+        val body = kotlinx.serialization.json.buildJsonObject {
+            if (message == null) {
+                put("type", kotlinx.serialization.json.JsonPrimitive("abort"))
+            } else {
+                put("type", kotlinx.serialization.json.JsonPrimitive("user_message"))
+                put("content", kotlinx.serialization.json.buildJsonObject {
+                    put("type", kotlinx.serialization.json.JsonPrimitive("user_message"))
+                    put("message", kotlinx.serialization.json.JsonPrimitive(message))
+                })
+            }
+            put("event_type", kotlinx.serialization.json.JsonPrimitive("android_mobile_mission_control"))
+        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/${Uri.encode(taskId)}/steer")
+            .githubHeaders(token)
+            .post(body)
+            .build()
+        executeJson(req)
+    }
+
+    /** Repository (`owner`, `name`) a cloud task works on, from `GET tasks/{id}`; null for repo-less CLI tasks. */
+    suspend fun getTaskRepository(token: String, taskId: String): Pair<String, String>? {
+        val raw = getJson("https://api.github.com/cmc_internal/api/agents/tasks/${Uri.encode(taskId)}", token)
+        val repo = runCatching { json.parseToJsonElement(raw).jsonObject["repository"] as? JsonObject }.getOrNull()
+            ?: return null
+        val owner = (repo["owner"] as? JsonObject)?.get("login")?.jsonPrimitive?.contentOrNull
+            ?: repo["owner"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+        val name = repo["name"]?.jsonPrimitive?.contentOrNull
+        return if (owner.isNullOrBlank() || name.isNullOrBlank()) null else owner to name
+    }
+
+    /** Opens a pull request for a cloud task (`POST repos/{owner}/{repo}/tasks/{id}/pulls`); returns the PR number. */
+    suspend fun createTaskPullRequest(token: String, owner: String, repo: String, taskId: String): Int? {
+        val req = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/repos/${Uri.encode(owner)}/${Uri.encode(repo)}/tasks/${Uri.encode(taskId)}/pulls")
+            .githubHeaders(token)
+            .post(emptyJsonBody)
+            .build()
+        val raw = executeJson(req)
+        return runCatching { json.parseToJsonElement(raw).jsonObject["number"]?.jsonPrimitive?.intOrNull }.getOrNull()
     }
 
     suspend fun deleteTask(token: String, taskId: String) {

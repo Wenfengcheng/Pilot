@@ -44,6 +44,7 @@ import io.github.rinceyuan.pilot.network.*
 import io.github.rinceyuan.pilot.service.CopilotIslandService
 import io.github.rinceyuan.pilot.service.IslandStatusSnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -91,6 +92,12 @@ data class MainUiState(
     val directoryError: String? = null,
     val isLoadingDirectory: Boolean = false,
     val recentDirectoriesByHost: Map<String, List<String>> = emptyMap(),
+    /** Host asked for a workspace grant while creating a session; the user must allow or deny. */
+    val workspaceGrantPrompt: io.github.rinceyuan.pilot.network.ResourceGrant? = null,
+    val branchOptions: List<io.github.rinceyuan.pilot.data.ConfigCompletionItem> = emptyList(),
+    val isLoadingBranches: Boolean = false,
+    /** Non-null while a project add/clone/remove is running (label for the progress text). */
+    val projectOperation: String? = null,
     val toastMessage: String? = null
 ) {
     fun recentDirectoriesForHost(envId: String?): List<String> {
@@ -204,6 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
     private var isOpeningSession = false
+    private var lastMarkedReadKey: String? = null
     private val userCancelledPendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var networkChangeJob: Job? = null
     private var screenOffSuspendJob: Job? = null
@@ -475,6 +483,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             screenReceiverRegistered = true
         }
+        runCatching { io.github.rinceyuan.pilot.network.DebugRpcProbe.register(application, viewModelScope, ahpClient) }
         runCatching {
             connectivityManager?.registerDefaultNetworkCallback(defaultNetworkCallback)
             networkCallbackRegistered = true
@@ -696,6 +705,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ConnectionPhase.CONNECTED -> {
                         autoReconnectAttempts = 0
                         autoReconnectJob?.cancel()
+                        // Sync "seen" back to the host so the PC / other clients stop flagging it unread
+                        val lastTurn = live.turns.lastOrNull()
+                        if (isAppInForeground && isScreenInteractive && lastTurn != null && !lastTurn.isActive) {
+                            val readKey = "${live.sessionUri}|${lastTurn.id}"
+                            if (readKey != lastMarkedReadKey && runCatching { ahpClient.markCurrentSessionRead() }.getOrDefault(false)) {
+                                lastMarkedReadKey = readKey
+                            }
+                        }
                     }
                     ConnectionPhase.ERROR, ConnectionPhase.DISCONNECTED -> {
                         // openSession switches to CHAT before launching its attach job; the stale phase seen in
@@ -1288,6 +1305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                             publishMergedHostSessions()
+                            clearAttentionReadElsewhere(hostSessions)
 
                             val cloudById = lastCloudSessions.associateBy { it.id }
                             if (hydrateHostSessionsFromCloud(token, hostSessions, cloudById)) {
@@ -1569,7 +1587,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mode: String? = "interactive",
         modelId: String? = null,
         reasoningEffort: String? = null,
-        contextTier: String? = null
+        contextTier: String? = null,
+        extras: io.github.rinceyuan.pilot.data.CreateSessionExtras = io.github.rinceyuan.pilot.data.CreateSessionExtras()
     ) {
         val token = tokenStore.token ?: return
         val hosts = _uiState.value.onlineHosts
@@ -1606,7 +1625,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mode = mode,
                     modelId = modelId,
                     reasoningEffort = reasoningEffort,
-                    contextTier = contextTier
+                    contextTier = contextTier,
+                    extras = extras,
+                    onWorkspaceGrantRequired = ::askWorkspaceGrant
                 )
                 val cleanDir = TokenStore.normalizeDirectoryForStorage(workingDirectory)
                 val updatedRecentDirs = if (cleanDir != null) {
@@ -1647,6 +1668,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectReasoningEffort(effort: String?) {
         ahpClient.selectReasoningEffort(effort)
+    }
+
+    fun selectAutoTier(tierId: String?) {
+        ahpClient.selectAutoTier(tierId)
     }
 
     fun selectContextTier(contextTier: String?) {
@@ -1909,7 +1934,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshDashboard()
     }
 
+    /** Cloud coding-agent session opened read-only that still accepts REST steering. */
+    val isActiveCloudSteerable: Boolean
+        get() {
+            val s = _uiState.value.activeSessionSummary ?: return false
+            return s.remoteSteerable == true && !s.taskId.isNullOrBlank() &&
+                liveState.value.phase == ConnectionPhase.READ_ONLY_HISTORY
+        }
+
+    private fun steerCloudTask(message: String?) {
+        val token = tokenStore.token ?: return
+        val taskId = _uiState.value.activeSessionSummary?.taskId ?: return
+        viewModelScope.launch {
+            val result = runCatchingActive { api.steerTask(token, taskId, message) }
+            _uiState.update {
+                it.copy(toastMessage = result.fold(
+                    onSuccess = { if (message == null) "已请求中止云端任务" else "已向云端任务追加指令" },
+                    onFailure = { e -> "云端任务操作失败: ${e.message}" }
+                ))
+            }
+        }
+    }
+
+    fun abortCloudTask() = steerCloudTask(null)
+
+    fun createCloudTaskPullRequest() {
+        val token = tokenStore.token ?: return
+        val taskId = _uiState.value.activeSessionSummary?.taskId ?: return
+        viewModelScope.launch {
+            val result = runCatchingActive {
+                val (owner, repo) = api.getTaskRepository(token, taskId)
+                    ?: error("该任务没有关联仓库，无法创建 PR")
+                api.createTaskPullRequest(token, owner, repo, taskId) to "$owner/$repo"
+            }
+            _uiState.update {
+                it.copy(toastMessage = result.fold(
+                    onSuccess = { (num, repo) -> if (num != null) "已创建 PR：$repo#$num" else "已提交创建 PR 请求" },
+                    onFailure = { e -> "创建 PR 失败: ${e.message}" }
+                ))
+            }
+        }
+    }
+
     fun sendReply(text: String, sendAsSteering: Boolean = false): Boolean {
+        if (isActiveCloudSteerable) {
+            if (text.isBlank()) return false
+            steerCloudTask(text.trim())
+            val key = _uiState.value.activeSessionSummary?.id.orEmpty()
+            _uiState.update { it.copy(draftMessages = it.draftMessages - key) }
+            return true
+        }
         val attachments = _uiState.value.pendingImages
         val draftKey = _uiState.value.activeSessionSummary?.id
             ?: liveState.value.sessionUri?.removePrefix("ahp-session:/").orEmpty()
@@ -2041,6 +2115,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatchingActive { ahpClient.fetchBackgroundAndAutopilotStatus() }
         }
+        viewModelScope.launch {
+            runCatchingActive { ahpClient.refreshCreditsAndAutoTiers() }
+        }
+    }
+
+    /** A session the host reports as read (seen on the PC or another client) no longer needs the 未读 badge. */
+    private fun clearAttentionReadElsewhere(hostSessions: List<SessionSummary>) {
+        val readIds = hostSessions.filter { it.hostIsRead == true }.mapTo(HashSet()) { it.id }
+        if (readIds.isEmpty()) return
+        val cleared = _uiState.value.attentionSessions.filter { (id, level) ->
+            level == SessionAttention.COMPLETED && id in readIds
+        }.keys
+        if (cleared.isEmpty()) return
+        _uiState.update { st -> st.copy(attentionSessions = st.attentionSessions - cleared) }
+        cleared.forEach { CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), it, force = true) }
+    }
+
+    fun setMcpServerRunning(serverId: String, start: Boolean) {
+        val ok = runCatching { ahpClient.requestMcpServerRunning(serverId, start) }.getOrDefault(false)
+        _uiState.update {
+            it.copy(toastMessage = if (!ok) "连接已断开，无法${if (start) "启动" else "停止"} MCP" else if (start) "已请求启动 MCP 服务" else "已请求停止 MCP 服务")
+        }
+    }
+
+    // --- Host terminals (AHP ahp-terminal:) ---
+
+    private fun toast(msg: String) = _uiState.update { it.copy(toastMessage = msg) }
+
+    fun refreshHostTerminals() {
+        viewModelScope.launch { runCatching { ahpClient.refreshHostTerminals() } }
+    }
+
+    fun openTerminal(uri: String, title: String) {
+        viewModelScope.launch { ahpClient.openTerminal(uri, title) }
+    }
+
+    fun closeTerminal() = ahpClient.closeTerminal()
+
+    fun sendTerminalInput(data: String) {
+        if (!ahpClient.sendTerminalInput(data)) toast("连接已断开，终端输入未发送")
+    }
+
+    fun createTerminal() {
+        viewModelScope.launch {
+            runCatching { ahpClient.createClientTerminal(ahpClient.state.value.workingDirectory) }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    toast("新建终端失败：${e.message ?: e.javaClass.simpleName}")
+                }
+        }
+    }
+
+    fun disposeTerminal(uri: String) {
+        viewModelScope.launch {
+            runCatching { ahpClient.disposeTerminal(uri) }
+                .onSuccess { toast("已关闭终端") }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    toast("关闭终端失败：${e.message ?: e.javaClass.simpleName}")
+                }
+            runCatching { ahpClient.refreshHostTerminals() }
+        }
+    }
+
+    // --- Automations (AHP ahp-automations://) ---
+
+    fun openAutomations() {
+        viewModelScope.launch { ahpClient.openAutomations() }
+    }
+
+    fun closeAutomations() = ahpClient.closeAutomations()
+
+    fun runAutomationNow(uri: String) {
+        viewModelScope.launch {
+            runCatching { ahpClient.runAutomationNow(uri) }
+                .onSuccess { toast("已触发运行") }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    toast("运行失败：${e.message ?: e.javaClass.simpleName}")
+                }
+        }
+    }
+
+    fun loadAutomationRuns(uri: String) {
+        viewModelScope.launch { runCatching { ahpClient.fetchAutomationRuns(uri) } }
+    }
+
+    fun setAutomationEnabled(uri: String, enabled: Boolean) {
+        if (!ahpClient.setAutomationEnabled(uri, enabled)) toast("连接已断开，未能更新自动化")
+    }
+
+    fun removeAutomation(uri: String) {
+        toast(if (ahpClient.removeAutomation(uri)) "已请求删除自动化" else "连接已断开，未能删除")
+    }
+
+    fun createAutomation(title: String, prompt: String, cron: String, timeZone: String, workingDirectory: String) {
+        val ok = ahpClient.createScheduledAutomation(title, prompt, cron, timeZone, workingDirectory)
+        toast(if (ok) "已提交创建：$title" else "连接已断开，未能创建自动化")
     }
 
     fun reorderQueuedMessages(orderedQueuedIds: List<String>) {
@@ -2286,6 +2458,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { ahpClient.fetchRemoteProjects(token, host) }
         }
     }
+
+    private var workspaceGrantAnswer: CompletableDeferred<Boolean>? = null
+
+    private suspend fun askWorkspaceGrant(uri: String, write: Boolean): Boolean {
+        workspaceGrantAnswer?.cancel()
+        val answer = CompletableDeferred<Boolean>()
+        workspaceGrantAnswer = answer
+        _uiState.update {
+            it.copy(workspaceGrantPrompt = io.github.rinceyuan.pilot.network.ResourceGrant(uri, read = true, write = write))
+        }
+        return try {
+            answer.await()
+        } finally {
+            if (workspaceGrantAnswer === answer) workspaceGrantAnswer = null
+            _uiState.update { it.copy(workspaceGrantPrompt = null) }
+        }
+    }
+
+    fun answerWorkspaceGrant(allow: Boolean) {
+        workspaceGrantAnswer?.complete(allow)
+    }
+
+    private fun resolveHost(targetEnvId: String?): EnvironmentInfo? {
+        val hosts = _uiState.value.onlineHosts
+        return targetEnvId?.let { id -> hosts.firstOrNull { it.id == id } } ?: hosts.firstOrNull()
+    }
+
+    private var branchJob: Job? = null
+
+    fun loadCheckoutBranches(targetEnvId: String?, workingDirectory: String) {
+        val token = tokenStore.token ?: return
+        val host = resolveHost(targetEnvId) ?: return
+        branchJob?.cancel()
+        if (workingDirectory.isBlank()) {
+            _uiState.update { it.copy(branchOptions = emptyList(), isLoadingBranches = false) }
+            return
+        }
+        branchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingBranches = true) }
+            val items = runCatchingActive { ahpClient.fetchCheckoutBranches(token, host, workingDirectory) }
+                .onFailure { android.util.Log.w("MainViewModel", "checkoutBranch completions failed: ${it.message}") }
+                .getOrDefault(emptyList())
+            _uiState.update { it.copy(branchOptions = items, isLoadingBranches = false) }
+        }
+    }
+
+    private fun runProjectOperation(targetEnvId: String?, label: String, block: suspend (String, EnvironmentInfo) -> Unit) {
+        val token = tokenStore.token ?: return
+        val host = resolveHost(targetEnvId) ?: return
+        if (_uiState.value.projectOperation != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(projectOperation = label) }
+            val result = runCatchingActive { block(token, host) }
+            runCatchingActive { ahpClient.fetchRemoteProjects(token, host) }
+            _uiState.update {
+                it.copy(
+                    projectOperation = null,
+                    toastMessage = result.fold(
+                        onSuccess = { "$label：完成" },
+                        onFailure = { e -> "$label 失败：${e.message ?: e.javaClass.simpleName}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun addRemoteProject(targetEnvId: String?, path: String) =
+        runProjectOperation(targetEnvId, "添加项目") { token, host -> ahpClient.addRemoteProject(token, host, path.trim()) }
+
+    fun cloneRemoteProject(targetEnvId: String?, url: String) =
+        runProjectOperation(targetEnvId, "克隆仓库") { token, host -> ahpClient.cloneRemoteProject(token, host, url.trim()) }
+
+    fun removeRemoteProject(targetEnvId: String?, projectId: String) =
+        runProjectOperation(targetEnvId, "移除项目") { token, host -> ahpClient.removeRemoteProject(token, host, projectId) }
 
     fun browseRemoteDirectory(targetEnvId: String? = null, path: String) {
         val token = tokenStore.token ?: return

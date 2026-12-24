@@ -58,6 +58,7 @@ object AhpParser {
         val mode: String = "",
         val approvalMode: String = "",
         val effectiveApprovalMode: String = "",
+        val effectiveAutoTier: String? = null,
         val usageInfo: SessionUsageInfo? = null,
         val autoModeResolution: AutoModeResolution? = null,
         val autoTierFailure: AutoTierFailureNotice? = null,
@@ -168,6 +169,7 @@ object AhpParser {
             mode = mode,
             approvalMode = approvalMode,
             effectiveApprovalMode = effectiveApproval,
+            effectiveAutoTier = configValues?.get("effectiveAutoTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
             usageInfo = usageInfo,
             autoModeResolution = autoModeResolution,
             autoTierFailure = autoTierFailure,
@@ -728,8 +730,9 @@ object AhpParser {
                 .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
                 .firstOrNull { !io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(it) }
                 .orEmpty()
+            // AHP SessionStatus is a bit set: low bits carry the activity, IsRead = 32, IsArchived = 64
             val statusInt = obj["status"]?.jsonPrimitive?.intOrNull
-            val stateStr = when (statusInt) {
+            val stateStr = when (statusInt?.and(0x1F)) {
                 2 -> "in_progress"
                 else -> "idle"
             }
@@ -752,7 +755,8 @@ object AhpParser {
                 ahpResourceUri = resource,
                 lastUpdatedAt = modifiedAt ?: createdAt,
                 createdAt = createdAt,
-                workingDirectory = rawWorkingDir
+                workingDirectory = rawWorkingDir,
+                hostIsRead = statusInt?.let { (it and 32) != 0 }
             )
         }
     }

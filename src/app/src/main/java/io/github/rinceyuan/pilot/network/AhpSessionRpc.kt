@@ -158,14 +158,16 @@ fun AhpSessionClient.sendUserMessage(
     val reasoningEffort = snapshotState.selectedReasoningEffort?.takeIf { it.isNotBlank() }
     val contextTier = snapshotState.selectedContextTier?.takeIf { it.isNotBlank() }
     val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() }
+    val autoTier = snapshotState.selectedAutoTier?.takeIf { it.isNotBlank() && modelId == "auto" }
     val modelJson = modelId?.let { id ->
         buildJsonObject {
             put("id", id)
-            if (reasoningEffort != null || contextTier != null || providerId != null) {
+            if (reasoningEffort != null || contextTier != null || providerId != null || autoTier != null) {
                 putJsonObject("config") {
                     if (reasoningEffort != null) put("reasoningEffort", reasoningEffort)
                     if (contextTier != null) put("contextTier", contextTier)
                     if (providerId != null) put("providerId", providerId)
+                    if (autoTier != null) put("autoTier", autoTier)
                 }
             }
         }
@@ -871,7 +873,7 @@ fun AhpSessionClient.resumeTurn(turnId: String): Boolean {
  */
 suspend fun AhpSessionClient.setSessionApproveAll(enabled: Boolean): Boolean {
     val sessionUri = currentSessionUri ?: return false
-    val targetMode = if (enabled) "auto" else "ask"
+    val targetMode = if (enabled) "allow-all" else "manual"
     val rpcOk = runCatchingActive {
         rpcCall(
             "extensions/setSessionApproveAll",

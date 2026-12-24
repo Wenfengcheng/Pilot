@@ -15,7 +15,7 @@ class CreateSessionConfigTest {
         val planCfg = buildCreateSessionConfig("plan")
         assertEquals("on", planCfg["remoteSession"]?.jsonPrimitive?.content)
         assertEquals("plan", planCfg["mode"]?.jsonPrimitive?.content)
-        assertEquals("ask", planCfg["approvalMode"]?.jsonPrimitive?.content)
+        assertEquals("manual", planCfg["approvalMode"]?.jsonPrimitive?.content)
 
         val interactiveCfg = buildCreateSessionConfig("interactive")
         assertEquals("interactive", interactiveCfg["mode"]?.jsonPrimitive?.content)

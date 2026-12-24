@@ -222,12 +222,20 @@ fun ChatScreen(
     onUpdateApprovalMode: (String) -> Unit,
     onRepairSandbox: () -> Unit = {},
     onForceDisposeTerminal: (BackgroundWorkItem) -> Unit = {},
+    onSetMcpServerRunning: (String, Boolean) -> Unit = { _, _ -> },
+    cloudSteerable: Boolean = false,
+    onAbortCloudTask: () -> Unit = {},
+    onCreateCloudPullRequest: () -> Unit = {},
+    terminalAutomationActions: TerminalAutomationActions = TerminalAutomationActions(),
+    onSelectAutoTier: (String?) -> Unit = {},
     onDisposeSession: () -> Unit,
     onCreateNewSessionOnSameHost: () -> Unit = {},
     onLoadOlderTurns: () -> Unit = {}
 ) {
     var showModelSheet by remember { mutableStateOf(false) }
     var showSessionSheet by remember { mutableStateOf(false) }
+    var showTerminalSheet by remember { mutableStateOf(false) }
+    var showAutomationSheet by remember { mutableStateOf(false) }
     var showPlanSheet by remember { mutableStateOf(false) }
     var showChangesetSheet by remember { mutableStateOf(false) }
     var showDisposeConfirm by remember { mutableStateOf(false) }
@@ -415,6 +423,16 @@ fun ChatScreen(
             onReadCheckpoint = onReadCheckpoint,
             onRepairSandbox = onRepairSandbox,
             onForceDisposeTerminal = onForceDisposeTerminal,
+            onSetMcpServerRunning = onSetMcpServerRunning,
+            onSelectAutoTier = onSelectAutoTier,
+            onOpenTerminals = {
+                showSessionSheet = false
+                showTerminalSheet = true
+            },
+            onOpenAutomations = {
+                showSessionSheet = false
+                showAutomationSheet = true
+            },
             onOpenChangeset = {
                 showSessionSheet = false
                 showChangesetSheet = true
@@ -425,6 +443,35 @@ fun ChatScreen(
                 showDisposeConfirm = true
             },
             onDismiss = { showSessionSheet = false }
+        )
+    }
+
+    if (showTerminalSheet) {
+        val a = terminalAutomationActions
+        TerminalBottomSheet(
+            liveState = liveState,
+            onRefreshList = a.refreshTerminals,
+            onOpenTerminal = a.openTerminal,
+            onCloseTerminal = a.closeTerminal,
+            onSendInput = a.sendTerminalInput,
+            onCreateTerminal = a.createTerminal,
+            onDisposeTerminal = a.disposeTerminal,
+            onDismiss = { showTerminalSheet = false }
+        )
+    }
+
+    if (showAutomationSheet) {
+        val a = terminalAutomationActions
+        AutomationBottomSheet(
+            liveState = liveState,
+            onOpen = a.openAutomations,
+            onClose = a.closeAutomations,
+            onRun = a.runAutomation,
+            onToggleEnabled = a.setAutomationEnabled,
+            onRemove = a.removeAutomation,
+            onLoadRuns = a.loadAutomationRuns,
+            onCreate = a.createAutomation,
+            onDismiss = { showAutomationSheet = false }
         )
     }
 
@@ -842,8 +889,9 @@ fun ChatScreen(
                         .imePadding()
                 ) {
                     HorizontalDivider(color = GhColors.Border)
-                    val canSend = isLiveConnected
-                    val canEditInput = liveState.phase != ConnectionPhase.READ_ONLY_HISTORY
+                    // Cloud tasks are read-only history but accept text follow-ups through the steer API.
+                    val canSend = isLiveConnected || cloudSteerable
+                    val canEditInput = liveState.phase != ConnectionPhase.READ_ONLY_HISTORY || cloudSteerable
                     LaunchedEffect(hasActiveTurn) {
                         if (!hasActiveTurn) sendAsSteering = false
                     }
@@ -867,6 +915,8 @@ fun ChatScreen(
                             "Copilot 执行中，发送将自动排队..."
                         liveState.phase == ConnectionPhase.CONNECTED ->
                             "输入消息发送到电脑上的 Copilot CLI..."
+                        liveState.phase == ConnectionPhase.READ_ONLY_HISTORY && cloudSteerable ->
+                            "向云端任务追加指令..."
                         liveState.phase == ConnectionPhase.READ_ONLY_HISTORY ->
                             "历史离线会话仅支持只读查看"
                         liveState.phase == ConnectionPhase.CONNECTING ->
@@ -1041,13 +1091,13 @@ fun ChatScreen(
                                     .size(34.dp)
                                     .clip(btnShape)
                                     .background(GhColors.SurfaceVariant)
-                                    .clickable(enabled = canSend, onClick = onPickImage),
+                                    .clickable(enabled = isLiveConnected, onClick = onPickImage),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Default.Image,
                                     contentDescription = "选择图片发送",
-                                    tint = if (canSend) GhColors.Primary else GhColors.TextSecondary,
+                                    tint = if (isLiveConnected) GhColors.Primary else GhColors.TextSecondary,
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -1258,7 +1308,7 @@ fun ChatScreen(
                         ) {
                             IconButton(
                                 onClick = onPickImage,
-                                enabled = canSend,
+                                enabled = isLiveConnected,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .background(
@@ -1269,7 +1319,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = Icons.Default.Image,
                                     contentDescription = "选择图片发送",
-                                    tint = if (canSend) GhColors.Primary else GhColors.TextSecondary,
+                                    tint = if (isLiveConnected) GhColors.Primary else GhColors.TextSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1655,6 +1705,30 @@ fun ChatScreen(
                                 tint = bannerColor,
                                 modifier = Modifier.size(15.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            if (cloudSteerable) {
+                Surface(color = GhColors.Primary.copy(alpha = 0.10f), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "云端任务 · 可追加指令",
+                            color = GhColors.Primary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onAbortCloudTask, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Text("中止", fontSize = 12.sp, color = GhColors.Red)
+                        }
+                        TextButton(onClick = onCreateCloudPullRequest, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Text("创建 PR", fontSize = 12.sp, color = GhColors.Primary)
                         }
                     }
                 }

@@ -79,7 +79,11 @@ data class SessionSummary(
     @SerialName("last_updated_at") val lastUpdatedAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("agent_slug") val agentSlug: String? = null,
-    @SerialName("working_directory") val workingDirectory: String? = null
+    @SerialName("working_directory") val workingDirectory: String? = null,
+    /** Cloud coding-agent sessions the user can steer / abort through REST `tasks/{id}/steer`. */
+    @SerialName("remote_steerable") val remoteSteerable: Boolean? = null,
+    /** Host `listSessions` read bit (status & 32); null when the host did not report it. */
+    @kotlinx.serialization.Transient val hostIsRead: Boolean? = null
 ) {
     val displayTitle: String
         get() = name.trim().takeIf { it.isNotEmpty() && !UUID_SESSION_TITLE_REGEX.matches(it) }

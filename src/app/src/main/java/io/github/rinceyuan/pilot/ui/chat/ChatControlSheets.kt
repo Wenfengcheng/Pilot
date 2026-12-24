@@ -357,6 +357,10 @@ internal fun SessionControlBottomSheet(
     onReadCheckpoint: (Int) -> Unit = {},
     onRepairSandbox: () -> Unit = {},
     onForceDisposeTerminal: (BackgroundWorkItem) -> Unit = {},
+    onSetMcpServerRunning: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenTerminals: () -> Unit = {},
+    onSelectAutoTier: (String?) -> Unit = {},
+    onOpenAutomations: () -> Unit = {},
     onOpenChangeset: () -> Unit,
     onRequestDispose: () -> Unit,
     onDismiss: () -> Unit
@@ -527,6 +531,13 @@ internal fun SessionControlBottomSheet(
                         }
                     }
                 }
+            }
+
+            SessionCreditsAndTiersSection(liveState, onSelectAutoTier)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = onOpenTerminals, modifier = Modifier.weight(1f)) { Text("终端") }
+                OutlinedButton(onClick = onOpenAutomations, modifier = Modifier.weight(1f)) { Text("自动化任务") }
             }
 
             // Background tasks & Autopilot objective status
@@ -909,6 +920,13 @@ internal fun SessionControlBottomSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = dotColor
                                 )
+                                val canStop = statusLower in setOf("ready", "connected", "starting", "connecting")
+                                TextButton(
+                                    onClick = { onSetMcpServerRunning(mcp.id, !canStop) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text(if (canStop) "停止" else "启动", fontSize = 11.sp, color = GhColors.Primary)
+                                }
                             }
                         }
                     }
