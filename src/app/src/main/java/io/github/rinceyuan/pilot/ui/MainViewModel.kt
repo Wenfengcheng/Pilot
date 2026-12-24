@@ -1189,12 +1189,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val fetched = coroutineScope {
             candidates.map { hs ->
                 async {
-                    hs.id to runCatchingActive { api.getSession(token, hs.id) }.getOrNull()
+                    hs.id to runCatchingActive { api.getSession(token, hs.id) }
                 }
             }.awaitAll()
         }
-        for ((sessionId, detail) in fetched) {
-            if (detail != null) {
+        for ((sessionId, result) in fetched) {
+            val detail = result.getOrNull()
+            val definitelyMissing = result.isSuccess && detail == null ||
+                result.exceptionOrNull()?.message?.contains("HTTP 404") == true
+            if (definitelyMissing) {
+                // No cloud record (never synced, or sync off): retrying every minute only repeats the miss.
+                hydratedCloudLookupAtMs[sessionId] = now + CLOUD_HYDRATE_MISS_BACKOFF_MS
+            } else if (detail != null) {
                 hydratedCloudSessionCache[sessionId] = detail
                 if (!isPlaceholderSessionTitle(detail.name)) {
                     liveTitleCache[sessionId] = detail.name.trim()
@@ -3042,6 +3048,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L
         private const val STABLE_CONNECTION_MS = 30_000L
         private const val PREWARM_DISCOVERY_WAIT_MS = 12_000L
+        private const val CLOUD_HYDRATE_MISS_BACKOFF_MS = 15 * 60_000L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }
