@@ -77,18 +77,32 @@ class CmcApiClient(
         .header("User-Agent", "Pilot-Android/1.0")
 
     private suspend fun executeJson(req: Request): String = withContext(Dispatchers.IO) {
-        http.newCall(req).execute().use { resp ->
-            val raw = resp.body.string()
-            if (!resp.isSuccessful) {
-                val prefix = when (resp.code) {
-                    401 -> "GitHub 登录凭据已失效 (HTTP 401)，请退出重新登录"
-                    403 -> "GitHub 权限不足或被企业策略拒绝 (HTTP 403)"
-                    else -> "GitHub API 错误 (HTTP ${resp.code})"
+        val isIdempotentGet = req.method.equals("GET", ignoreCase = true)
+        val retryDelaysMs = if (isIdempotentGet) GET_RETRY_DELAYS_MS else emptyList()
+        var lastIoError: java.io.IOException? = null
+        for (attempt in 0..retryDelaysMs.size) {
+            try {
+                return@withContext http.newCall(req).execute().use { resp ->
+                    val raw = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        val prefix = when (resp.code) {
+                            401 -> "GitHub 登录凭据已失效 (HTTP 401)，请退出重新登录"
+                            403 -> "GitHub 权限不足或被企业策略拒绝 (HTTP 403)"
+                            else -> "GitHub API 错误 (HTTP ${resp.code})"
+                        }
+                        throw IllegalStateException("$prefix: ${raw.take(200)}")
+                    }
+                    raw
                 }
-                throw IllegalStateException("$prefix: ${raw.take(200)}")
+            } catch (e: java.io.IOException) {
+                lastIoError = e
+                if (attempt >= retryDelaysMs.size || !isTransientRetryableIoException(e)) {
+                    throw e
+                }
+                kotlinx.coroutines.delay(retryDelaysMs[attempt])
             }
-            raw
         }
+        throw lastIoError ?: java.io.IOException("Request failed")
     }
 
     private suspend fun getJson(url: String, token: String): String {
@@ -384,6 +398,13 @@ class CmcApiClient(
 
     companion object {
         private val historyJson = Json { ignoreUnknownKeys = true }
+        internal val GET_RETRY_DELAYS_MS = listOf(350L, 900L)
+
+        internal fun isTransientRetryableIoException(e: java.io.IOException): Boolean =
+            e is java.net.UnknownHostException ||
+                e is java.net.SocketTimeoutException ||
+                e is java.net.ConnectException ||
+                e is java.io.EOFException
 
         internal fun reduceAhpHistoryRecord(
             turns: List<ChatTurn>,

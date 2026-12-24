@@ -150,13 +150,17 @@ data class MainUiState(
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val resilientDns = ResilientDns()
+
     private val restHttp = OkHttpClient.Builder()
+        .dns(resilientDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val wsHttp = OkHttpClient.Builder()
+        .dns(resilientDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
