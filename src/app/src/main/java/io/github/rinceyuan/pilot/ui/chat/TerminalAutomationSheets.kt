@@ -195,7 +195,8 @@ private fun TerminalView(
     val inputEnabled = view.running && view.canInput
     var input by remember(view.uri) { mutableStateOf("") }
     val scroll = rememberScrollState()
-    val display = remember(view.output) { AhpTerminalParser.toDisplayText(view.output) }
+    // Re-rendering the whole 200k buffer on every chunk gets slow; the tail is what matters on a phone.
+    val display = remember(view.output) { AhpTerminalParser.toDisplayText(view.output.takeLast(60_000)) }
     var followBottom by remember(view.uri) { mutableStateOf(true) }
     LaunchedEffect(scroll.isScrollInProgress) {
         if (!scroll.isScrollInProgress) followBottom = scroll.value >= scroll.maxValue - 24

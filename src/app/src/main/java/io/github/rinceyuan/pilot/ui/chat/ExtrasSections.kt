@@ -62,7 +62,9 @@ internal fun SessionCreditsAndTiersSection(
             if (tiers.isNotEmpty()) {
                 val isAuto = liveState.selectedModelId == "auto"
                 val defaultTier = liveState.autoTiers?.defaultTier
-                val selected = liveState.selectedAutoTier ?: defaultTier
+                val selected = liveState.selectedAutoTier
+                    ?: liveState.effectiveAutoTier?.takeIf { e -> e != "default" && tiers.any { it.id == e } }
+                    ?: defaultTier
                 val effective = liveState.effectiveAutoTier?.let { e -> tiers.firstOrNull { it.id == e }?.displayName ?: e }
                 Text(
                     text = "Auto 档位" + (effective?.let { "（当前生效：$it）" } ?: ""),
@@ -80,7 +82,7 @@ internal fun SessionCreditsAndTiersSection(
                             .clip(RoundedCornerShape(6.dp))
                             .background(if (isSelected) GhColors.Primary.copy(alpha = 0.12f) else Color.Transparent)
                             .clickable(enabled = isAuto && tier.enabled) {
-                                onSelectAutoTier(if (tier.id == defaultTier) null else tier.id)
+                                onSelectAutoTier(tier.id)
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     ) {

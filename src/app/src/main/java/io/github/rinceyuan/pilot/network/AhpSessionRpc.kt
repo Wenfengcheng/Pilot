@@ -158,7 +158,10 @@ fun AhpSessionClient.sendUserMessage(
     val reasoningEffort = snapshotState.selectedReasoningEffort?.takeIf { it.isNotBlank() }
     val contextTier = snapshotState.selectedContextTier?.takeIf { it.isNotBlank() }
     val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() }
-    val autoTier = snapshotState.selectedAutoTier?.takeIf { it.isNotBlank() && modelId == "auto" }
+    // The pick is not persisted across reconnects; fall back to the tier the host already committed so
+    // an `auto` message never silently drops back to the default tier.
+    val autoTier = (snapshotState.selectedAutoTier ?: snapshotState.effectiveAutoTier)
+        ?.takeIf { it.isNotBlank() && it != "default" && modelId == "auto" }
     val modelJson = modelId?.let { id ->
         buildJsonObject {
             put("id", id)
