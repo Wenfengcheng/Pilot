@@ -1256,6 +1256,11 @@ suspend fun AhpSessionClient.attachToSession(
             ensureOversizedHistoryBackfill(token, sessionUri, cachedTarget.chatUri!!, historyTaskId)
             return
         }
+        // If tryHotIncrementalReplay closed a poisoned socket (e.g. reconnect timed out after bumping
+        // host auth generation), establish a clean authenticated socket before falling back to subscribe.
+        if (webSocket == null || connectedEnvId != env.id) {
+            ensureConnected(token, env, forceReconnect = true, keepConnectingPhase = true)
+        }
     }
 
     advanceStep("订阅会话状态")
@@ -1879,11 +1884,10 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
             .orEmpty()
         Log.d("AhpClient", "Hot incremental replay: type=$resultType, missing=$missing, seq=${cached.lastServerSeq}")
-        if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing) {
-            return false
-        }
 
-        // `reconnect` bumps the host connection generation and clears the previous generation's auth token.
+        // `reconnect` ALWAYS bumps the host connection generation and clears the previous generation's
+        // auth token — even when it returns `full_resync` or `missing` channels. Re-authenticate BEFORE
+        // returning `false` so the caller's fallback `subscribe(sessionUri)` does not hit RPC -32007.
         val hpkeKey = env.findAuthHpkeKey()
         val reAuthChallenge = ((result["_meta"] as? JsonObject)
             ?.get("copilot.authChallenge") as? JsonObject)
@@ -1906,6 +1910,14 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
                 timeoutMs = 12_000
             )
             lastAuthChallenge = reAuthChallenge
+        }
+
+        if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing) {
+            onDiagEvent?.invoke(
+                "AhpPerf",
+                "hotIncremental fallback type=$resultType missing=${missing.size} seq=${cached.lastServerSeq}"
+            )
+            return false
         }
 
         updateServerSeq(result["serverSeq"]?.jsonPrimitive?.longOrNull)
@@ -1938,6 +1950,10 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         throw ce
     } catch (t: Throwable) {
         Log.w("AhpClient", "Hot incremental replay unavailable (${t.message}), falling back to subscribe")
+        onDiagEvent?.invoke("AhpPerf", "hotIncremental error (${t.message}); resetting socket for clean subscribe")
+        // `reconnect` may have reached the host and wiped auth generation before timing out locally.
+        // Close the poisoned socket so the caller re-establishes a clean authenticated connection.
+        closeSocketInternal()
         false
     }
 }
