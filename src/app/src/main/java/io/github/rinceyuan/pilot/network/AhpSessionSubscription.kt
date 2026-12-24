@@ -281,13 +281,15 @@ suspend fun AhpSessionClient.ensureConnected(
             val nextHostMap = if (initActiveSessions != null) {
                 it.hostActiveSessionUris + (env.id to initActiveSessions)
             } else it.hostActiveSessionUris
+            val stillAttachingSession = keepConnectingPhase ||
+                (it.phase == ConnectionPhase.CONNECTING && !it.sessionUri.isNullOrBlank())
             it.copy(
-                phase = if (keepConnectingPhase) ConnectionPhase.CONNECTING else ConnectionPhase.CONNECTED,
+                phase = if (stillAttachingSession) ConnectionPhase.CONNECTING else ConnectionPhase.CONNECTED,
                 availableModels = models.ifEmpty { it.availableModels },
                 defaultDirectory = defaultDir.ifBlank { it.defaultDirectory },
                 localClientId = conn.clientId,
                 hostActiveSessionUris = nextHostMap,
-                connectionProgress = if (keepConnectingPhase) it.connectionProgress else ConnectionProgress(),
+                connectionProgress = if (stillAttachingSession) it.connectionProgress else ConnectionProgress(),
                 errorMessage = passiveWarning
             )
         }

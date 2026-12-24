@@ -666,6 +666,26 @@ class AhpSessionClient(
         return loaded
     }
 
+    /**
+     * Loads the encrypted disk snapshot (if any) and restores its turns into [_state] immediately,
+     * before any network I/O (such as `listEnvironments`), eliminating the cold-start blank-frame flash.
+     */
+    internal suspend fun restoreCachedSnapshotIfPresent(sessionUri: String?): Boolean {
+        val cached = loadCachedSessionSnapshot(sessionUri) ?: return false
+        if (cached.turns.isEmpty()) return false
+        _state.update { prev ->
+            if (prev.sessionUri != null && prev.sessionUri != sessionUri) return@update prev
+            if (prev.turns.isNotEmpty() && prev.sessionUri == sessionUri) return@update prev
+            prev.withRestoredSnapshot(
+                cached = cached,
+                phase = prev.phase,
+                environmentName = prev.environmentName.ifBlank { cached.environmentName },
+                connectionProgress = prev.connectionProgress
+            )
+        }
+        return true
+    }
+
     fun evictSessionSnapshot(sessionUri: String?) {
         if (sessionUri.isNullOrBlank()) return
         synchronized(sessionSnapshotCacheLock) {
