@@ -185,7 +185,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var completionJob: Job? = null
     private var directoryJob: Job? = null
     private var prewarmJob: Job? = null
+    @Volatile
+    private var prewarmingHostId: String? = null
     private var lastPrewarmAtMs: Long = 0L
+    @Volatile
+    private var inFlightEnvsDeferred: kotlinx.coroutines.Deferred<List<EnvironmentInfo>>? = null
     private var attachJob: Job? = null
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
@@ -1118,15 +1122,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val (envs, sessions, pins, activeTasks) = coroutineScope {
                     val envsDeferred = async { api.listEnvironments(token) }
+                    inFlightEnvsDeferred = envsDeferred
                     val sessionsDeferred = async { api.listSessions(token, pageSize = 50) }
                     val pinsDeferred = async { runCatching { api.listPinnedTaskIds(token) }.getOrDefault(_uiState.value.pinnedTaskIds) }
                     val tasksDeferred = async { runCatchingActive { api.listActiveTasksSummary(token, pageSize = 100) }.getOrNull() }
-                    DashboardFetchResult(
-                        envs = envsDeferred.await(),
-                        sessions = sessionsDeferred.await(),
-                        pins = pinsDeferred.await(),
-                        activeTasks = tasksDeferred.await()
-                    )
+                    try {
+                        val resolvedEnvs = envsDeferred.await()
+                        // Start pre-warming the host connection immediately once HPKE keys arrive,
+                        // instead of waiting for sessions/tasks/pins REST calls to finish.
+                        if (_uiState.value.screen == AppScreen.SESSIONS && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
+                            maybePrewarmHostConnection(
+                                token,
+                                resolvedEnvs.filter { it.kind == "user-local" && it.status == "online" }
+                            )
+                        }
+                        DashboardFetchResult(
+                            envs = resolvedEnvs,
+                            sessions = sessionsDeferred.await(),
+                            pins = pinsDeferred.await(),
+                            activeTasks = tasksDeferred.await()
+                        )
+                    } finally {
+                        if (inFlightEnvsDeferred === envsDeferred) {
+                            inFlightEnvsDeferred = null
+                        }
+                    }
                 }
                 val login = tokenStore.login.orEmpty().ifBlank {
                     runCatching { api.getCurrentUser(token).login }.getOrDefault("")
@@ -1333,7 +1353,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearTransientChatUi()
         }
         probeJob?.cancel()
-        prewarmJob?.cancel()
+        // Keep an in-flight pre-warm running when it targets the same host so attachToSession's
+        // ensureConnected coalesces on connectMutex instead of restarting ticket/WS/HPKE from scratch.
+        val targetEnvId = session.environmentId
+        if (targetEnvId.isNullOrBlank() || prewarmingHostId != targetEnvId) {
+            prewarmJob?.cancel()
+            prewarmingHostId = null
+        }
         isOpeningSession = true
         try {
             _uiState.update {
@@ -1351,6 +1377,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isOpeningSession = false
         }
         attachJob = viewModelScope.launch {
+            // Restore encrypted disk snapshot before any network I/O so cold-start sessions render
+            // cached turns immediately instead of flashing turns=0 during listEnvironments.
+            if (!fromAutoReconnect && !reloadFullHistory) {
+                ahpClient.restoreCachedSnapshotIfPresent(session.ahpResourceUri)
+            }
             // Refresh environments when missing/offline/lacking HPKE keys, or on forceReconnect unless
             // we already have a cached online host + AWPS native resume token (avoids an extra REST RTT on handoff).
             var envs = _uiState.value.environments
@@ -1367,7 +1398,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cachedMatchingOnline.findAuthHpkeKey() == null ||
                 (forceReconnect && !canFastNativeResume)
             if (needsFreshEnvKeys) {
-                val refreshed = runCatchingActive { api.listEnvironments(token) }.getOrNull()
+                // Reuse the dashboard's in-flight listEnvironments call when available to save ~400ms on cold start.
+                val pendingDashboardEnvs = inFlightEnvsDeferred?.takeIf { it.isActive }
+                val refreshed = if (pendingDashboardEnvs != null) {
+                    runCatchingActive { pendingDashboardEnvs.await() }.getOrNull()
+                        ?: runCatchingActive { api.listEnvironments(token) }.getOrNull()
+                } else {
+                    runCatchingActive { api.listEnvironments(token) }.getOrNull()
+                }
                 if (refreshed != null) {
                     envs = refreshed
                     _uiState.update { it.copy(environments = refreshed) }
@@ -1808,8 +1846,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         if (now - lastPrewarmAtMs < 20_000L) return
         lastPrewarmAtMs = now
+        prewarmingHostId = targetHost.id
         prewarmJob = viewModelScope.launch {
-            ahpClient.prewarmHostConnection(token, targetHost)
+            try {
+                ahpClient.prewarmHostConnection(token, targetHost)
+            } finally {
+                if (prewarmingHostId == targetHost.id) {
+                    prewarmingHostId = null
+                }
+            }
         }
     }
 
