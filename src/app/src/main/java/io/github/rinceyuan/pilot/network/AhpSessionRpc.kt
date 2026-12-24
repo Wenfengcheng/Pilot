@@ -345,10 +345,11 @@ suspend fun AhpSessionClient.awaitUserMessageAck(
     timeoutMs: Long = 5_000L
 ): String? {
     if (tracked == null) return null
-    val effectiveTimeout = if (tracked.acks.size > 1) {
-        maxOf(timeoutMs, 10_000L)
-    } else {
-        timeoutMs
+    val effectiveTimeout = when {
+        // Queued behind a reconnect's auth gap (placeholder ack id -1): allow the gap plus delivery time.
+        tracked.acks.any { it.first < 0 } -> maxOf(timeoutMs, AUTH_GAP_MAX_MS + 5_000L)
+        tracked.acks.size > 1 -> maxOf(timeoutMs, 10_000L)
+        else -> timeoutMs
     }
     return try {
         val ok = withTimeoutOrNull(effectiveTimeout) {
@@ -360,6 +361,8 @@ suspend fun AhpSessionClient.awaitUserMessageAck(
         if (ok) {
             null
         } else {
+            // Settle a still-queued placeholder so the gated send is dropped instead of delivered after rollback.
+            tracked.acks.forEach { (id, def) -> if (id < 0) def.completeExceptionally(IllegalStateException("send timed out")) }
             rollbackUnackedUserMessage(tracked, "消息送达确认超时（${effectiveTimeout / 1000}s），正在检测连接…")
             if (!verifyConnectionAlive(timeoutMs = 2_000L)) {
                 closeSocketInternal(preserveAwpsResume = true)

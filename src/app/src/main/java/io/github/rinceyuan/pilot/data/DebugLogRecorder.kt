@@ -74,9 +74,17 @@ object DebugLogRecorder {
         }
     }
 
+    // Framework / MIUI window, IME and animation chatter: over a third of the file and never useful for
+    // connection problems; dropping it keeps several times more history within the same rotation budget.
+    private val noiseTags = listOf(
+        " ViewRootImplStubImpl:", " MIUIInput:", " VRI[", " InsetsController:", " ImeTracker:",
+        " ViewRootImpl:", " WindowOnBackDispatcher:", " InterceptorProxy", " Surface :", " BLASTBufferQueue",
+        " InputMethodManager", " HandWritingStubImpl", " ScrollerOptimizationManager", " ForceDarkHelper"
+    )
+
     private fun isNoise(line: String): Boolean =
         line.contains("IAccessibilityInteractionConnectionCallback") ||
-            line.contains("HandWritingStubImpl") ||
             line.contains("BufferQueue") ||
-            line.contains("Choreographer")
+            line.contains("Choreographer") ||
+            noiseTags.any { line.contains(it) }
 }

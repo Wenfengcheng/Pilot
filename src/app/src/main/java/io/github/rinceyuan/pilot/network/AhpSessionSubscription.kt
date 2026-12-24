@@ -396,6 +396,9 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                 timeoutMs = 15_000
             )
             lastAuthChallenge = reAuthChallenge
+        } else {
+            // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
+            closeAuthGap()
         }
 
         when (resultType) {
@@ -595,6 +598,9 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 timeoutMs = 15_000
             )
             lastAuthChallenge = reAuthChallenge
+        } else {
+            // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
+            closeAuthGap()
         }
 
         updateServerSeq(result["serverSeq"]?.jsonPrimitive?.longOrNull)
@@ -1395,8 +1401,10 @@ suspend fun AhpSessionClient.attachToSession(
             if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS && chatUri !in historyUnavailableChatUris) {
                 // The host ignored view.turns and sent the whole transcript (compaction shrinks context
                 // tokens, not the transcript). Prefer delta-replay + cloud history next time.
-                Log.i("AhpClient", "chat/subscribe for $chatUri returned $receivedChunks chunks; marking as slow snapshot")
-                recordSlowSnapshotBypass(chatUri, definitiveRelayDrop = false)
+                Log.i("AhpClient", "chat/subscribe for $chatUri returned $receivedChunks chunks; marking as oversized")
+                // A measured multi-MB transcript only grows; persist the mark at once so an app restart does not
+                // pay for another full download (only a successful small subscribe clears it again).
+                recordSlowSnapshotBypass(chatUri, definitiveRelayDrop = true)
             } else {
                 // If a previously heavy/oversized session was compacted back to normal size, clear sticky marks
                 clearSnapshotBypassMarks(chatUri)
@@ -1923,6 +1931,9 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
                 timeoutMs = 12_000
             )
             lastAuthChallenge = reAuthChallenge
+        } else {
+            // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
+            closeAuthGap()
         }
 
         if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing) {

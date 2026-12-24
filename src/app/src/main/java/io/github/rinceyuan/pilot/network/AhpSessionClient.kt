@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -85,6 +86,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 
+
+/** Upper bound for the reconnect-to-authenticate window; a path that never re-authenticates must not stall sends. */
+internal const val AUTH_GAP_MAX_MS = 8_000L
 
 /**
  * Real-time Azure Web PubSub + Agent Host Protocol v1.1.0 client.
@@ -209,6 +213,68 @@ class AhpSessionClient(
             size > MAX_CACHED_SESSION_SNAPSHOTS
     }
     internal val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /*
+     * `reconnect` bumps the host connection generation and drops its credentials until the next `authenticate`.
+     * Anything sent in that window is rejected (-32007) or, for a turn, fails with "could not pin session
+     * credentials to the turn starter". While the gap is open, requests wait and notifications are queued.
+     */
+    private val authGap = kotlinx.coroutines.flow.MutableStateFlow(false)
+    @Volatile private var authGapOpenedAtMs = 0L
+    private class GatedNotify(val send: () -> Unit, val fail: () -> Unit)
+    private val gatedNotifies = mutableListOf<GatedNotify>()
+
+    private val authGapGeneration = java.util.concurrent.atomic.AtomicLong(0)
+
+    private fun openAuthGap() {
+        val gen = synchronized(gatedNotifies) {
+            authGapOpenedAtMs = System.currentTimeMillis()
+            authGap.value = true
+            authGapGeneration.incrementAndGet()
+        }
+        // Never rely on a later send to notice expiry: release (or fail) the queue on time.
+        backfillScope.launch {
+            kotlinx.coroutines.delay(AUTH_GAP_MAX_MS)
+            if (authGapGeneration.get() == gen && authGap.value) {
+                Log.w("AhpClient", "auth gap expired without authenticate; releasing queued notifications")
+                closeAuthGap()
+            }
+        }
+    }
+
+    /** Closes the gap; queued notifications are sent ([deliver]) or failed (socket gone). */
+    internal fun closeAuthGap(deliver: Boolean = true) {
+        val queued = synchronized(gatedNotifies) {
+            if (!authGap.value && gatedNotifies.isEmpty()) return
+            authGap.value = false
+            gatedNotifies.toList().also { gatedNotifies.clear() }
+        }
+        if (queued.isNotEmpty()) Log.i("AhpClient", "auth gap closed: ${if (deliver) "sending" else "dropping"} ${queued.size} queued notification(s)")
+        queued.forEach { if (deliver) it.send() else it.fail() }
+    }
+
+    private fun authGapExpired() = System.currentTimeMillis() - authGapOpenedAtMs > AUTH_GAP_MAX_MS
+
+    /** Queues [item] when the gap is open; returns false when it may be sent right away. */
+    private fun queueIfAuthGap(item: GatedNotify): Boolean {
+        if (!authGap.value) return false
+        if (authGapExpired()) {
+            closeAuthGap()
+            return false
+        }
+        synchronized(gatedNotifies) {
+            if (!authGap.value) return false
+            gatedNotifies += item
+            return true
+        }
+    }
+
+    private suspend fun awaitAuthGapClosed() {
+        if (!authGap.value) return
+        val remaining = AUTH_GAP_MAX_MS - (System.currentTimeMillis() - authGapOpenedAtMs)
+        if (remaining > 0) kotlinx.coroutines.withTimeoutOrNull(remaining) { authGap.first { open -> !open } }
+        if (authGap.value) closeAuthGap()
+    }
 
     @Volatile
     internal var activeHistoryBackfillJob: Job? = null
@@ -829,6 +895,7 @@ class AhpSessionClient(
 
     internal fun closeSocketInternal(preserveAwpsResume: Boolean = false) {
         stopAhpKeepAliveTimer()
+        closeAuthGap(deliver = false)
         val ws = webSocket
         webSocket = null
         connectedEnvId = null
@@ -1048,7 +1115,15 @@ class AhpSessionClient(
         timeoutMs: Long = 20_000,
         maxWhileStreamingMs: Long = 0L
     ): JsonElement {
-        val ws = webSocket ?: throw IllegalStateException("WebSocket 未连接")
+        when (method) {
+            "reconnect" -> openAuthGap()
+            "authenticate", "initialize", "ping" -> Unit
+            else -> awaitAuthGapClosed()
+        }
+        val ws = webSocket ?: run {
+            if (method == "reconnect") closeAuthGap(deliver = false)
+            throw IllegalStateException("WebSocket 未连接")
+        }
         val group = toHostGroup ?: throw IllegalStateException("缺少 to_host 分组")
         val id = rpcIdGen.getAndIncrement()
         val deferred = CompletableDeferred<JsonElement>()
@@ -1063,10 +1138,12 @@ class AhpSessionClient(
 
         if (sendRpcEnvelopes(ws, group, rpcObj, trackAcks = false) == null) {
             pendingRpcs.remove(id)
+            if (method == "reconnect") closeAuthGap(deliver = false)
             throw IllegalStateException("发送 RPC 请求失败: $method")
         }
 
         val sentAtMs = System.currentTimeMillis()
+        var succeeded = false
         return try {
             val result = awaitRpcWithChunkProgress(deferred, sentAtMs, timeoutMs, maxWhileStreamingMs)
                 ?: throw IllegalStateException("宿主机响应超时 ($method, ${timeoutMs / 1000}s)")
@@ -1079,13 +1156,29 @@ class AhpSessionClient(
                     Log.d("AhpTiming", perfMsg)
                 }
             }
+            succeeded = true
             result
         } finally {
             pendingRpcs.remove(id)
+            // The gap ends once credentials are re-bound; a failed reconnect never opened a new generation.
+            // Queued sends go out only once credentials are re-bound. A failed authenticate, or a reconnect that may
+            // still have reached the host (local timeout), leaves the generation unauthenticated: callers then
+            // close the socket, so the queue is failed rather than delivered.
+            if (method == "authenticate") closeAuthGap(deliver = succeeded)
+            else if (method == "reconnect" && !succeeded) closeAuthGap(deliver = false)
         }
     }
 
     internal fun rpcNotify(method: String, params: JsonObject): Boolean {
+        if (method != "ping" && webSocket != null &&
+            queueIfAuthGap(GatedNotify(send = { sendNotifyNow(method, params) }, fail = {}))
+        ) {
+            return true
+        }
+        return sendNotifyNow(method, params)
+    }
+
+    private fun sendNotifyNow(method: String, params: JsonObject): Boolean {
         val ws = webSocket ?: return false
         val group = toHostGroup ?: return false
         val rpcObj = buildJsonObject {
@@ -1097,6 +1190,37 @@ class AhpSessionClient(
     }
 
     internal fun rpcNotifyWithAck(
+        method: String,
+        params: JsonObject
+    ): List<Pair<Int, CompletableDeferred<Unit>>>? {
+        if (webSocket != null) {
+            // Queued sends report one placeholder ack that settles with the real frames' acks once delivered.
+            val placeholder = CompletableDeferred<Unit>()
+            val queued = queueIfAuthGap(
+                GatedNotify(
+                    send = send@{
+                        // The sender already gave up on this message (ack timeout rollback): do not deliver it late.
+                        if (placeholder.isCompleted) return@send
+                        val real = sendNotifyWithAckNow(method, params)
+                        if (real == null) {
+                            placeholder.completeExceptionally(IllegalStateException("实时连接已中断"))
+                        } else {
+                            backfillScope.launch {
+                                runCatching { real.forEach { it.second.await() } }
+                                    .onSuccess { placeholder.complete(Unit) }
+                                    .onFailure { placeholder.completeExceptionally(it) }
+                            }
+                        }
+                    },
+                    fail = { placeholder.completeExceptionally(IllegalStateException("重连失败，消息未发出")) }
+                )
+            )
+            if (queued) return listOf(-1 to placeholder)
+        }
+        return sendNotifyWithAckNow(method, params)
+    }
+
+    private fun sendNotifyWithAckNow(
         method: String,
         params: JsonObject
     ): List<Pair<Int, CompletableDeferred<Unit>>>? {
@@ -1561,7 +1685,13 @@ class AhpSessionClient(
             )
         ) {
             if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) {
-                Log.d("AhpClient", "action[$actionType] keys=${action.keys} payload=${action.toString().take(360)}")
+                // metaChanged re-sends the whole checkpoint list each time; its key names are enough to follow it.
+                val detail = if (actionType == "session/metaChanged") {
+                    "_meta=${(action["_meta"] as? JsonObject)?.keys}"
+                } else {
+                    "payload=${action.toString().take(360)}"
+                }
+                Log.d("AhpClient", "action[$actionType] keys=${action.keys} $detail")
             }
         }
 
