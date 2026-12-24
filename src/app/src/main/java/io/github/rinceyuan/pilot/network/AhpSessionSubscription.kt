@@ -1513,6 +1513,9 @@ suspend fun AhpSessionClient.attachToSession(
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
     } catch (t: Throwable) {
+        if (t.message.orEmpty().contains("-32007")) {
+            clearStaleResumeAuthState("attach_32007")
+        }
         onDiagEvent?.invoke(
             "AhpPerf",
             "attach error session=$sessionUri connectMs=$connectMs totalMs=${System.currentTimeMillis() - attachStartMs} err=${t.message}"
