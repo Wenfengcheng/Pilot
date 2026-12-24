@@ -207,6 +207,9 @@ class AhpSessionClient(
     var onOversizedChatCleared: ((String) -> Unit)? = null
 
     @Volatile
+    var onDiagEvent: ((tag: String, message: String) -> Unit)? = null
+
+    @Volatile
     internal var snapshotDiskCache: io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache? = null
 
     fun seedOversizedChatUris(uris: Collection<String>) {
@@ -956,12 +959,14 @@ class AhpSessionClient(
         return try {
             val result = awaitRpcWithChunkProgress(deferred, sentAtMs, timeoutMs, maxWhileStreamingMs)
                 ?: throw IllegalStateException("宿主机响应超时 ($method, ${timeoutMs / 1000}s)")
-            if (io.github.rinceyuan.pilot.BuildConfig.DEBUG && method != "ping") {
-                Log.d(
-                    "AhpTiming",
-                    "rpc $method took ${System.currentTimeMillis() - sentAtMs}ms, " +
-                        "firstChunkAfter=${firstChunkAtMs.takeIf { it >= sentAtMs }?.let { it - sentAtMs } ?: -1}ms"
-                )
+            val elapsedMs = System.currentTimeMillis() - sentAtMs
+            if (method != "ping") {
+                val firstChunkAfter = firstChunkAtMs.takeIf { it >= sentAtMs }?.let { it - sentAtMs } ?: -1L
+                val perfMsg = "rpc $method ms=$elapsedMs firstChunkAfter=${firstChunkAfter}ms"
+                onDiagEvent?.invoke("AhpPerf", perfMsg)
+                if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) {
+                    Log.d("AhpTiming", perfMsg)
+                }
             }
             result
         } finally {
@@ -1143,11 +1148,11 @@ class AhpSessionClient(
                 val assembled = reassembler.acceptChunk(envelope) as? JsonObject ?: return
                 lastAssembledChunkTotal = total ?: 1
                 lastAssembledAtMs = System.currentTimeMillis()
+                val chunkSpanMs = System.currentTimeMillis() - firstChunkAtMs
+                val chunkMsg = "chunked total=$total span=${chunkSpanMs}ms"
+                onDiagEvent?.invoke("AhpPerf", chunkMsg)
                 if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) {
-                    Log.d(
-                        "AhpTiming",
-                        "chunked payload assembled: total=$total chunks, span=${System.currentTimeMillis() - firstChunkAtMs}ms"
-                    )
+                    Log.d("AhpTiming", chunkMsg)
                 }
                 if (assembled.containsKey("kind")) handleEnvelope(assembled)
                 else handleJsonRpc(assembled)
