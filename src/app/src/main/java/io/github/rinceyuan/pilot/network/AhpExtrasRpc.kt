@@ -47,10 +47,19 @@ suspend fun AhpSessionClient.refreshCreditsAndAutoTiers() {
     val tiers = runCatchingActive { copilotSessionOperation(sessionUri, "getAutoTiers") }
         .onFailure { Log.w("AhpClient", "getAutoTiers unavailable: ${it.message}") }
         .getOrNull()?.let(AhpExtrasParser::parseAutoTiers)
+    val quota = runCatchingActive { copilotSessionOperation(sessionUri, "getSessionQuota") }
+        .onFailure { Log.w("AhpClient", "getSessionQuota unavailable: ${it.message}") }
+        .getOrNull()
+        ?.also { if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) Log.d("AhpClient", "getSessionQuota keys=${(it as? JsonObject)?.keys}") }
+        ?.let(AhpExtrasParser::parseSessionQuota)
     if (currentSessionUri != sessionUri) return
     _state.update { s ->
         if (s.sessionUri != sessionUri) s
-        else s.copy(sessionCredits = usage ?: s.sessionCredits, autoTiers = tiers ?: s.autoTiers)
+        else s.copy(
+            sessionCredits = usage ?: s.sessionCredits,
+            autoTiers = tiers ?: s.autoTiers,
+            premiumQuota = quota ?: s.premiumQuota
+        )
     }
 }
 
@@ -118,6 +127,58 @@ internal object AhpExtrasParser {
             obj = inner
         }
         return obj
+    }
+
+    /** Error text of a `chat/turnError` / `chat/error` action, wherever the host placed it. */
+    fun turnErrorMessage(action: JsonObject): String? {
+        val partObj = action["part"] as? JsonObject
+        return (partObj?.get("error") as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: (action["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: partObj?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: partObj?.get("content")?.jsonPrimitive?.contentOrNull
+            ?: action["message"]?.jsonPrimitive?.contentOrNull
+    }
+
+    // Host turn-admission failures where the sender's credentials were not bound to the turn (runtime.node).
+    private val credentialPinFailureMarkers = listOf(
+        "could not pin session credentials",
+        "sponsor's credentials could no longer be resolved",
+        "host runtime admission is unavailable",
+        "requires client credential routing"
+    )
+
+    fun isCredentialPinFailure(message: String?): Boolean =
+        message != null && credentialPinFailureMarkers.any { message.contains(it, ignoreCase = true) }
+
+    /**
+     * `getSessionQuota` returns the Copilot user quota snapshots (`premium_interactions` with
+     * `percent_remaining`, `remaining`, `entitlement`, `unlimited`, `overage_count`, `quota_reset_at`).
+     * The wrapper and key casing are not fixed, so the premium snapshot is located leniently.
+     */
+    fun parseSessionQuota(el: JsonElement): io.github.rinceyuan.pilot.data.PremiumQuota? {
+        val root = unwrap(el) ?: return null
+        val premium = findObject(root, setOf("premium_interactions", "premiumInteractions"), depth = 4) ?: return null
+        fun num(vararg keys: String) = keys.firstNotNullOfOrNull { (premium[it] as? JsonPrimitive)?.doubleOrNull }
+        fun str(obj: JsonObject, vararg keys: String) =
+            keys.firstNotNullOfOrNull { (obj[it] as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+        val unlimited = (premium["unlimited"] as? JsonPrimitive)?.booleanOrNull == true ||
+            (root["premium_interactions_unlimited"] as? JsonPrimitive)?.booleanOrNull == true
+        val quota = io.github.rinceyuan.pilot.data.PremiumQuota(
+            percentRemaining = num("percent_remaining", "percentRemaining"),
+            remaining = num("remaining", "quota_remaining", "quotaRemaining"),
+            entitlement = num("entitlement"),
+            unlimited = unlimited,
+            overageCount = num("overage_count", "overageCount"),
+            resetAt = str(premium, "quota_reset_at", "quotaResetAt", "reset_date")
+                ?: str(root, "quota_reset_date", "quotaResetDate", "quota_reset_at", "quotaResetAt")
+        )
+        return quota.takeIf { it.unlimited || it.percentRemaining != null || it.remaining != null }
+    }
+
+    private fun findObject(obj: JsonObject, keys: Set<String>, depth: Int): JsonObject? {
+        keys.firstNotNullOfOrNull { obj[it] as? JsonObject }?.let { return it }
+        if (depth <= 0) return null
+        return obj.values.firstNotNullOfOrNull { (it as? JsonObject)?.let { child -> findObject(child, keys, depth - 1) } }
     }
 
     fun parseSessionCredits(el: JsonElement): SessionCreditsUsage? {

@@ -119,6 +119,15 @@ class AhpSessionClient(
     @Volatile internal var automationsWanted = false
     internal val lastCursorReplyMs = ConcurrentHashMap<String, Long>()
 
+    /** Last size the terminal view fitted (cols to rows); new client shells start with it. */
+    @Volatile internal var lastTerminalSize: Pair<Int, Int>? = null
+
+    /** Turns this client started directly, by turnId, so a credential-binding failure can be resent once. */
+    internal val retryableSends = ConcurrentHashMap<String, io.github.rinceyuan.pilot.data.RetryableSend>()
+
+    /** Invoked (on the socket thread) when the host rejected one of [retryableSends] for unbound credentials. */
+    @Volatile var onCredentialPinFailure: ((io.github.rinceyuan.pilot.data.RetryableSend) -> Unit)? = null
+
     /** Host whose projects `remoteProjects` holds, and the host of the latest listProjects request. */
     @Volatile internal var remoteProjectsEnvId: String? = null
     @Volatile internal var remoteProjectsRequestEnvId: String? = null
@@ -1314,6 +1323,7 @@ class AhpSessionClient(
     private fun applyChatActionsBatch(batch: List<Pair<JsonObject, JsonObject>>) {
         if (batch.isEmpty()) return
         val actions = batch.map { it.second }
+        if (retryableSends.isNotEmpty()) actions.forEach(::detectCredentialPinFailure)
         _state.update { s ->
             var nextTurns = AhpParser.reduceActionsBatch(s.turns, actions)
             var nextPending = s.pendingMessages
@@ -1447,6 +1457,17 @@ class AhpSessionClient(
                 errorMessage = if (shouldClearStaleError) null else s.errorMessage
             )
         }
+    }
+
+    private fun detectCredentialPinFailure(action: JsonObject) {
+        val type = action["type"]?.jsonPrimitive?.contentOrNull
+        if (type != "chat/turnError" && type != "chat/error") return
+        if (!AhpExtrasParser.isCredentialPinFailure(AhpExtrasParser.turnErrorMessage(action))) return
+        val turnId = action["turnId"]?.jsonPrimitive?.contentOrNull ?: _state.value.turns.lastOrNull()?.id ?: return
+        val send = retryableSends.remove(turnId) ?: return
+        if (System.currentTimeMillis() - send.sentAtMs > 3 * 60_000L) return
+        Log.w("AhpClient", "turn $turnId rejected: host could not bind this client's credentials; requesting re-auth + resend")
+        onCredentialPinFailure?.invoke(send)
     }
 
     internal fun handleActionParams(params: JsonObject) {
@@ -1701,6 +1722,17 @@ class AhpSessionClient(
                 "session/mcpServerStateChanged" -> {
                     _state.update { s ->
                         s.copy(mcpServers = AhpParser.applyMcpServerStateChanged(s.mcpServers, action))
+                    }
+                }
+                "session/creationFailed" -> {
+                    val msg = (action["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                    _state.update { s ->
+                        s.copy(errorMessage = "宿主机创建会话失败：${msg?.takeIf { it.isNotBlank() } ?: "未知原因"}", activityStatus = "")
+                    }
+                }
+                "session/ready" -> {
+                    _state.update { s ->
+                        if (s.activityStatus == SESSION_PREPARING_LABEL) s.copy(activityStatus = "") else s
                     }
                 }
                 "session/workingDirectoryReplaced" -> {

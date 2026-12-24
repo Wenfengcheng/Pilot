@@ -141,7 +141,9 @@ fun AhpSessionClient.dismissCompactionNotice() {
 fun AhpSessionClient.sendUserMessage(
     text: String,
     sendAsSteering: Boolean = false,
-    attachments: List<PendingImageAttachment> = emptyList()
+    attachments: List<PendingImageAttachment> = emptyList(),
+    // Marks the automatic resend after a credential-binding failure; a second failure is not retried.
+    autoRetry: Boolean = false
 ): SendUserMessageResult {
     val subscription = lastSubscription
         ?: throw IllegalStateException("尚未连接到实时会话")
@@ -300,6 +302,20 @@ fun AhpSessionClient.sendUserMessage(
             )
         }
         throw IllegalStateException("实时连接已中断，请先重连")
+    }
+    if (!shouldPending) {
+        retryableSends[msgId] = io.github.rinceyuan.pilot.data.RetryableSend(
+            sessionUri = subscription.sessionUri,
+            turnId = msgId,
+            text = trimmed,
+            attachments = attachments,
+            sentAtMs = System.currentTimeMillis(),
+            isRetry = autoRetry
+        )
+        // Keep only the latest few: each entry may hold image payloads.
+        while (retryableSends.size > 3) {
+            retryableSends.values.minByOrNull { it.sentAtMs }?.let { retryableSends.remove(it.turnId) } ?: break
+        }
     }
     // The manual selection has now been sent with this message; later remote turns may update it again.
     _state.update { s -> if (s.modelSelectionPinnedByUser) s.copy(modelSelectionPinnedByUser = false) else s }
@@ -1365,6 +1381,48 @@ fun AhpSessionClient.closeChangeset() {
 }
 
 // --- Remote Projects, Resource Directory/File Browser & Completions ---
+
+/**
+ * Archives / unarchives a host session (`session/isArchivedChanged`) so every client of that host,
+ * including the PC, hides it. Sessions not attached here are subscribed just long enough to dispatch.
+ */
+suspend fun AhpSessionClient.setHostSessionArchived(
+    token: String,
+    env: EnvironmentInfo,
+    sessionUri: String,
+    archived: Boolean
+) {
+    if (webSocket != null && connectedEnvId == env.id) {
+        dispatchSessionArchived(sessionUri, archived, attached = currentSessionUri == sessionUri)
+        return
+    }
+    // Another host owns the main socket (live chat / prewarm): use a throwaway connection instead.
+    val probe = AhpSessionClient(wsHttp, api, json)
+    try {
+        probe.ensureConnected(token, env)
+        probe.dispatchSessionArchived(sessionUri, archived, attached = false)
+    } finally {
+        runCatching { probe.disconnect() }
+    }
+}
+
+private suspend fun AhpSessionClient.dispatchSessionArchived(sessionUri: String, archived: Boolean, attached: Boolean) {
+    if (!attached) {
+        rpcCall(
+            "subscribe",
+            buildJsonObject { put("channel", sessionUri) },
+            timeoutMs = SESSION_SUBSCRIBE_TIMEOUT_MS
+        )
+    }
+    try {
+        val sent = dispatchClientAction(sessionUri, "session/isArchivedChanged") { put("isArchived", archived) }
+        check(sent) { "实时连接已中断" }
+        // The host handles one connection's messages in order: a ping reply means the dispatch was consumed.
+        rpcCall("ping", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 8_000)
+    } finally {
+        if (!attached) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", sessionUri) }) }
+    }
+}
 
 suspend fun AhpSessionClient.fetchRemoteProjects(token: String, env: EnvironmentInfo): List<RemoteProjectInfo> {
     // The list is host-specific: never show (or let the user pick) another machine's project paths.

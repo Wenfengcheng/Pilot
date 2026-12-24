@@ -268,6 +268,7 @@ class MainActivity : ComponentActivity() {
                                     sendTerminalInput = vm::sendTerminalInput,
                                     createTerminal = vm::createTerminal,
                                     disposeTerminal = vm::disposeTerminal,
+                                    resizeTerminal = vm::resizeTerminal,
                                     openAutomations = vm::openAutomations,
                                     closeAutomations = vm::closeAutomations,
                                     runAutomation = vm::runAutomationNow,

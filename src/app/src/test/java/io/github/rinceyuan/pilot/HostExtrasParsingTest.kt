@@ -168,14 +168,57 @@ class HostExtrasParsingTest {
                  "workingDirectories":["file:///C:/Users/dev/Pilot","file:///D:/other"]},
                 {"resource":"ahp-session:/b","title":"idle unread","status":1},
                 {"resource":"ahp-session:/c","title":"waiting for input","status":24},
-                {"resource":"ahp-session:/d","title":"errored","status":2}]}"""
+                {"resource":"ahp-session:/d","title":"errored","status":2},
+                {"resource":"ahp-session:/e","title":"archived on PC","status":97}]}"""
             ),
             env
         )
+        assertEquals(listOf("a", "b", "c", "d"), sessions.map { it.id })
         assertEquals(listOf("in_progress", "idle", "in_progress", "idle"), sessions.map { it.state })
         assertEquals(true, sessions[0].hostIsRead)
         assertEquals(false, sessions[1].hostIsRead)
         assertEquals("C:/Users/dev/Pilot", sessions[0].workingDirectory)
+    }
+
+    @Test
+    fun credentialPinFailure_detectedFromTurnErrorPayload() {
+        val action = obj(
+            """{"type":"chat/turnError","turnId":"t1","part":{"error":{"message":"could not pin session credentials to the turn starter"}}}"""
+        )
+        val msg = AhpExtrasParser.turnErrorMessage(action)
+        assertEquals("could not pin session credentials to the turn starter", msg)
+        assertTrue(AhpExtrasParser.isCredentialPinFailure(msg))
+        assertTrue(AhpExtrasParser.isCredentialPinFailure("the message sponsor's credentials could no longer be resolved"))
+        assertFalse(AhpExtrasParser.isCredentialPinFailure("The selected model is unavailable from the requested provider"))
+        assertFalse(AhpExtrasParser.isCredentialPinFailure(null))
+    }
+
+    @Test
+    fun sessionQuota_findsPremiumSnapshotInEitherShape() {
+        val snake = AhpExtrasParser.parseSessionQuota(
+            obj(
+                """{"result":{"quota_reset_date":"2027-01-01","quota_snapshots":{
+                "chat":{"unlimited":true},
+                "premium_interactions":{"entitlement":300,"remaining":261,"percent_remaining":87.0,"unlimited":false,"overage_count":0}}}}"""
+            )
+        )!!
+        assertEquals(87.0, snake.percentRemaining!!, 0.0)
+        assertEquals(261.0, snake.remaining!!, 0.0)
+        assertEquals("2027-01-01", snake.resetAt)
+        assertEquals(
+            "Premium 请求：剩余 87%（261/300） · 1/1 重置",
+            io.github.rinceyuan.pilot.ui.chat.formatPremiumQuota(snake)
+        )
+
+        val camel = AhpExtrasParser.parseSessionQuota(
+            obj("""{"quotaSnapshots":{"premiumInteractions":{"percentRemaining":5,"unlimited":false}}}""")
+        )!!
+        assertEquals(5.0, camel.percentRemaining!!, 0.0)
+
+        val unlimited = AhpExtrasParser.parseSessionQuota(obj("""{"premium_interactions":{"unlimited":true}}"""))!!
+        assertEquals("Premium 请求：不限量", io.github.rinceyuan.pilot.ui.chat.formatPremiumQuota(unlimited))
+
+        assertNull(AhpExtrasParser.parseSessionQuota(obj("""{"quota_snapshots":{"chat":{"remaining":10}}}""")))
     }
 
     @Test

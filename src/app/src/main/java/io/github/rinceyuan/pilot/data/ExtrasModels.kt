@@ -9,6 +9,27 @@ data class SessionCreditsUsage(
     val credits: Double? get() = totalNanoAiu?.div(1_000_000_000.0)
 }
 
+/** `x-copilot/session` operation `getSessionQuota`: the account's premium-request quota snapshot. */
+data class PremiumQuota(
+    val percentRemaining: Double? = null,
+    val remaining: Double? = null,
+    val entitlement: Double? = null,
+    val unlimited: Boolean = false,
+    val overageCount: Double? = null,
+    val resetAt: String? = null
+)
+
+/** A turn this client started directly; kept briefly so a credential-binding failure can be resent once. */
+data class RetryableSend(
+    val sessionUri: String,
+    val turnId: String,
+    val text: String,
+    val attachments: List<PendingImageAttachment>,
+    val sentAtMs: Long,
+    /** This turn already is the automatic resend; another failure is surfaced instead of retried. */
+    val isRetry: Boolean = false
+)
+
 data class AutoTierOption(
     /** Tier id sent as the `auto` model's `autoTier` config (e.g. `balance`, `hydrafusion`). */
     val id: String,

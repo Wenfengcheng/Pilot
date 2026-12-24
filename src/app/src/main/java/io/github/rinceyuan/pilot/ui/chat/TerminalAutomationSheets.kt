@@ -45,6 +45,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -57,6 +61,8 @@ import io.github.rinceyuan.pilot.network.LiveSessionState
 import io.github.rinceyuan.pilot.ui.GhColors
 import java.util.TimeZone
 
+private val TERMINAL_MAX_HEIGHT = 460.dp
+
 /** Host terminal + automation operations, bundled to keep screen signatures manageable. */
 data class TerminalAutomationActions(
     val refreshTerminals: () -> Unit = {},
@@ -66,6 +72,7 @@ data class TerminalAutomationActions(
     val sendTerminalInput: (String) -> Unit = {},
     val createTerminal: () -> Unit = {},
     val disposeTerminal: (String) -> Unit = {},
+    val resizeTerminal: (Int, Int) -> Unit = { _, _ -> },
     val openAutomations: () -> Unit = {},
     val closeAutomations: () -> Unit = {},
     val runAutomation: (String) -> Unit = {},
@@ -103,6 +110,7 @@ internal fun TerminalBottomSheet(
     onTakeOver: () -> Unit,
     onCreateTerminal: () -> Unit,
     onDisposeTerminal: (String) -> Unit,
+    onResizeTerminal: (Int, Int) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     LaunchedEffect(Unit) { onRefreshList() }
@@ -179,7 +187,13 @@ internal fun TerminalBottomSheet(
                     }
                 }
             } else {
-                TerminalView(view = view, onBack = onCloseTerminal, onSendInput = onSendInput, onTakeOver = onTakeOver)
+                TerminalView(
+                    view = view,
+                    onBack = onCloseTerminal,
+                    onSendInput = onSendInput,
+                    onTakeOver = onTakeOver,
+                    onResize = onResizeTerminal
+                )
             }
         }
     }
@@ -190,9 +204,25 @@ private fun TerminalView(
     view: io.github.rinceyuan.pilot.data.TerminalViewState,
     onBack: () -> Unit,
     onSendInput: (String) -> Unit,
-    onTakeOver: () -> Unit
+    onTakeOver: () -> Unit,
+    onResize: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val inputEnabled = view.running && view.canInput
+    // Fit the host PTY to the visible width so output wraps on the phone instead of scrolling sideways.
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val charWidthPx = remember(measurer, density) {
+        measurer.measure("M".repeat(20), TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp)).size.width / 20f
+    }
+    var fittedCols by remember(view.uri) { mutableStateOf<Int?>(null) }
+    val fittedRows = remember(density) {
+        with(density) { ((TERMINAL_MAX_HEIGHT - 16.dp).toPx() / 14.sp.toPx()).toInt() }.coerceIn(10, 120)
+    }
+    LaunchedEffect(view.uri, fittedCols, inputEnabled) {
+        val cols = fittedCols ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(250)
+        onResize(cols, fittedRows)
+    }
     var input by remember(view.uri) { mutableStateOf("") }
     val scroll = rememberScrollState()
     // Re-rendering the whole 200k buffer on every chunk gets slow; the tail is what matters on a phone.
@@ -238,7 +268,13 @@ private fun TerminalView(
         border = BorderStroke(1.dp, GhColors.Border),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 240.dp, max = 460.dp)
+            .heightIn(min = 240.dp, max = TERMINAL_MAX_HEIGHT)
+            .onSizeChanged { size ->
+                if (charWidthPx > 0f) {
+                    val paddingPx = with(density) { 16.dp.toPx() }
+                    fittedCols = ((size.width - paddingPx) / charWidthPx).toInt().coerceIn(40, 240)
+                }
+            }
     ) {
         Box(
             Modifier

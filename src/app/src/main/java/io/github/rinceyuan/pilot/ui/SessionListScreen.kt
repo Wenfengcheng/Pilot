@@ -1067,7 +1067,9 @@ private fun SessionCard(
                                 onTogglePin()
                             }
                         )
-                        if (!session.taskId.isNullOrBlank()) {
+                        // Host sessions without a cloud task can still be archived on their (online) host.
+                        val canArchiveOnHost = isHostOnline && session.ahpResourceUri?.startsWith("ahp-session:/") == true
+                        if (!session.taskId.isNullOrBlank() || canArchiveOnHost) {
                             DropdownMenuItem(
                                 text = { Text("归档会话", color = GhColors.TextPrimary) },
                                 leadingIcon = {
@@ -1078,6 +1080,8 @@ private fun SessionCard(
                                     onArchive()
                                 }
                             )
+                        }
+                        if (!session.taskId.isNullOrBlank()) {
                             DropdownMenuItem(
                                 text = { Text("删除会话", color = GhColors.Red) },
                                 leadingIcon = {

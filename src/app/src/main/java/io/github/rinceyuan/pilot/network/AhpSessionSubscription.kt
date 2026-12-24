@@ -841,6 +841,9 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
     }
     val mergedChangesets = AhpParser.mergeChangesetDescriptors(sessionChangesetDescriptors, chatChangesetDescriptors)
     val activeClients = AhpParser.parseActiveClients(sessionState["activeClients"] as? JsonArray)
+    val lifecycle = (sessionState["lifecycle"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+    val creationError = ((sessionState["creationError"] as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
+    val creationFailed = creationError != null || lifecycle?.contains("fail") == true
     _state.update { s ->
         val prevContentByNum = s.checkpoints.associate { it.number to it.content }
         val mergedCheckpoints = if (parsedMeta.checkpoints.isNotEmpty()) {
@@ -865,13 +868,23 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
             changesets = if (mergedChangesets.isNotEmpty()) mergedChangesets else s.changesets,
             mcpServers = parsedMeta.mcpServers.ifEmpty { s.mcpServers },
             compaction = parsedMeta.compaction,
-            activityStatus = parsedMeta.activityLabel.ifBlank { s.activityStatus },
+            activityStatus = parsedMeta.activityLabel.ifBlank {
+                // A worktree / clone target is still being provisioned before the session accepts turns.
+                when {
+                    lifecycle == "creating" -> SESSION_PREPARING_LABEL
+                    s.activityStatus == SESSION_PREPARING_LABEL -> ""
+                    else -> s.activityStatus
+                }
+            },
             projectionStoppedReason = parsedMeta.projectionStoppedReason,
             modelCallFailure = parsedMeta.modelCallFailure,
-            activeClients = if (activeClients.isNotEmpty()) activeClients else s.activeClients
+            activeClients = if (activeClients.isNotEmpty()) activeClients else s.activeClients,
+            errorMessage = if (creationFailed) "宿主机创建会话失败：${creationError ?: "未知原因"}" else s.errorMessage
         )
     }
 }
+
+internal const val SESSION_PREPARING_LABEL = "宿主机正在准备会话…"
 
 internal fun AhpSessionClient.buildChatSubscribeParams(chatUri: String, maxTurns: Int = 20): JsonObject = buildJsonObject {
     put("channel", chatUri)

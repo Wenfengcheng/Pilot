@@ -429,6 +429,11 @@ fun ChatScreen(
                 showSessionSheet = false
                 showTerminalSheet = true
             },
+            onOpenTaskOutput = { uri, title ->
+                showSessionSheet = false
+                showTerminalSheet = true
+                terminalAutomationActions.openTerminal(uri, title)
+            },
             onOpenAutomations = {
                 showSessionSheet = false
                 showAutomationSheet = true
@@ -457,6 +462,7 @@ fun ChatScreen(
             onTakeOver = a.takeOverTerminal,
             onCreateTerminal = a.createTerminal,
             onDisposeTerminal = a.disposeTerminal,
+            onResizeTerminal = a.resizeTerminal,
             onDismiss = { showTerminalSheet = false }
         )
     }

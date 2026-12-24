@@ -218,6 +218,21 @@ fun AhpSessionClient.closeTerminal() {
     _state.update { it.copy(terminalView = TerminalViewState()) }
 }
 
+/**
+ * Fits the host PTY to the phone's terminal view (`terminal/resized`). Only shells this client owns
+ * are resized: a Copilot-claimed shell keeps the geometry its agent is working with.
+ */
+fun AhpSessionClient.resizeTerminal(cols: Int, rows: Int): Boolean {
+    lastTerminalSize = cols to rows
+    val view = _state.value.terminalView
+    val uri = view.uri ?: return false
+    if (!view.running || !view.canInput) return false
+    return dispatchClientAction(uri, "terminal/resized") {
+        put("cols", cols)
+        put("rows", rows)
+    }
+}
+
 fun AhpSessionClient.sendTerminalInput(data: String): Boolean {
     val uri = _state.value.terminalView.uri ?: return false
     return dispatchClientAction(uri, "terminal/input") { put("data", data) }
@@ -237,8 +252,9 @@ suspend fun AhpSessionClient.createClientTerminal(cwdPath: String?) {
             }
             put("name", "Pilot")
             cwdPath?.takeIf { it.isNotBlank() }?.let { put("cwd", toFileUri(it)) }
-            put("cols", 100)
-            put("rows", 32)
+            val (cols, rows) = lastTerminalSize ?: (100 to 32)
+            put("cols", cols)
+            put("rows", rows)
         },
         timeoutMs = 15_000
     )

@@ -458,6 +458,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.onDiagEvent = { tag, msg ->
             diagnosticsLog.record(tag, msg)
         }
+        ahpClient.onCredentialPinFailure = { send ->
+            viewModelScope.launch { resendAfterCredentialPinFailure(send) }
+        }
         _uiState.update {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
@@ -2051,6 +2054,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * The host refused to start a turn because it could not bind this phone's credentials to it (typically
+     * a message that landed while the connection was re-authenticating). Re-authenticate and resend once.
+     */
+    private suspend fun resendAfterCredentialPinFailure(send: io.github.rinceyuan.pilot.data.RetryableSend) {
+        val draftKey = send.sessionUri.removePrefix("ahp-session:/")
+        fun restoreDraft(message: String) {
+            _uiState.update { st ->
+                val drafts = if (st.draftFor(draftKey).isBlank()) st.draftMessages + (draftKey to send.text) else st.draftMessages
+                st.copy(draftMessages = drafts, toastMessage = message)
+            }
+        }
+        if (send.isRetry) {
+            diagnosticsLog.record("ChatPerf", "credential-pin resend rejected again session=${send.sessionUri}")
+            restoreDraft("重新认证后宿主机仍无法绑定本机凭证，消息已放回输入框；可稍后重试，或退出后重新登录")
+            return
+        }
+        _uiState.update { it.copy(toastMessage = "宿主机未能绑定本机凭证，正在重新认证并自动重发…") }
+        val reauthed = runCatchingActive { ahpClient.tryReAuthenticateOn32007() }.getOrDefault(false)
+        val live = liveState.value
+        val canResend = reauthed && live.phase == ConnectionPhase.CONNECTED &&
+            live.sessionUri == send.sessionUri && live.activeTurnId == null
+        val failure = if (!canResend) {
+            "自动重发未成功"
+        } else {
+            runCatchingActive {
+                val result = ahpClient.sendUserMessage(send.text, attachments = send.attachments, autoRetry = true)
+                ahpClient.awaitUserMessageAck(result.pendingAck, timeoutMs = 5_000L)
+            }.getOrElse { it.message ?: "自动重发未成功" }
+        }
+        diagnosticsLog.record("ChatPerf", "credential-pin resend session=${send.sessionUri} reauthed=$reauthed delivered=${failure == null}")
+        // A delivered resend is tracked as isRetry; if the host rejects it again, the branch above reports it.
+        if (failure != null) restoreDraft("$failure，消息已放回输入框，请稍后手动重发")
+    }
+
     fun addImageFromUri(uri: Uri) {
         if (_uiState.value.pendingImages.size >= 3) {
             _uiState.update { it.copy(toastMessage = "单条消息最多附带 3 张图片") }
@@ -2171,6 +2209,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendTerminalInput(data: String) {
         if (!ahpClient.sendTerminalInput(data)) toast("连接已断开，终端输入未发送")
+    }
+
+    fun resizeTerminal(cols: Int, rows: Int) {
+        ahpClient.resizeTerminal(cols, rows)
     }
 
     fun createTerminal() {
@@ -2377,19 +2419,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun archiveSession(session: SessionSummary) {
         val token = tokenStore.token ?: return
-        val taskId = session.taskId ?: run {
-            _uiState.update { it.copy(toastMessage = "该会话无任务 ID，暂不支持归档") }
+        val hostEnv = session.environmentId?.let { id -> _uiState.value.onlineHosts.firstOrNull { it.id == id } }
+        val hostUri = session.ahpResourceUri?.takeIf { it.startsWith("ahp-session:/") }
+        val taskId = session.taskId
+        if (taskId == null && (hostEnv == null || hostUri == null)) {
+            _uiState.update { it.copy(toastMessage = "该会话无任务 ID 且宿主机不在线，暂不支持归档") }
             return
         }
         viewModelScope.launch {
             try {
-                api.archiveTask(token, taskId)
+                // Host-side archive hides it on the PC too; cloud-only sessions skip it, host-only ones rely on it.
+                if (hostEnv != null && hostUri != null) {
+                    val hostResult = runCatchingActive { ahpClient.setHostSessionArchived(token, hostEnv, hostUri, archived = true) }
+                    if (taskId == null) hostResult.getOrThrow()
+                }
+                if (taskId != null) api.archiveTask(token, taskId)
                 tokenStore.markSessionArchived(session.id, taskId)
                 ahpClient.evictSessionSnapshot(session.ahpResourceUri)
-                lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id || it.taskId == taskId }
-                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id || it.taskId == taskId } }
-                val updatedSessions = _uiState.value.sessions.filterNot { it.id == session.id || it.taskId == taskId }
-                val updatedPins = _uiState.value.pinnedTaskIds - taskId
+                fun SessionSummary.isTarget() = id == session.id || (taskId != null && this.taskId == taskId)
+                lastCloudSessions = lastCloudSessions.filterNot { it.isTarget() }
+                discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.isTarget() } }
+                val updatedSessions = _uiState.value.sessions.filterNot { it.isTarget() }
+                val updatedPins = if (taskId != null) _uiState.value.pinnedTaskIds - taskId else _uiState.value.pinnedTaskIds
                 tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, updatedPins)
                 _uiState.update { st ->
                     st.copy(

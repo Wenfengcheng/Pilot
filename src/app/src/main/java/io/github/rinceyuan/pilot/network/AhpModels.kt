@@ -150,6 +150,7 @@ data class LiveSessionState(
     val usageInfo: SessionUsageInfo? = null,
     val sessionCredits: SessionCreditsUsage? = null,
     val autoTiers: AutoTiersInfo? = null,
+    val premiumQuota: io.github.rinceyuan.pilot.data.PremiumQuota? = null,
     /** Tier requested for the `auto` model; null = host default. */
     val selectedAutoTier: String? = null,
     /** Tier the runtime committed (`config.values.effectiveAutoTier`). */

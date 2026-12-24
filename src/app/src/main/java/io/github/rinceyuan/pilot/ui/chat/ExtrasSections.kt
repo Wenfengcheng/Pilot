@@ -35,8 +35,9 @@ internal fun SessionCreditsAndTiersSection(
     onSelectAutoTier: (String?) -> Unit = {}
 ) {
     val credits = liveState.sessionCredits
+    val quota = liveState.premiumQuota
     val tiers = liveState.autoTiers?.tiers?.filter { it.pickerVisible }.orEmpty()
-    if (credits == null && tiers.isEmpty()) return
+    if (credits == null && quota == null && tiers.isEmpty()) return
     Surface(
         color = GhColors.Bg,
         shape = RoundedCornerShape(8.dp),
@@ -44,6 +45,14 @@ internal fun SessionCreditsAndTiersSection(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            quota?.let { q ->
+                val low = !q.unlimited && (q.percentRemaining ?: 100.0) < 10.0
+                Text(
+                    text = formatPremiumQuota(q),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (low) GhColors.Yellow else GhColors.TextPrimary
+                )
+            }
             credits?.let { c ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -119,6 +128,24 @@ internal fun SessionCreditsAndTiersSection(
             }
         }
     }
+}
+
+internal fun formatPremiumQuota(q: io.github.rinceyuan.pilot.data.PremiumQuota): String = buildString {
+    append("Premium 请求：")
+    if (q.unlimited) {
+        append("不限量")
+        return@buildString
+    }
+    append("剩余 ")
+    val pct = q.percentRemaining?.let { String.format(Locale.US, "%.0f%%", it) }
+    val counts = if (q.remaining != null && (q.entitlement ?: 0.0) > 0.0) {
+        "${q.remaining.toLong()}/${q.entitlement!!.toLong()}"
+    } else q.remaining?.toLong()?.toString()
+    append(listOfNotNull(pct, counts?.let { if (pct != null) "（$it）" else it }).joinToString(""))
+    q.resetAt?.let { Regex("""(\d{4})-(\d{2})-(\d{2})""").find(it) }?.let { m ->
+        append(" · ${m.groupValues[2].toInt()}/${m.groupValues[3].toInt()} 重置")
+    }
+    q.overageCount?.takeIf { it > 0 }?.let { append(" · 已超额 ${it.toLong()}") }
 }
 
 private fun formatCredits(v: Double): String = when {

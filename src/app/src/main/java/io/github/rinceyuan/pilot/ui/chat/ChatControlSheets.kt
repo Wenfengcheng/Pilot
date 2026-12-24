@@ -359,6 +359,7 @@ internal fun SessionControlBottomSheet(
     onForceDisposeTerminal: (BackgroundWorkItem) -> Unit = {},
     onSetMcpServerRunning: (String, Boolean) -> Unit = { _, _ -> },
     onOpenTerminals: () -> Unit = {},
+    onOpenTaskOutput: (String, String) -> Unit = { _, _ -> },
     onSelectAutoTier: (String?) -> Unit = {},
     onOpenAutomations: () -> Unit = {},
     onOpenChangeset: () -> Unit,
@@ -630,6 +631,20 @@ internal fun SessionControlBottomSheet(
                                     fontSize = 11.sp,
                                     color = if (isRunning) GhColors.Yellow else GhColors.Green
                                 )
+                                val outputUri = task.resourceUri?.takeIf { it.startsWith("ahp-terminal:") }
+                                if (outputUri != null) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "输出",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = GhColors.Primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onOpenTaskOutput(outputUri, task.label) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 if (isKillableTerminal) {
                                     Spacer(Modifier.width(6.dp))
                                     Text(

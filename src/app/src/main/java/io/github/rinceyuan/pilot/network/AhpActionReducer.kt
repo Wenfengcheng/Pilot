@@ -597,12 +597,7 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                 else -> "completed"
             }
             val partObj = action["part"] as? JsonObject
-            val partErrObj = partObj?.get("error") as? JsonObject
-            val errMsg = partErrObj?.get("message")?.jsonPrimitive?.contentOrNull
-                ?: (action["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
-                ?: partObj?.get("message")?.jsonPrimitive?.contentOrNull
-                ?: partObj?.get("content")?.jsonPrimitive?.contentOrNull
-                ?: action["message"]?.jsonPrimitive?.contentOrNull
+            val errMsg = AhpExtrasParser.turnErrorMessage(action)
 
             updateTurn(turns, id) { turn ->
                 val settledStatus = when {

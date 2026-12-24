@@ -733,6 +733,8 @@ object AhpParser {
             // AHP SessionStatus bit set (CLI 1.0.129): Idle = 1, Error = 2, InProgress = 8,
             // InputNeeded = 8|16, IsRead = 32, IsArchived = 64. An errored session stays usable, so it maps to idle.
             val statusInt = obj["status"]?.jsonPrimitive?.intOrNull
+            // Archived on the host (e.g. from the PC): not part of the live list.
+            if (statusInt != null && (statusInt and 64) != 0) return@mapNotNull null
             val stateStr = if (statusInt != null && (statusInt and 8) != 0) "in_progress" else "idle"
             val modifiedAt = obj["modifiedAt"]?.jsonPrimitive?.contentOrNull
             val createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull
