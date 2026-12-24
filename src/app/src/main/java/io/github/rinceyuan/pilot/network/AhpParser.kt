@@ -737,6 +737,8 @@ object AhpParser {
             val modifiedAt = obj["modifiedAt"]?.jsonPrimitive?.contentOrNull
             val createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull
             val rawWorkingDir = listOf(
+                // CLI 1.0.129 publishes `workingDirectories: [file URI, ...]`; the first one is the primary directory
+                ((obj["workingDirectories"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.contentOrNull,
                 obj["workingDirectory"]?.jsonPrimitive?.contentOrNull,
                 obj["cwd"]?.jsonPrimitive?.contentOrNull,
                 obj["directory"]?.jsonPrimitive?.contentOrNull,

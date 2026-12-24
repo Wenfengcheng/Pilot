@@ -32,6 +32,13 @@ private const val MAX_TERMINAL_CHARS = 200_000
 /** Routes actions for terminal / automation channels. Returns true when the action was consumed. */
 internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: JsonObject): Boolean {
     val type = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    if (io.github.rinceyuan.pilot.BuildConfig.DEBUG &&
+        (channel.startsWith("ahp-terminal:") || channel.startsWith("ahp-automation") || type == "root/terminalsChanged")
+    ) {
+        // Terminal payloads are shell I/O and must not land in the exportable diagnostic log.
+        val detail = if (channel.startsWith("ahp-terminal:")) "" else " ${action.toString().take(200)}"
+        android.util.Log.d("AhpExtras", "action[$type] channel=$channel$detail")
+    }
     when {
         type == "root/terminalsChanged" -> {
             val terminals = AhpTerminalParser.parseTerminalList(action["terminals"] as? JsonArray)
@@ -42,6 +49,20 @@ internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: 
             _state.update { s ->
                 if (s.terminalView.uri != channel) s
                 else s.copy(terminalView = AhpTerminalParser.reduceTerminal(s.terminalView, action))
+            }
+            val view = _state.value.terminalView
+            if (type == "terminal/data" && view.uri == channel && view.canInput) {
+                val queries = AhpTerminalParser.cursorQueryCount(action["data"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                repeat(queries) { answerCursorQuery(channel) }
+            }
+            if (type == "terminal/titleChanged" && view.uri == channel && view.pendingCmdCwd != null) {
+                val title = action["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (view.canInput && title.endsWith("cmd.exe", ignoreCase = true)) {
+                    dispatchClientAction(channel, "terminal/input") { put("data", "cd /d \"${view.pendingCmdCwd}\"\r") }
+                }
+                _state.update { s ->
+                    if (s.terminalView.uri == channel) s.copy(terminalView = s.terminalView.copy(pendingCmdCwd = null)) else s
+                }
             }
             return true
         }
@@ -64,10 +85,11 @@ suspend fun AhpSessionClient.refreshHostTerminals() {
     _state.update { it.copy(hostTerminals = terminals) }
 }
 
-suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "") {
+suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendingCmdCwd: String? = null) {
     val previous = _state.value.terminalView.uri
     if (previous != null && previous != uri) closeTerminal()
-    _state.update { it.copy(terminalView = TerminalViewState(uri = uri, title = title)) }
+    val selfId = currentClientId
+    _state.update { it.copy(terminalView = TerminalViewState(uri = uri, title = title, selfClientId = selfId, pendingCmdCwd = pendingCmdCwd)) }
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
     }
@@ -81,11 +103,45 @@ suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "") {
         res.fold(
             onSuccess = { r ->
                 val snap = (r["snapshot"] as? JsonObject)?.get("state") as? JsonObject
-                s.copy(terminalView = AhpTerminalParser.parseTerminalSnapshot(uri, snap, title))
+                s.copy(terminalView = AhpTerminalParser.parseTerminalSnapshot(uri, snap, title)
+                    .copy(selfClientId = selfId, pendingCmdCwd = s.terminalView.pendingCmdCwd))
             },
             onFailure = { e -> s.copy(terminalView = s.terminalView.copy(error = e.message ?: "无法订阅终端")) }
         )
     }
+    // A shell still blocked on its startup cursor query (nothing printed after it) needs the reply now.
+    val view = _state.value.terminalView
+    if (view.uri == uri && view.running && view.canInput && AhpTerminalParser.awaitsCursorReply(view.output)) {
+        answerCursorQuery(uri)
+    }
+}
+
+/** Moves a terminal owned by another (e.g. stale) client to this client so it accepts our input. */
+fun AhpSessionClient.takeOverTerminal(): Boolean {
+    val view = _state.value.terminalView
+    val uri = view.uri ?: return false
+    val clientId = currentClientId ?: return false
+    val sent = dispatchClientAction(uri, "terminal/claimed") {
+        putJsonObject("claim") {
+            put("kind", "client")
+            put("clientId", clientId)
+        }
+    }
+    if (!sent) return false
+    _state.update { s ->
+        if (s.terminalView.uri != uri) s
+        else s.copy(terminalView = s.terminalView.copy(claimKind = "client", claimClientId = clientId, selfClientId = clientId))
+    }
+    if (view.running && AhpTerminalParser.awaitsCursorReply(view.output)) answerCursorQuery(uri)
+    return true
+}
+
+/**
+ * ConPTY / PSReadLine send a cursor-position query (`ESC[6n`) and block until the terminal answers
+ * `ESC[row;colR`. Real terminal emulators answer automatically; without it the shell never shows a prompt.
+ */
+private fun AhpSessionClient.answerCursorQuery(channel: String) {
+    dispatchClientAction(channel, "terminal/input") { put("data", "\u001B[1;1R") }
 }
 
 fun AhpSessionClient.closeTerminal() {
@@ -118,11 +174,25 @@ suspend fun AhpSessionClient.createClientTerminal(cwdPath: String?) {
         },
         timeoutMs = 15_000
     )
-    openTerminal(uri, "Pilot 终端")
+    val winDir = cwdPath?.trim()?.takeIf { Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(it) }?.replace('/', '\\')
+    openTerminal(uri, "Pilot 终端", pendingCmdCwd = winDir)
 }
 
 suspend fun AhpSessionClient.disposeTerminal(uri: String) {
-    rpcCall("disposeTerminal", buildJsonObject { put("channel", uri) }, timeoutMs = 10_000)
+    try {
+        rpcCall("disposeTerminal", buildJsonObject { put("channel", uri) }, timeoutMs = 10_000)
+    } catch (e: AhpRpcException) {
+        // Client ids change on every full reconnect, so our own older shells are owned by a dead client.
+        rpcCall(
+            "extensions/forceDisposeTerminal",
+            buildJsonObject {
+                put("channel", uri)
+                put("force", true)
+                put("reason", "Mobile client closing a terminal it created on an earlier connection")
+            },
+            timeoutMs = 15_000
+        )
+    }
     if (_state.value.terminalView.uri == uri) {
         _state.update { it.copy(terminalView = it.terminalView.copy(running = false)) }
     }
@@ -147,7 +217,16 @@ suspend fun AhpSessionClient.openAutomations() {
                 val entries = AhpTerminalParser.parseAutomationEntries(snap?.get("entries") as? JsonArray)
                 s.copy(automations = AutomationsState(subscribed = true, entries = entries))
             },
-            onFailure = { e -> s.copy(automations = s.automations.copy(loading = false, error = e.message ?: "宿主机不支持自动化任务")) }
+            onFailure = { e ->
+                val unsupported = (e as? AhpRpcException)?.code == -32008 || (e as? AhpRpcException)?.code == -32601
+                s.copy(
+                    automations = s.automations.copy(
+                        loading = false,
+                        unsupported = unsupported,
+                        error = if (unsupported) null else e.message ?: "无法加载自动化任务"
+                    )
+                )
+            }
         )
     }
 }
@@ -240,12 +319,31 @@ internal object AhpTerminalParser {
     private val ansiOther = Regex("\u001B[()][0-9A-Za-z]|\u001B[=>]")
 
     /** Terminal bytes rendered as plain text: ANSI control sequences removed, CR/LF normalised. */
+    private val cursorPosition = Regex("\u001B\\[\\d*(;\\d*)?[Hf]")
+
     fun toDisplayText(raw: String): String = raw
         .replace(ansiOsc, "")
+        // Full-screen redraws position the cursor instead of printing newlines; approximate with a line break.
+        .replace(cursorPosition, "\n")
         .replace(ansiCsi, "")
         .replace(ansiOther, "")
         .replace("\r\n", "\n")
         .replace("\r", "")
+
+    private const val CURSOR_QUERY = "\u001B[6n"
+
+    fun cursorQueryCount(data: String): Int {
+        var count = 0
+        var i = data.indexOf(CURSOR_QUERY)
+        while (i >= 0) {
+            count++
+            i = data.indexOf(CURSOR_QUERY, i + CURSOR_QUERY.length)
+        }
+        return count
+    }
+
+    /** True when the last thing the shell printed is an unanswered cursor query. */
+    fun awaitsCursorReply(rawOutput: String): Boolean = rawOutput.trimEnd().endsWith(CURSOR_QUERY)
 
     fun parseTerminalList(arr: JsonArray?): List<TerminalInfo> = arr.orEmpty().mapNotNull { el ->
         val o = el as? JsonObject ?: return@mapNotNull null
@@ -281,7 +379,8 @@ internal object AhpTerminalParser {
             running = lifecycle?.get("status")?.jsonPrimitive?.contentOrNull != "exited",
             exitCode = lifecycle?.get("exitCode")?.jsonPrimitive?.intOrNull,
             claimKind = claim?.get("kind")?.jsonPrimitive?.contentOrNull,
-            claimClientId = claim?.get("clientId")?.jsonPrimitive?.contentOrNull
+            claimClientId = claim?.get("clientId")?.jsonPrimitive?.contentOrNull,
+            isPty = state["isPty"]?.jsonPrimitive?.booleanOrNull ?: true
         )
     }
 

@@ -731,7 +731,11 @@ fun SessionListScreen(
                         onRequestDelete = { pendingDeleteSession = session }
                     )
                 }
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                // Group headers are inserted above the anchored first item; jump to the top so they are visible.
+                LaunchedEffect(groupByProject) { listState.scrollToItem(0) }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(horizontalSafeInsets),

@@ -407,7 +407,9 @@ fun AhpParser.parseListProjectsResult(result: JsonElement): List<RemoteProjectIn
             ?: o["directory"]?.jsonPrimitive?.contentOrNull
             ?: o["uri"]?.jsonPrimitive?.contentOrNull
             ?: return@mapNotNull null
+        // The CLI stores Windows projects as extended-length paths (`\\?\C:\...`), which file URIs cannot carry.
         val cleanPath = rawPath.removePrefix("file:///").removePrefix("file://")
+            .removePrefix("\\\\?\\").removePrefix("//?/")
         val name = o["name"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
             ?: cleanPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
         val id = o["id"]?.jsonPrimitive?.contentOrNull ?: cleanPath

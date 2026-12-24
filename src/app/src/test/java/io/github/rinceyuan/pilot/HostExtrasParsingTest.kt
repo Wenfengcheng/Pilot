@@ -11,6 +11,7 @@ import io.github.rinceyuan.pilot.network.AhpTerminalParser
 import io.github.rinceyuan.pilot.network.AhpWorkspaceParser
 import io.github.rinceyuan.pilot.network.ResourceGrant
 import io.github.rinceyuan.pilot.network.buildCreateSessionConfig
+import io.github.rinceyuan.pilot.network.parseListProjectsResult
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -163,7 +164,8 @@ class HostExtrasParsingTest {
         val sessions = AhpParser.parseHostListSessions(
             obj(
                 """{"items":[
-                {"resource":"ahp-session:/a","title":"busy+read","status":40},
+                {"resource":"ahp-session:/a","title":"busy+read","status":40,
+                 "workingDirectories":["file:///C:/Users/dev/Pilot","file:///D:/other"]},
                 {"resource":"ahp-session:/b","title":"idle unread","status":1},
                 {"resource":"ahp-session:/c","title":"waiting for input","status":24},
                 {"resource":"ahp-session:/d","title":"errored","status":2}]}"""
@@ -173,6 +175,7 @@ class HostExtrasParsingTest {
         assertEquals(listOf("in_progress", "idle", "in_progress", "idle"), sessions.map { it.state })
         assertEquals(true, sessions[0].hostIsRead)
         assertEquals(false, sessions[1].hostIsRead)
+        assertEquals("C:/Users/dev/Pilot", sessions[0].workingDirectory)
     }
 
     @Test
@@ -187,5 +190,25 @@ class HostExtrasParsingTest {
         )
         assertEquals(listOf("Pilot", "未知目录", "api"), groups.map { it.first })
         assertEquals(listOf("1", "2"), groups[0].second.map { it.id })
+    }
+
+    @Test
+    fun listProjects_stripsWindowsExtendedLengthPrefix() {
+        val projects = AhpParser.parseListProjectsResult(
+            obj("""{"projects":[{"id":"p1","name":"Repo","path":"\\\\?\\C:\\work\\Repo"}]}""")
+        )
+        assertEquals("C:\\work\\Repo", projects.single().path)
+    }
+
+    @Test
+    fun terminal_detectsUnansweredCursorQuery() {
+        assertEquals(2, AhpTerminalParser.cursorQueryCount("\u001B[6nabc\u001B[6n"))
+        assertEquals(0, AhpTerminalParser.cursorQueryCount("plain"))
+        assertTrue(AhpTerminalParser.awaitsCursorReply("\u001B[6n"))
+        assertFalse(AhpTerminalParser.awaitsCursorReply("\u001B[6nPS C:\\> "))
+        assertEquals(
+            "版权所有。\nC:\\Windows>",
+            AhpTerminalParser.toDisplayText("\u001B[?25l版权所有。\u001B[7;1HC:\\Windows>\u001B[?25h")
+        )
     }
 }

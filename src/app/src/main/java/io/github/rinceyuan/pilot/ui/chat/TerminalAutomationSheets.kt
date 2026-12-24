@@ -62,6 +62,7 @@ data class TerminalAutomationActions(
     val refreshTerminals: () -> Unit = {},
     val openTerminal: (String, String) -> Unit = { _, _ -> },
     val closeTerminal: () -> Unit = {},
+    val takeOverTerminal: () -> Unit = {},
     val sendTerminalInput: (String) -> Unit = {},
     val createTerminal: () -> Unit = {},
     val disposeTerminal: (String) -> Unit = {},
@@ -81,8 +82,14 @@ internal fun collectTerminalTargets(liveState: LiveSessionState): List<TerminalI
         val uri = w.resourceUri?.takeIf { it.startsWith("ahp-terminal:") } ?: return@forEach
         result[uri] = TerminalInfo(uri = uri, title = w.label.ifBlank { uri.substringAfterLast('/') })
     }
+    val currentChat = liveState.backgroundWork.mapNotNullTo(HashSet()) { it.resourceUri }
     liveState.hostTerminals.forEach { t -> result[t.uri] = t }
-    return result.values.toList()
+    // The host catalogue spans every session: show this client's shells, then this chat's, then live ones.
+    return result.values.sortedWith(
+        compareByDescending<TerminalInfo> { it.uri.startsWith("ahp-terminal:/pilot-") }
+            .thenByDescending { it.uri in currentChat }
+            .thenByDescending { it.running }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,6 +100,7 @@ internal fun TerminalBottomSheet(
     onOpenTerminal: (String, String) -> Unit,
     onCloseTerminal: () -> Unit,
     onSendInput: (String) -> Unit,
+    onTakeOver: () -> Unit,
     onCreateTerminal: () -> Unit,
     onDisposeTerminal: (String) -> Unit,
     onDismiss: () -> Unit
@@ -171,7 +179,7 @@ internal fun TerminalBottomSheet(
                     }
                 }
             } else {
-                TerminalView(view = view, onBack = onCloseTerminal, onSendInput = onSendInput)
+                TerminalView(view = view, onBack = onCloseTerminal, onSendInput = onSendInput, onTakeOver = onTakeOver)
             }
         }
     }
@@ -181,8 +189,10 @@ internal fun TerminalBottomSheet(
 private fun TerminalView(
     view: io.github.rinceyuan.pilot.data.TerminalViewState,
     onBack: () -> Unit,
-    onSendInput: (String) -> Unit
+    onSendInput: (String) -> Unit,
+    onTakeOver: () -> Unit
 ) {
+    val inputEnabled = view.running && view.canInput
     var input by remember(view.uri) { mutableStateOf("") }
     val scroll = rememberScrollState()
     val display = remember(view.output) { AhpTerminalParser.toDisplayText(view.output) }
@@ -216,8 +226,8 @@ private fun TerminalView(
                 fontSize = 11.sp
             )
         }
-        TextButton(onClick = { onSendInput("\u0003") }, enabled = view.running) {
-            Text("Ctrl+C", color = if (view.running) GhColors.Red else GhColors.TextSecondary)
+        TextButton(onClick = { onSendInput("\u0003") }, enabled = inputEnabled) {
+            Text("Ctrl+C", color = if (inputEnabled) GhColors.Red else GhColors.TextSecondary)
         }
     }
     Surface(
@@ -235,7 +245,9 @@ private fun TerminalView(
                 .padding(8.dp)
         ) {
             Text(
-                text = display.ifEmpty { "（暂无输出）" },
+                text = display.ifEmpty {
+                    if (view.running) "（暂无输出）" else "（宿主未保留已结束终端的输出）"
+                },
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
@@ -243,17 +255,28 @@ private fun TerminalView(
             )
         }
     }
+    if (view.running && !view.canInput) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (view.canTakeOver) "该终端由其他客户端占用，当前只读" else "该终端由 Copilot 会话使用，只读查看",
+                fontSize = 11.sp,
+                color = GhColors.TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            if (view.canTakeOver) TextButton(onClick = onTakeOver) { Text("接管", color = GhColors.Primary) }
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
             singleLine = true,
-            enabled = view.running,
+            enabled = inputEnabled,
             placeholder = { Text("输入命令，回车发送", fontSize = 12.sp) },
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = {
-                onSendInput(input + "\r")
+                onSendInput(input + view.enterSequence)
                 input = ""
                 followBottom = true
             }),
@@ -261,11 +284,11 @@ private fun TerminalView(
         )
         IconButton(
             onClick = {
-                onSendInput(input + "\r")
+                onSendInput(input + view.enterSequence)
                 input = ""
                 followBottom = true
             },
-            enabled = view.running
+            enabled = inputEnabled
         ) {
             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送", tint = GhColors.Primary)
         }
@@ -324,7 +347,9 @@ internal fun AutomationBottomSheet(
                     color = GhColors.TextPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(onClick = { showCreate = !showCreate }) { Text(if (showCreate) "收起" else "新建") }
+                if (!state.unsupported) {
+                    OutlinedButton(onClick = { showCreate = !showCreate }) { Text(if (showCreate) "收起" else "新建") }
+                }
             }
             if (showCreate) {
                 AutomationCreateForm(
@@ -337,6 +362,11 @@ internal fun AutomationBottomSheet(
             }
             when {
                 state.loading -> Text("加载中…", color = GhColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                state.unsupported -> Text(
+                    "当前宿主机的 Copilot CLI 版本还不支持自动化任务，升级 CLI 后再试。",
+                    color = GhColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
                 state.error != null -> Text("无法加载：${state.error}", color = GhColors.Red, style = MaterialTheme.typography.bodySmall)
                 state.entries.isEmpty() -> Text(
                     "宿主机上还没有自动化任务。可新建一个定时任务，到点由宿主机自动开新会话执行指令。",

@@ -60,8 +60,19 @@ data class TerminalViewState(
     val exitCode: Int? = null,
     val claimClientId: String? = null,
     val claimKind: String? = null,
+    /** False for pipe-backed shells, which need `\n` (a bare `\r` never ends the line). */
+    val isPty: Boolean = true,
+    /** This app's AHP client id when the terminal was opened; input is only accepted from the claim owner. */
+    val selfClientId: String? = null,
+    /** Windows directory to `cd /d` into once a cmd.exe shell starts (the host passes cwd as `\\?\` which cmd rejects). */
+    val pendingCmdCwd: String? = null,
     val error: String? = null
-)
+) {
+    val enterSequence: String get() = if (isPty) "\r" else "\n"
+    val canInput: Boolean get() = claimKind == "client" && claimClientId != null && claimClientId == selfClientId
+    /** Owned by another client (e.g. a previous install); `terminal/claimed` can move it to us. */
+    val canTakeOver: Boolean get() = claimKind == "client" && !canInput && selfClientId != null
+}
 
 data class AutomationRunInfo(
     val uri: String,
@@ -88,5 +99,7 @@ data class AutomationsState(
     val subscribed: Boolean = false,
     val loading: Boolean = false,
     val entries: List<AutomationInfo> = emptyList(),
+    /** The host has no `ahp-automations://` channel (e.g. Copilot CLI 1.0.129 answers -32008). */
+    val unsupported: Boolean = false,
     val error: String? = null
 )

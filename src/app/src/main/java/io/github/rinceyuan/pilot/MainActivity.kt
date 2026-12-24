@@ -264,6 +264,7 @@ class MainActivity : ComponentActivity() {
                                     refreshTerminals = vm::refreshHostTerminals,
                                     openTerminal = vm::openTerminal,
                                     closeTerminal = vm::closeTerminal,
+                                    takeOverTerminal = vm::takeOverTerminal,
                                     sendTerminalInput = vm::sendTerminalInput,
                                     createTerminal = vm::createTerminal,
                                     disposeTerminal = vm::disposeTerminal,

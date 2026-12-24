@@ -2153,6 +2153,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeTerminal() = ahpClient.closeTerminal()
 
+    fun takeOverTerminal() {
+        if (!ahpClient.takeOverTerminal()) toast("连接已断开，无法接管终端")
+    }
+
     fun sendTerminalInput(data: String) {
         if (!ahpClient.sendTerminalInput(data)) toast("连接已断开，终端输入未发送")
     }

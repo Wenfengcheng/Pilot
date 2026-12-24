@@ -454,6 +454,7 @@ fun ChatScreen(
             onOpenTerminal = a.openTerminal,
             onCloseTerminal = a.closeTerminal,
             onSendInput = a.sendTerminalInput,
+            onTakeOver = a.takeOverTerminal,
             onCreateTerminal = a.createTerminal,
             onDisposeTerminal = a.disposeTerminal,
             onDismiss = { showTerminalSheet = false }
