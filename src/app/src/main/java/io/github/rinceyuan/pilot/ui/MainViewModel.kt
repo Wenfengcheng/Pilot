@@ -150,7 +150,12 @@ data class MainUiState(
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val resilientDns = ResilientDns()
+    private val diagnosticsLog = io.github.rinceyuan.pilot.data.ConnectionDiagnosticsLog.create(application)
+
+    private val resilientDns = ResilientDns(
+        cacheFile = java.io.File(application.noBackupFilesDir, "diag/dns_cache.txt"),
+        onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) }
+    )
 
     private val restHttp = OkHttpClient.Builder()
         .dns(resilientDns)
@@ -168,9 +173,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .build()
 
     private val tokenStore = TokenStore(application)
-    private val diagnosticsLog = io.github.rinceyuan.pilot.data.ConnectionDiagnosticsLog.create(application)
     private val deviceAuth = GitHubDeviceAuth(restHttp)
-    private val api = CmcApiClient(restHttp)
+    private val api = CmcApiClient(restHttp, onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) })
     private val ahpClient = AhpSessionClient(wsHttp, api)
     private val taskFeedClient = TaskFeedClient(wsHttp, api)
 
@@ -190,6 +194,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastPrewarmAtMs: Long = 0L
     @Volatile
     private var inFlightEnvsDeferred: kotlinx.coroutines.Deferred<List<EnvironmentInfo>>? = null
+    @Volatile
+    private var pendingChatSendAtMs: Long = 0L
+    @Volatile
+    private var pendingChatSendSession: String? = null
+    @Volatile
+    private var chatFirstDeltaLogged: Boolean = false
     private var attachJob: Job? = null
     private var autoReconnectJob: Job? = null
     private var probeJob: Job? = null
@@ -407,6 +417,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!err.isNullOrBlank()) {
                     Log.w(CONN_LOG_TAG, "sessionsError: $err")
                     diagnosticsLog.record(CONN_LOG_TAG, "sessionsError: $err")
+                }
+            }
+        }
+        viewModelScope.launch {
+            liveState.collect { s ->
+                val sentAt = pendingChatSendAtMs
+                if (sentAt <= 0L) return@collect
+                if (s.sessionUri != pendingChatSendSession) {
+                    pendingChatSendAtMs = 0L
+                    return@collect
+                }
+                val lastTurn = s.turns.lastOrNull() ?: return@collect
+                val elapsedMs = System.currentTimeMillis() - sentAt
+                if (!chatFirstDeltaLogged && lastTurn.parts.isNotEmpty()) {
+                    chatFirstDeltaLogged = true
+                    diagnosticsLog.record("ChatPerf", "firstDelta session=${s.sessionUri} ms=$elapsedMs")
+                }
+                if (s.activeTurnId == null && !lastTurn.isActive && (chatFirstDeltaLogged || elapsedMs > 500L)) {
+                    diagnosticsLog.record("ChatPerf", "turnDone session=${s.sessionUri} totalMs=$elapsedMs parts=${lastTurn.parts.size}")
+                    pendingChatSendAtMs = 0L
                 }
             }
         }
@@ -781,6 +811,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             4 -> 18_000L
             else -> 25_000L
         }
+        diagnosticsLog.record("Reconnect", "schedule attempt=#$autoReconnectAttempts delay=${delayMs}ms session=${session.id}")
         autoReconnectJob = viewModelScope.launch {
             delay(delayMs)
             val ui = _uiState.value
@@ -788,6 +819,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (ui.screen == AppScreen.CHAT && ui.activeSessionSummary?.id == session.id) {
                 val phase = liveState.value.phase
                 if (phase == ConnectionPhase.ERROR || phase == ConnectionPhase.DISCONNECTED) {
+                    diagnosticsLog.record("Reconnect", "fire attempt=#$autoReconnectAttempts phase=$phase session=${session.id}")
                     openSession(session, forceReconnect = true, fromAutoReconnect = true)
                 }
             }
@@ -971,6 +1003,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearLocalCache() {
         tokenStore.clearCacheOnly()
+        resilientDns.clearCache()
         diagnosticsLog.clear()
         ahpClient.clearOversizedChatUris()
         ahpClient.clearSessionSnapshotCache()
@@ -1768,6 +1801,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         Log.i(CONN_LOG_TAG, "app backgrounded")
+        diagnosticsLog.record("Lifecycle", "app backgrounded phase=${liveState.value.phase}")
         isAppInForeground = false
         lastBackgroundedAtMs = System.currentTimeMillis()
         if (!checkScreenInteractive() && !ahpSuspendedForScreenOff && screenOffSuspendJob?.isActive != true) {
@@ -1782,7 +1816,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      *   so any OS-frozen half-open TCP socket surfaces Broken pipe immediately and auto-heals.
      */
     fun onAppResumed() {
-        Log.i(CONN_LOG_TAG, "app resumed (ahpSuspended=$ahpSuspendedForScreenOff, phase=${liveState.value.phase})")
+        val resumeMsg = "app resumed (ahpSuspended=$ahpSuspendedForScreenOff, phase=${liveState.value.phase})"
+        Log.i(CONN_LOG_TAG, resumeMsg)
+        diagnosticsLog.record("Lifecycle", resumeMsg)
         isAppInForeground = true
         isScreenInteractive = checkScreenInteractive()
         screenOffSuspendJob?.cancel()
@@ -1878,10 +1914,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val draftKey = _uiState.value.activeSessionSummary?.id
             ?: liveState.value.sessionUri?.removePrefix("ahp-session:/").orEmpty()
         return try {
+            val sendStartedAtMs = System.currentTimeMillis()
             val sendResult = ahpClient.sendUserMessage(
                 text = text,
                 sendAsSteering = sendAsSteering,
                 attachments = attachments
+            )
+            pendingChatSendAtMs = sendStartedAtMs
+            pendingChatSendSession = liveState.value.sessionUri
+            chatFirstDeltaLogged = false
+            diagnosticsLog.record(
+                "ChatPerf",
+                "send session=${liveState.value.sessionUri} outcome=${sendResult.outcome} " +
+                    "steering=$sendAsSteering attachments=${attachments.size}"
             )
             if (attachments.isNotEmpty()) {
                 _uiState.update { it.copy(pendingImages = emptyList()) }
@@ -2420,6 +2465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // onAppBackgrounded and ACTION_SCREEN_OFF usually arrive together; handle the pair once.
         if (!isScreenInteractive && (ahpSuspendedForScreenOff || screenOffSuspendJob?.isActive == true)) return
         Log.i(CONN_LOG_TAG, "screen off")
+        diagnosticsLog.record("Lifecycle", "screen off phase=${liveState.value.phase}")
         isScreenInteractive = false
         screenOffSuspendJob?.cancel()
         screenOffSuspendJob = viewModelScope.launch {
@@ -2434,7 +2480,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onScreenTurnedOn() {
-        Log.i(CONN_LOG_TAG, "screen on (ahpSuspended=$ahpSuspendedForScreenOff)")
+        val msg = "screen on (ahpSuspended=$ahpSuspendedForScreenOff)"
+        Log.i(CONN_LOG_TAG, msg)
+        diagnosticsLog.record("Lifecycle", msg)
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
         // Without a secure lock screen ACTION_USER_PRESENT may never fire; resume immediately in that case.
@@ -2445,7 +2493,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onUserUnlockedDevice() {
-        Log.i(CONN_LOG_TAG, "user unlocked (ahpSuspended=$ahpSuspendedForScreenOff)")
+        val msg = "user unlocked (ahpSuspended=$ahpSuspendedForScreenOff)"
+        Log.i(CONN_LOG_TAG, msg)
+        diagnosticsLog.record("Lifecycle", msg)
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
         val token = tokenStore.token

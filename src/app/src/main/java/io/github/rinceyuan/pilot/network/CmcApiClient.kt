@@ -66,7 +66,8 @@ data class ActiveTasksSummary(
 
 class CmcApiClient(
     private val http: OkHttpClient,
-    private val json: Json = Json { ignoreUnknownKeys = true }
+    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val onDiagEvent: ((tag: String, message: String) -> Unit)? = null
 ) {
     private val emptyJsonBody = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
 
@@ -79,12 +80,16 @@ class CmcApiClient(
     private suspend fun executeJson(req: Request): String = withContext(Dispatchers.IO) {
         val isIdempotentGet = req.method.equals("GET", ignoreCase = true)
         val retryDelaysMs = if (isIdempotentGet) GET_RETRY_DELAYS_MS else emptyList()
+        val path = req.url.encodedPath
         var lastIoError: java.io.IOException? = null
         for (attempt in 0..retryDelaysMs.size) {
+            val startedAtMs = System.currentTimeMillis()
             try {
                 return@withContext http.newCall(req).execute().use { resp ->
+                    val elapsedMs = System.currentTimeMillis() - startedAtMs
                     val raw = resp.body.string()
                     if (!resp.isSuccessful) {
+                        onDiagEvent?.invoke("NetDiag", "rest fail ${req.method} $path http=${resp.code} ms=$elapsedMs attempt=${attempt + 1}")
                         val prefix = when (resp.code) {
                             401 -> "GitHub 登录凭据已失效 (HTTP 401)，请退出重新登录"
                             403 -> "GitHub 权限不足或被企业策略拒绝 (HTTP 403)"
@@ -92,14 +97,21 @@ class CmcApiClient(
                         }
                         throw IllegalStateException("$prefix: ${raw.take(200)}")
                     }
+                    if (attempt > 0 || elapsedMs >= 1000L) {
+                        onDiagEvent?.invoke("NetDiag", "rest ok ${req.method} $path http=${resp.code} ms=$elapsedMs attempt=${attempt + 1}")
+                    }
                     raw
                 }
             } catch (e: java.io.IOException) {
+                val elapsedMs = System.currentTimeMillis() - startedAtMs
                 lastIoError = e
                 if (attempt >= retryDelaysMs.size || !isTransientRetryableIoException(e)) {
+                    onDiagEvent?.invoke("NetDiag", "rest ioFail ${req.method} $path ms=$elapsedMs attempt=${attempt + 1} err=${e.javaClass.simpleName}: ${e.message}")
                     throw e
                 }
-                kotlinx.coroutines.delay(retryDelaysMs[attempt])
+                val delayMs = retryDelaysMs[attempt]
+                onDiagEvent?.invoke("NetDiag", "rest retry ${req.method} $path ms=$elapsedMs attempt=${attempt + 1} nextIn=${delayMs}ms err=${e.javaClass.simpleName}: ${e.message}")
+                kotlinx.coroutines.delay(delayMs)
             }
         }
         throw lastIoError ?: java.io.IOException("Request failed")
