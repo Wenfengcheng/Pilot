@@ -131,14 +131,15 @@ internal fun SessionCreditsAndTiersSection(
 }
 
 internal fun formatPremiumQuota(q: io.github.rinceyuan.pilot.data.PremiumQuota): String = buildString {
-    append("Premium 请求：")
+    append(if (q.tokenBased) "账号 AI 点数额度：" else "Premium 请求：")
     if (q.unlimited) {
         append("不限量")
         return@buildString
     }
     append("剩余 ")
     val pct = q.percentRemaining?.let { String.format(Locale.US, "%.0f%%", it) }
-    val counts = if (q.remaining != null && (q.entitlement ?: 0.0) > 0.0) {
+    // Token-based quantities are in an internal credit unit; the percentage is what is meaningful there.
+    val counts = if (q.tokenBased && pct != null) null else if (q.remaining != null && (q.entitlement ?: 0.0) > 0.0) {
         "${q.remaining.toLong()}/${q.entitlement!!.toLong()}"
     } else q.remaining?.toLong()?.toString()
     append(listOfNotNull(pct, counts?.let { if (pct != null) "（$it）" else it }).joinToString(""))

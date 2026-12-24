@@ -161,14 +161,20 @@ internal object AhpExtrasParser {
         fun num(vararg keys: String) = keys.firstNotNullOfOrNull { (premium[it] as? JsonPrimitive)?.doubleOrNull }
         fun str(obj: JsonObject, vararg keys: String) =
             keys.firstNotNullOfOrNull { (obj[it] as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
-        val unlimited = (premium["unlimited"] as? JsonPrimitive)?.booleanOrNull == true ||
+        fun flag(key: String) = (premium[key] as? JsonPrimitive)?.booleanOrNull == true
+        val unlimited = flag("unlimited") || flag("isUnlimitedEntitlement") ||
             (root["premium_interactions_unlimited"] as? JsonPrimitive)?.booleanOrNull == true
+        val entitlement = num("entitlement", "entitlementRequests")
+        // CLI 1.0.129: {snapshots:{premium_interactions:{entitlementRequests, usedRequests, remainingPercentage, ...}}}
+        val remaining = num("remaining", "quota_remaining", "quotaRemaining")
+            ?: num("usedRequests")?.let { used -> entitlement?.let { (it - used).coerceAtLeast(0.0) } }
         val quota = io.github.rinceyuan.pilot.data.PremiumQuota(
-            percentRemaining = num("percent_remaining", "percentRemaining"),
-            remaining = num("remaining", "quota_remaining", "quotaRemaining"),
-            entitlement = num("entitlement"),
+            percentRemaining = num("percent_remaining", "percentRemaining", "remainingPercentage"),
+            remaining = remaining,
+            entitlement = entitlement,
             unlimited = unlimited,
-            overageCount = num("overage_count", "overageCount"),
+            overageCount = num("overage_count", "overageCount", "overage"),
+            tokenBased = flag("tokenBasedBilling") || flag("token_based_billing"),
             resetAt = str(premium, "quota_reset_at", "quotaResetAt", "reset_date")
                 ?: str(root, "quota_reset_date", "quotaResetDate", "quota_reset_at", "quotaResetAt")
         )

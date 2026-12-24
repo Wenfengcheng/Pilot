@@ -210,6 +210,18 @@ class HostExtrasParsingTest {
             io.github.rinceyuan.pilot.ui.chat.formatPremiumQuota(snake)
         )
 
+        // Shape returned by CLI 1.0.129 for a token-based-billing account.
+        val cli = AhpExtrasParser.parseSessionQuota(
+            obj(
+                """{"planTier":"enterprise","snapshots":{"premium_interactions":{"entitlementRequests":1000000.0,
+                "hasQuota":true,"isUnlimitedEntitlement":false,"overage":0.0,"remainingPercentage":58.1,
+                "tokenBasedBilling":true,"usedRequests":419000.0}}}"""
+            )
+        )!!
+        assertEquals(58.1, cli.percentRemaining!!, 0.0)
+        assertEquals(581000.0, cli.remaining!!, 0.0)
+        assertEquals("账号 AI 点数额度：剩余 58%", io.github.rinceyuan.pilot.ui.chat.formatPremiumQuota(cli))
+
         val camel = AhpExtrasParser.parseSessionQuota(
             obj("""{"quotaSnapshots":{"premiumInteractions":{"percentRemaining":5,"unlimited":false}}}""")
         )!!

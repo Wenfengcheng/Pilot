@@ -16,7 +16,9 @@ data class PremiumQuota(
     val entitlement: Double? = null,
     val unlimited: Boolean = false,
     val overageCount: Double? = null,
-    val resetAt: String? = null
+    val resetAt: String? = null,
+    /** Token-based billing: the quota is AI credits rather than a premium-request count. */
+    val tokenBased: Boolean = false
 )
 
 /** A turn this client started directly; kept briefly so a credential-binding failure can be resent once. */
