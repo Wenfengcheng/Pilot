@@ -231,6 +231,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var networkChangeJob: Job? = null
     private var screenOffSuspendJob: Job? = null
     private var autoReconnectAttempts = 0
+    /** Start of the current live connection (0 = none); a drop after a stable connection refreshes the retry budget. */
+    private var liveConnectedSinceMs = 0L
     private var lastBackgroundedAtMs = 0L
     private var activeNetworkHandle: Long? = null
     private var networkCallbackRegistered = false
@@ -304,6 +306,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hydratedCloudLookupAtMs = mutableMapOf<String, Long>()
     private var lastCloudSessions: List<SessionSummary> = emptyList()
     private val lastHostDiscoveryAtMs = mutableMapOf<String, Long>()
+    /** In-flight discovery probe per host: a refresh landing mid-probe must not open a second handshake. */
+    private val hostDiscoveryJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     @Volatile
     private var lastDashboardRefreshAtMs = 0L
     private val attentionLock = Any()
@@ -725,6 +729,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     autoReconnectJob?.cancel()
                     probeJob?.cancel()
                     autoReconnectAttempts = 0
+                    liveConnectedSinceMs = 0L
                     CopilotIslandService.stop(getApplication())
                     return@collect
                 }
@@ -736,7 +741,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 when (live.phase) {
                     ConnectionPhase.CONNECTED -> {
-                        autoReconnectAttempts = 0
+                        // The retry budget is refreshed only once the connection proved stable (see
+                        // maybeScheduleAutoReconnect); resetting here would let a socket that drops right after
+                        // every attach retry at the shortest delay forever.
+                        if (liveConnectedSinceMs == 0L) liveConnectedSinceMs = System.currentTimeMillis()
                         autoReconnectJob?.cancel()
                         // Sync "seen" back to the host so the PC / other clients stop flagging it unread
                         val lastTurn = live.turns.lastOrNull()
@@ -748,13 +756,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     ConnectionPhase.ERROR, ConnectionPhase.DISCONNECTED -> {
+                        if (liveConnectedSinceMs > 0L) {
+                            if (System.currentTimeMillis() - liveConnectedSinceMs >= STABLE_CONNECTION_MS) autoReconnectAttempts = 0
+                            liveConnectedSinceMs = 0L
+                        }
                         // openSession switches to CHAT before launching its attach job; the stale phase seen in
                         // that window belongs to the previous connection and must not burn a retry.
                         if (!isOpeningSession && attachJob?.isActive != true) {
                             maybeScheduleAutoReconnect(activeSession, live.errorMessage)
                         }
                     }
-                    else -> Unit
+                    else -> liveConnectedSinceMs = 0L
                 }
 
                 val activeTool = live.turns.lastOrNull()?.parts
@@ -1086,6 +1098,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hydratedCloudLookupAtMs.clear()
         lastCloudSessions = emptyList()
         lastHostDiscoveryAtMs.clear()
+        hostDiscoveryJobs.values.forEach { it.cancel() }
+        hostDiscoveryJobs.clear()
         synchronized(attentionLock) {
             lastObservedSessionStates.clear()
         }
@@ -1286,10 +1300,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Throttle host `listSessions` probes (30s cooldown; skip silent TaskFeed refreshes while in chat)
                 val now = System.currentTimeMillis()
-                // Host discovery opens one AHP WebSocket per online host; never do that while the screen is off.
+                // Host discovery opens one AHP WebSocket per online host; never do that while the screen is off
+                // or the app is in the background (TaskFeed events keep refreshing the list behind other apps).
                 val allowDiscovery = (forceHostDiscovery || _uiState.value.screen == AppScreen.SESSIONS) &&
-                    checkScreenInteractive()
-                if (_uiState.value.screen == AppScreen.SESSIONS && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
+                    isAppInForeground && checkScreenInteractive()
+                if (_uiState.value.screen == AppScreen.SESSIONS && isAppInForeground && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
                     maybePrewarmHostConnection(token, onlineLocalHosts)
                 }
                 val discoveryJobs = mutableListOf<Job>()
@@ -1302,6 +1317,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     var probeIndex = 0
                     for (host in orderedHosts) {
+                        hostDiscoveryJobs[host.id]?.takeIf { it.isActive }?.let { inFlight ->
+                            Log.d(CONN_LOG_TAG, "host discovery skip ${host.id} (probe in flight)")
+                            discoveryJobs += inFlight
+                            continue
+                        }
                         val lastAt = lastHostDiscoveryAtMs[host.id] ?: 0L
                         val hasCache = discoveredHostSessions.containsKey(host.id)
                         // Each probe is a full tunnel + WebSocket + HPKE handshake; host online events and
@@ -1316,7 +1336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         lastHostDiscoveryAtMs[host.id] = now
                         val staggerIndex = probeIndex++
-                        discoveryJobs += viewModelScope.launch {
+                        val hostProbe = viewModelScope.launch {
                             if (staggerIndex > 0 && !forceHostDiscovery) {
                                 delay(staggerIndex * HOST_DISCOVERY_STAGGER_MS)
                                 // A session the user just opened gets its handshake through first.
@@ -1373,6 +1393,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
+                        hostDiscoveryJobs[host.id] = hostProbe
+                        hostProbe.invokeOnCompletion { hostDiscoveryJobs.remove(host.id, hostProbe) }
+                        discoveryJobs += hostProbe
                     }
                 }
                 if (targetDeepLinkId != null && pendingDeepLinkSessionId == targetDeepLinkId) {
@@ -1944,7 +1967,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun maybePrewarmHostConnection(token: String, onlineLocalHosts: List<EnvironmentInfo>) {
-        if (_uiState.value.isNetworkOffline || ahpSuspendedForScreenOff || !checkScreenInteractive()) return
+        if (_uiState.value.isNetworkOffline || ahpSuspendedForScreenOff || !isAppInForeground || !checkScreenInteractive()) return
         if (_uiState.value.screen != AppScreen.SESSIONS) return
         if (attachJob?.isActive == true || prewarmJob?.isActive == true) return
         val preferredHostId = _uiState.value.selectedHostFilterId
@@ -3009,6 +3032,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L
+        private const val STABLE_CONNECTION_MS = 30_000L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
     }
 }
