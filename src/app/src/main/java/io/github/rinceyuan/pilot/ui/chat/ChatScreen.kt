@@ -77,7 +77,9 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.LaptopMac
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
@@ -1249,6 +1251,58 @@ fun ChatScreen(
                                 }
                             }
                         }
+                        val voiceController = rememberVoicePromptController(
+                            currentInputText = inputText,
+                            onInputTextChange = onInputTextChange
+                        )
+                        val slashSuggestions = remember(inputText, canEditInput) {
+                            if (canEditInput) filterSlashCommands(inputText) else emptyList()
+                        }
+                        if (slashSuggestions.isNotEmpty()) {
+                            SlashCommandPanel(
+                                commands = slashSuggestions,
+                                onSelect = { item ->
+                                    when (item.action) {
+                                        SlashCommandAction.OPEN_DIFF -> {
+                                            onInputTextChange("")
+                                            onOpenChangeset()
+                                            showChangesetSheet = true
+                                        }
+                                        SlashCommandAction.OPEN_MODEL -> {
+                                            onInputTextChange("")
+                                            showModelSheet = true
+                                        }
+                                        SlashCommandAction.INSERT_PROMPT -> {
+                                            onInputTextChange(item.promptTemplate)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        val voiceHint = voiceController.statusHint
+                        if (!voiceHint.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (voiceController.isListening) Icons.Default.GraphicEq else Icons.Default.Mic,
+                                    contentDescription = null,
+                                    tint = if (voiceController.isListening) GhColors.Red else GhColors.Primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = voiceHint,
+                                    fontSize = 11.sp,
+                                    color = if (voiceController.isListening) GhColors.Red else GhColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         val hasPayloadToSend = inputText.isNotBlank() || pendingImages.isNotEmpty()
                         Row(
                             modifier = Modifier
@@ -1286,6 +1340,20 @@ fun ChatScreen(
                                         color = GhColors.TextSecondary
                                     )
                                 },
+                                trailingIcon = if (inputText.isEmpty() && canEditInput) {
+                                    {
+                                        Text(
+                                            text = "/",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = GhColors.Primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onInputTextChange("/") }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else null,
                                 maxLines = 5,
                                 shape = RoundedCornerShape(16.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -1299,7 +1367,23 @@ fun ChatScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(8.dp))
-                            if (canSend && hasActiveTurn && !hasPayloadToSend) {
+                            if (voiceController.isListening) {
+                                IconButton(
+                                    onClick = voiceController.toggleListening,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(
+                                            color = GhColors.Red,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.GraphicEq,
+                                        contentDescription = "停止语音输入",
+                                        tint = GhColors.TextPrimary
+                                    )
+                                }
+                            } else if (canSend && hasActiveTurn && !hasPayloadToSend) {
                                 IconButton(
                                     onClick = hapticCancelTurn,
                                     modifier = Modifier
@@ -1313,6 +1397,22 @@ fun ChatScreen(
                                         imageVector = Icons.Default.Stop,
                                         contentDescription = "中断当前生成",
                                         tint = GhColors.TextPrimary
+                                    )
+                                }
+                            } else if (!hasPayloadToSend && canEditInput) {
+                                IconButton(
+                                    onClick = voiceController.toggleListening,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(
+                                            color = GhColors.SurfaceVariant,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = "语音输入",
+                                        tint = GhColors.Primary
                                     )
                                 }
                             } else {
@@ -1336,6 +1436,7 @@ fun ChatScreen(
                                 }
                                 IconButton(
                                     onClick = {
+                                        voiceController.stopListening()
                                         val toSend = inputText.trim()
                                         if (hasPayloadToSend && hapticSendReply(toSend, hasActiveTurn && sendAsSteering)) {
                                             onInputTextChange("")
