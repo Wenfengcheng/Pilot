@@ -1512,9 +1512,11 @@ private fun CreateSessionDialog(
                             label = { Text("新建 git worktree", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
                         )
                     }
-                    if (isLoadingBranches || branchOptions.isNotEmpty()) {
+                    if (useWorktree) {
+                        Text("将基于该目录当前分支新建 worktree，不影响原目录", fontSize = 11.sp, color = GhColors.TextSecondary)
+                    } else if (isLoadingBranches || branchOptions.isNotEmpty()) {
                         Text(
-                            text = if (useWorktree) "worktree 基于分支" else "检出分支（切换该目录的 HEAD）",
+                            text = "检出分支（会切换该目录的 HEAD）",
                             style = MaterialTheme.typography.labelMedium,
                             color = GhColors.TextSecondary
                         )
@@ -1527,7 +1529,7 @@ private fun CreateSessionDialog(
                             FilterChip(
                                 selected = checkoutBranch == null,
                                 onClick = { checkoutBranch = null },
-                                label = { Text(if (useWorktree) "当前分支" else "不切换", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                                label = { Text("不切换", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
                             )
                             if (isLoadingBranches) {
                                 LowPowerSpinner(modifier = Modifier.size(14.dp).align(Alignment.CenterVertically), strokeWidth = 2.dp, color = GhColors.Primary)
@@ -1682,7 +1684,8 @@ private fun CreateSessionDialog(
                         selectedContextTier,
                         io.github.rinceyuan.pilot.data.CreateSessionExtras(
                             target = if (useWorktree && dir.isNotBlank()) "worktree" else "workspace",
-                            checkoutBranch = checkoutBranch.takeIf { dir.isNotBlank() },
+                            // checkoutBranch switches the existing checkout's HEAD, so never combine it with a worktree.
+                            checkoutBranch = checkoutBranch.takeIf { dir.isNotBlank() && !useWorktree },
                             imageGeneration = imageGeneration
                         )
                     )

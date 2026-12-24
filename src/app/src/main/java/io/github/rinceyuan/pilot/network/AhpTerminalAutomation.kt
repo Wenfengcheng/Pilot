@@ -71,6 +71,11 @@ suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "") {
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
     }
+    if (_state.value.terminalView.uri != uri) {
+        // Closed or switched while subscribing: drop the host-side subscription so output stops streaming.
+        if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+        return
+    }
     _state.update { s ->
         if (s.terminalView.uri != uri) return@update s
         res.fold(
@@ -130,6 +135,11 @@ suspend fun AhpSessionClient.openAutomations() {
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }, timeoutMs = 15_000).jsonObject
     }
+    if (!_state.value.automations.loading) {
+        // Sheet closed while subscribing (closeAutomations reset the state).
+        if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
+        return
+    }
     _state.update { s ->
         res.fold(
             onSuccess = { r ->
@@ -143,9 +153,11 @@ suspend fun AhpSessionClient.openAutomations() {
 }
 
 fun AhpSessionClient.closeAutomations() {
-    if (!_state.value.automations.subscribed) return
-    runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
-    _state.update { it.copy(automations = AutomationsState()) }
+    val current = _state.value.automations
+    if (current.subscribed) {
+        runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
+    }
+    if (current.subscribed || current.loading) _state.update { it.copy(automations = AutomationsState()) }
 }
 
 suspend fun AhpSessionClient.runAutomationNow(automationUri: String) {

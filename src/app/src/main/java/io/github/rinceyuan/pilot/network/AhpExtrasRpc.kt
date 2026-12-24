@@ -64,6 +64,8 @@ fun AhpSessionClient.selectAutoTier(tierId: String?) {
  * PC and other clients stop flagging output the user already saw on the phone.
  */
 fun AhpSessionClient.markCurrentSessionRead(): Boolean {
+    // Passive (read-only) connections get every dispatch rejected, which would surface as an error banner.
+    if (isPassiveConnection) return false
     val sessionUri = currentSessionUri ?: return false
     val chatUri = currentChatUri
     var ok = dispatchClientAction(sessionUri, "session/isReadChanged") { put("isRead", true) }

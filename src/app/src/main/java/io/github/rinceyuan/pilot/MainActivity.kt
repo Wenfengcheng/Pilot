@@ -255,7 +255,7 @@ class MainActivity : ComponentActivity() {
                             onRepairSandbox = vm::repairSandbox,
                             onForceDisposeTerminal = vm::forceDisposeTerminal,
                             onSetMcpServerRunning = vm::setMcpServerRunning,
-                            cloudSteerable = uiState.activeSessionSummary?.remoteSteerable == true && liveState.phase == io.github.rinceyuan.pilot.data.ConnectionPhase.READ_ONLY_HISTORY,
+                            cloudSteerable = uiState.activeSessionSummary?.let { it.remoteSteerable == true && !it.taskId.isNullOrBlank() } == true && liveState.phase == io.github.rinceyuan.pilot.data.ConnectionPhase.READ_ONLY_HISTORY,
                             onAbortCloudTask = vm::abortCloudTask,
                             onCreateCloudPullRequest = vm::createCloudTaskPullRequest,
                             onSelectAutoTier = vm::selectAutoTier,

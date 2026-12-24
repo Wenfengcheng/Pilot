@@ -52,9 +52,11 @@ internal fun SessionCreditsAndTiersSection(
                         color = GhColors.TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
-                    c.aiCreditsStatus?.takeIf { it.isNotBlank() && it != "null" }?.let {
-                        Text(it, fontSize = 11.sp, color = GhColors.TextSecondary)
-                    }
+                    when (c.aiCreditsStatus) {
+                        "partial" -> "部分统计"
+                        "unavailable" -> "暂不可用"
+                        else -> null
+                    }?.let { Text(it, fontSize = 11.sp, color = GhColors.TextSecondary) }
                 }
             }
             if (tiers.isNotEmpty()) {

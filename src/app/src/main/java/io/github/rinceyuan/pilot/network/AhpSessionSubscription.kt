@@ -1731,7 +1731,10 @@ internal fun buildCreateSessionConfig(
         }
     }
     if (extras.target == "worktree") put("target", "worktree")
-    extras.checkoutBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("checkoutBranch", it) }
+    // checkoutBranch switches the existing checkout's HEAD; it must not ride along with a fresh worktree.
+    if (extras.target != "worktree") {
+        extras.checkoutBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("checkoutBranch", it) }
+    }
     if (extras.imageGeneration) put("imageGeneration", true)
 }
 

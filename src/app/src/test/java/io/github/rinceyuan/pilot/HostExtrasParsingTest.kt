@@ -35,11 +35,18 @@ class HostExtrasParsingTest {
 
         val cfg = buildCreateSessionConfig(
             "interactive",
-            CreateSessionExtras(target = "worktree", checkoutBranch = "refs/heads/main", imageGeneration = true)
+            CreateSessionExtras(checkoutBranch = "refs/heads/main", imageGeneration = true)
         )
-        assertEquals("worktree", cfg["target"]?.jsonPrimitive?.content)
+        assertNull(cfg["target"])
         assertEquals("refs/heads/main", cfg["checkoutBranch"]?.jsonPrimitive?.content)
         assertEquals("true", cfg["imageGeneration"]?.jsonPrimitive?.content)
+
+        val worktree = buildCreateSessionConfig(
+            "interactive",
+            CreateSessionExtras(target = "worktree", checkoutBranch = "refs/heads/main")
+        )
+        assertEquals("worktree", worktree["target"]?.jsonPrimitive?.content)
+        assertNull(worktree["checkoutBranch"])
     }
 
     @Test
@@ -156,14 +163,15 @@ class HostExtrasParsingTest {
         val sessions = AhpParser.parseHostListSessions(
             obj(
                 """{"items":[
-                {"resource":"ahp-session:/a","title":"busy+read","status":34},
-                {"resource":"ahp-session:/b","title":"idle unread","status":1}]}"""
+                {"resource":"ahp-session:/a","title":"busy+read","status":40},
+                {"resource":"ahp-session:/b","title":"idle unread","status":1},
+                {"resource":"ahp-session:/c","title":"waiting for input","status":24},
+                {"resource":"ahp-session:/d","title":"errored","status":2}]}"""
             ),
             env
         )
-        assertEquals("in_progress", sessions[0].state)
+        assertEquals(listOf("in_progress", "idle", "in_progress", "idle"), sessions.map { it.state })
         assertEquals(true, sessions[0].hostIsRead)
-        assertTrue(sessions[1].state != "in_progress")
         assertEquals(false, sessions[1].hostIsRead)
     }
 
