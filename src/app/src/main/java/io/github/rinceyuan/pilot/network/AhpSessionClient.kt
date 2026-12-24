@@ -1448,10 +1448,16 @@ class AhpSessionClient(
             )
             if (!isOurs) return
 
-            val friendlyReason = if (rejectionReason.contains("passive", ignoreCase = true)) {
-                "当前 Token 被企业远程控制策略限制为只读（passive），无法发送回复。请退出后改用电脑浏览器授权，或粘贴电脑端 gh auth token 登录。"
-            } else {
-                "宿主机拒绝了该操作: $rejectionReason"
+            val isAuthRequiredRejection =
+                rejectionReason.contains("not authorized", ignoreCase = true) ||
+                    rejectionReason.contains("authenticate with a valid credential", ignoreCase = true)
+            val friendlyReason = when {
+                rejectionReason.contains("passive", ignoreCase = true) ->
+                    "当前 Token 被企业远程控制策略限制为只读（passive），无法发送回复。请退出后改用电脑浏览器授权，或粘贴电脑端 gh auth token 登录。"
+                isAuthRequiredRejection ->
+                    "宿主机认证已过期，正在自动重新认证，完成后请重发…"
+                else ->
+                    "宿主机拒绝了该操作: $rejectionReason"
             }
             _state.update { s ->
                 s.copy(
@@ -1467,6 +1473,23 @@ class AhpSessionClient(
                     },
                     errorMessage = friendlyReason
                 )
+            }
+            if (isAuthRequiredRejection) {
+                onDiagEvent?.invoke("AhpPerf", "action rejected (auth required): $rejectionReason -> auto re-auth")
+                backfillScope.launch {
+                    val ok = tryReAuthenticateOn32007()
+                    if (ok) {
+                        _state.update { s ->
+                            if (s.errorMessage == friendlyReason) s.copy(errorMessage = null) else s
+                        }
+                    } else {
+                        _state.update { s ->
+                            if (s.errorMessage == friendlyReason) {
+                                s.copy(errorMessage = "宿主机认证已失效，请点击「重连」恢复。")
+                            } else s
+                        }
+                    }
+                }
             }
             return
         }
