@@ -111,6 +111,13 @@ class AhpSessionClient(
     internal val pendingAcks = ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
     internal val dispatchedSeqs = ConcurrentHashMap.newKeySet<Long>()
 
+    /** Terminal/automation actions received while their subscribe snapshot is still in flight (serverSeq to action). */
+    internal val pendingExtraActions = ConcurrentHashMap<String, MutableList<Pair<Long?, JsonObject>>>()
+
+    /** Terminal (uri to title) / automation catalogue the open UI sheet wants; re-subscribed after a reconnect. */
+    @Volatile internal var wantedTerminal: Pair<String, String>? = null
+    @Volatile internal var automationsWanted = false
+
     @Volatile
     internal var webSocket: WebSocket? = null
 
@@ -1503,7 +1510,7 @@ class AhpSessionClient(
             trackedClientSeqs = dispatchedSeqs
         )
 
-        if (handleExtraChannelAction(channel, action)) return
+        if (handleExtraChannelAction(channel, action, params["serverSeq"]?.jsonPrimitive?.longOrNull)) return
 
         val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (actionType in setOf(

@@ -18,6 +18,8 @@ import kotlinx.serialization.json.jsonObject
  *   adb shell am broadcast -a io.github.rinceyuan.pilot.DEBUG_RPC --es method getSessionUsage \
  *       --es params '{"channel":"$SESSION"}' [--ez notify true]
  *
+ * `--es method pilot/dropSocket` cancels the WebSocket locally to simulate a network drop.
+ *
  * `$SESSION` / `$CHAT` expand to the current subscription. Results and errors go to logcat tag
  * `PilotProbe` (and therefore to the persistent debug log). Senders must hold `android.permission.DUMP`
  * (granted to the adb shell only), so other apps cannot reach the host through this receiver.
@@ -51,6 +53,11 @@ internal object DebugRpcProbe {
     }
 
     private suspend fun run(client: AhpSessionClient, method: String, raw: String, notify: Boolean, timeoutMs: Long) {
+        if (method == "pilot/dropSocket") {
+            // Simulates a network drop (socket failure) to exercise the reconnect paths.
+            Log.i(TAG, "<< $method cancelled=${client.webSocket?.let { it.cancel(); true } ?: false}")
+            return
+        }
         val expanded = raw
             .replace("\$SESSION", client.currentSessionUri.orEmpty())
             .replace("\$CHAT", client.currentChatUri.orEmpty())

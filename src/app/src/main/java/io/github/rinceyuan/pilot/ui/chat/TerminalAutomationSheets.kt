@@ -201,7 +201,8 @@ private fun TerminalView(
     LaunchedEffect(scroll.isScrollInProgress) {
         if (!scroll.isScrollInProgress) followBottom = scroll.value >= scroll.maxValue - 24
     }
-    LaunchedEffect(display.length) {
+    // Keyed on the text itself: once the 60k window is full, a new chunk can leave its length unchanged.
+    LaunchedEffect(display) {
         if (followBottom) scroll.scrollTo(scroll.maxValue)
     }
 

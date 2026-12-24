@@ -1224,8 +1224,13 @@ private fun CreateSessionDialog(
         extras: io.github.rinceyuan.pilot.data.CreateSessionExtras
     ) -> Unit
 ) {
-    var selectedHostId by remember(onlineHosts, initialHostId) {
+    var selectedHostId by remember {
         mutableStateOf(initialHostId ?: onlineHosts.firstOrNull()?.id)
+    }
+    LaunchedEffect(onlineHosts) {
+        if (onlineHosts.none { it.id == selectedHostId }) {
+            selectedHostId = onlineHosts.firstOrNull()?.id
+        }
     }
     val hostRecentDirs = remember(selectedHostId, recentDirectoriesForHost) {
         recentDirectoriesForHost(selectedHostId)
@@ -1262,7 +1267,13 @@ private fun CreateSessionDialog(
         onLoadBranches(selectedHostId, dir.trim())
     }
 
+    var dirHostId by remember { mutableStateOf(selectedHostId) }
     LaunchedEffect(selectedHostId) {
+        if (selectedHostId != dirHostId) {
+            // initialDir belongs to the previously selected host; don't carry it to another machine.
+            dirHostId = selectedHostId
+            dir = hostRecentDirs.firstOrNull()?.let(::normalizeRemotePath).orEmpty()
+        }
         onClearDirectory()
         onLoadProjects(selectedHostId)
         if (showBrowser && dir.isNotBlank()) {
@@ -1384,8 +1395,9 @@ private fun CreateSessionDialog(
                                 onClearDirectory()
                             } else {
                                 showBrowser = true
+                                val hostDefault = if (selectedHostId == initialHostId) initialDir else ""
                                 val target = dir.ifBlank {
-                                    initialDir.ifBlank {
+                                    hostDefault.ifBlank {
                                         hostRecentDirs.firstOrNull()
                                             ?: remoteProjects.firstOrNull()?.path
                                             ?: "C:\\"

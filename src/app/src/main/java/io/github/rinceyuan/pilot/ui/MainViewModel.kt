@@ -614,6 +614,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // reconnect only restores root/session/chat; terminal and automation channels must be re-subscribed.
+        viewModelScope.launch {
+            ahpClient.state
+                .map { it.phase == ConnectionPhase.CONNECTED }
+                .distinctUntilChanged()
+                .collect { connected ->
+                    if (connected) runCatching { ahpClient.resubscribeExtraChannels() }
+                }
+        }
+
         // Observe combined UI + live state for:
         // 1. Syncing real AHP session titles back into the session list cache
         // 2. Automatic backoff reconnect on transient Broken pipe / socket drops

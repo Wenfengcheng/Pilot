@@ -16,6 +16,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -30,7 +31,7 @@ const val AUTOMATIONS_CHANNEL = "ahp-automations://"
 private const val MAX_TERMINAL_CHARS = 200_000
 
 /** Routes actions for terminal / automation channels. Returns true when the action was consumed. */
-internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: JsonObject): Boolean {
+internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: JsonObject, serverSeq: Long? = null): Boolean {
     val type = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
     if (io.github.rinceyuan.pilot.BuildConfig.DEBUG &&
         (channel.startsWith("ahp-terminal:") || channel.startsWith("ahp-automation") || type == "root/terminalsChanged")
@@ -39,6 +40,9 @@ internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: 
         val detail = if (channel.startsWith("ahp-terminal:")) "" else " ${action.toString().take(200)}"
         android.util.Log.d("AhpExtras", "action[$type] channel=$channel$detail")
     }
+    if ((channel.startsWith("ahp-terminal:") || channel == AUTOMATIONS_CHANNEL) && bufferWhileSubscribing(channel, serverSeq, action)) {
+        return true
+    }
     when {
         type == "root/terminalsChanged" -> {
             val terminals = AhpTerminalParser.parseTerminalList(action["terminals"] as? JsonArray)
@@ -46,24 +50,7 @@ internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: 
             return true
         }
         channel.startsWith("ahp-terminal:") -> {
-            _state.update { s ->
-                if (s.terminalView.uri != channel) s
-                else s.copy(terminalView = AhpTerminalParser.reduceTerminal(s.terminalView, action))
-            }
-            val view = _state.value.terminalView
-            if (type == "terminal/data" && view.uri == channel && view.canInput) {
-                val queries = AhpTerminalParser.cursorQueryCount(action["data"]?.jsonPrimitive?.contentOrNull.orEmpty())
-                repeat(queries) { answerCursorQuery(channel) }
-            }
-            if (type == "terminal/titleChanged" && view.uri == channel && view.pendingCmdCwd != null) {
-                val title = action["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (view.canInput && title.endsWith("cmd.exe", ignoreCase = true)) {
-                    dispatchClientAction(channel, "terminal/input") { put("data", "cd /d \"${view.pendingCmdCwd}\"\r") }
-                }
-                _state.update { s ->
-                    if (s.terminalView.uri == channel) s.copy(terminalView = s.terminalView.copy(pendingCmdCwd = null)) else s
-                }
-            }
+            applyTerminalAction(channel, action)
             return true
         }
         channel == AUTOMATIONS_CHANNEL -> {
@@ -73,6 +60,58 @@ internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: 
         channel.startsWith("ahp-automation-run:") || channel.startsWith("ahp-resource-watch:") -> return true
     }
     return false
+}
+
+private fun AhpSessionClient.applyTerminalAction(channel: String, action: JsonObject) {
+    val type = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    _state.update { s ->
+        if (s.terminalView.uri != channel) s
+        else s.copy(terminalView = AhpTerminalParser.reduceTerminal(s.terminalView, action))
+    }
+    val view = _state.value.terminalView
+    if (type == "terminal/data" && view.uri == channel && view.canInput) {
+        val queries = AhpTerminalParser.cursorQueryCount(action["data"]?.jsonPrimitive?.contentOrNull.orEmpty())
+        repeat(queries) { answerCursorQuery(channel) }
+    }
+    if (type == "terminal/titleChanged" && view.uri == channel && view.pendingCmdCwd != null) {
+        val title = action["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (view.canInput && title.endsWith("cmd.exe", ignoreCase = true)) {
+            dispatchClientAction(channel, "terminal/input") { put("data", "cd /d \"${view.pendingCmdCwd}\"\r") }
+        }
+        _state.update { s ->
+            if (s.terminalView.uri == channel) s.copy(terminalView = s.terminalView.copy(pendingCmdCwd = null)) else s
+        }
+    }
+}
+
+/*
+ * `subscribe` completes on the socket thread, which keeps delivering frames before the caller applies the
+ * snapshot. Actions for a channel whose snapshot is in flight are held here and replayed on top of it.
+ */
+private fun AhpSessionClient.bufferWhileSubscribing(channel: String, serverSeq: Long?, action: JsonObject): Boolean {
+    val buffer = pendingExtraActions[channel] ?: return false
+    synchronized(buffer) {
+        if (pendingExtraActions[channel] !== buffer) return false
+        buffer.add(serverSeq to action)
+        return true
+    }
+}
+
+/** Stops buffering [channel] and replays, in arrival order, the actions newer than the snapshot's [fromSeq]. */
+private fun AhpSessionClient.flushBufferedActions(channel: String, fromSeq: Long?, apply: (JsonObject) -> Unit) {
+    val buffer = pendingExtraActions[channel] ?: return
+    synchronized(buffer) {
+        for ((seq, action) in buffer) {
+            if (fromSeq == null || seq == null || seq > fromSeq) apply(action)
+        }
+        pendingExtraActions.remove(channel, buffer)
+    }
+}
+
+/** Re-subscribes the terminal / automation channels an open sheet still shows (reconnect drops them). */
+suspend fun AhpSessionClient.resubscribeExtraChannels() {
+    wantedTerminal?.let { (uri, title) -> openTerminal(uri, title) }
+    if (automationsWanted) openAutomations()
 }
 
 /** Re-reads the host terminal catalogue from the root snapshot. */
@@ -88,12 +127,15 @@ suspend fun AhpSessionClient.refreshHostTerminals() {
 suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendingCmdCwd: String? = null) {
     val previous = _state.value.terminalView.uri
     if (previous != null && previous != uri) closeTerminal()
+    wantedTerminal = uri to title
     val selfId = currentClientId
     _state.update { it.copy(terminalView = TerminalViewState(uri = uri, title = title, selfClientId = selfId, pendingCmdCwd = pendingCmdCwd)) }
+    pendingExtraActions[uri] = mutableListOf()
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
     }
     if (_state.value.terminalView.uri != uri) {
+        pendingExtraActions.remove(uri)
         // Closed or switched while subscribing: drop the host-side subscription so output stops streaming.
         if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
         return
@@ -109,11 +151,20 @@ suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendi
             onFailure = { e -> s.copy(terminalView = s.terminalView.copy(error = e.message ?: "无法订阅终端")) }
         )
     }
-    // A shell still blocked on its startup cursor query (nothing printed after it) needs the reply now.
-    val view = _state.value.terminalView
-    if (view.uri == uri && view.running && view.canInput && AhpTerminalParser.awaitsCursorReply(view.output)) {
-        answerCursorQuery(uri)
+    if (res.isFailure) {
+        pendingExtraActions.remove(uri)
+        return
     }
+    val view = _state.value.terminalView
+    // A shell still blocked on its startup cursor query (nothing printed after it) needs the reply now.
+    var awaitingReply = view.uri == uri && view.running && view.canInput && AhpTerminalParser.awaitsCursorReply(view.output)
+    val fromSeq = (res.getOrNull()?.get("snapshot") as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull
+    flushBufferedActions(uri, fromSeq) { action ->
+        // Replayed output either already answers its own queries or shows the shell moved past the old one.
+        if (action["type"]?.jsonPrimitive?.contentOrNull == "terminal/data") awaitingReply = false
+        applyTerminalAction(uri, action)
+    }
+    if (awaitingReply) answerCursorQuery(uri)
 }
 
 /** Moves a terminal owned by another (e.g. stale) client to this client so it accepts our input. */
@@ -145,7 +196,9 @@ private fun AhpSessionClient.answerCursorQuery(channel: String) {
 }
 
 fun AhpSessionClient.closeTerminal() {
+    wantedTerminal = null
     val uri = _state.value.terminalView.uri ?: return
+    pendingExtraActions.remove(uri)
     runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
     _state.update { it.copy(terminalView = TerminalViewState()) }
 }
@@ -201,12 +254,15 @@ suspend fun AhpSessionClient.disposeTerminal(uri: String) {
 // --- Automations ---
 
 suspend fun AhpSessionClient.openAutomations() {
+    automationsWanted = true
     _state.update { it.copy(automations = it.automations.copy(loading = true, error = null)) }
+    pendingExtraActions[AUTOMATIONS_CHANNEL] = mutableListOf()
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }, timeoutMs = 15_000).jsonObject
     }
-    if (!_state.value.automations.loading) {
-        // Sheet closed while subscribing (closeAutomations reset the state).
+    if (!automationsWanted) {
+        pendingExtraActions.remove(AUTOMATIONS_CHANNEL)
+        // Sheet closed while subscribing.
         if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
         return
     }
@@ -229,11 +285,22 @@ suspend fun AhpSessionClient.openAutomations() {
             }
         )
     }
+    val fromSeq = (res.getOrNull()?.get("snapshot") as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull
+    if (res.isSuccess) {
+        flushBufferedActions(AUTOMATIONS_CHANNEL, fromSeq) { action ->
+            _state.update { s -> s.copy(automations = AhpTerminalParser.reduceAutomations(s.automations, action)) }
+        }
+    } else {
+        pendingExtraActions.remove(AUTOMATIONS_CHANNEL)
+    }
 }
 
 fun AhpSessionClient.closeAutomations() {
+    val wasWanted = automationsWanted
+    automationsWanted = false
+    pendingExtraActions.remove(AUTOMATIONS_CHANNEL)
     val current = _state.value.automations
-    if (current.subscribed) {
+    if (current.subscribed || (wasWanted && !current.unsupported)) {
         runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
     }
     if (current.subscribed || current.loading) _state.update { it.copy(automations = AutomationsState()) }
