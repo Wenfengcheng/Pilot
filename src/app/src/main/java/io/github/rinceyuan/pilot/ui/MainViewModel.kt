@@ -243,7 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Cached session snapshots are only a fast-switch convenience; drop them when the system is
             // under memory pressure or the process is cached in the background.
             if (shouldDropSnapshotCacheOnTrim(level)) {
-                ahpClient.clearSessionSnapshotCache()
+                ahpClient.clearSessionSnapshotCache(clearDisk = false)
             }
         }
 
@@ -251,7 +251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         @Deprecated("Deprecated in Java")
         override fun onLowMemory() {
-            ahpClient.clearSessionSnapshotCache()
+            ahpClient.clearSessionSnapshotCache(clearDisk = false)
         }
     }
     private val liveTitleCache = mutableMapOf<String, String>()
@@ -347,6 +347,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         io.github.rinceyuan.pilot.data.DebugLogRecorder.startIfDebug(application)
+        ahpClient.snapshotDiskCache = io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache.create(application)
         // Connection diagnostics: record every phase / error / history-state transition and every toast,
         // so a reported "it showed an error" can be traced afterwards.
         viewModelScope.launch {

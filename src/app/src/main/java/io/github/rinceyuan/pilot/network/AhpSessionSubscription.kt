@@ -1113,7 +1113,7 @@ suspend fun AhpSessionClient.attachToSession(
     reloadFullHistory: Boolean = false
 ) {
     val previous = lastSubscription
-    val cachedBeforeUnsub = getCachedSessionSnapshot(sessionUri)
+    val cachedBeforeUnsub = loadCachedSessionSnapshot(sessionUri)
     val resumeChatUri = when {
         previous?.envId == env.id && previous.sessionUri == sessionUri -> previous.chatUri
         cachedBeforeUnsub?.canIncrementalReplayFor(env.id) == true -> cachedBeforeUnsub.chatUri
@@ -1157,7 +1157,7 @@ suspend fun AhpSessionClient.attachToSession(
 
     unsubscribeCurrent()
     val canHotSwitch = !forceReconnect && webSocket != null && connectedEnvId == env.id
-    val cachedTarget = getCachedSessionSnapshot(sessionUri)
+    val cachedTarget = loadCachedSessionSnapshot(sessionUri)
     val canTryHotIncremental = canHotSwitch && !reloadFullHistory && cachedTarget?.canIncrementalReplayFor(env.id) == true
     _state.update { prev ->
         val isSameSession = prev.sessionUri == sessionUri && prev.turns.isNotEmpty()

@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -204,6 +205,9 @@ class AhpSessionClient(
 
     @Volatile
     var onOversizedChatCleared: ((String) -> Unit)? = null
+
+    @Volatile
+    internal var snapshotDiskCache: io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache? = null
 
     fun seedOversizedChatUris(uris: Collection<String>) {
         uris.forEach { uri ->
@@ -630,6 +634,12 @@ class AhpSessionClient(
             sessionSnapshotCache[uri] = snapshot
             enforceSnapshotCacheByteBudget(sessionSnapshotCache, MAX_CACHED_SNAPSHOT_TOTAL_BYTES)
         }
+        val disk = snapshotDiskCache
+        if (disk != null && snapshot.turns.isNotEmpty()) {
+            backfillScope.launch {
+                disk.save(snapshot)
+            }
+        }
     }
 
     internal fun getCachedSessionSnapshot(sessionUri: String?): CachedSessionSnapshot? {
@@ -639,16 +649,44 @@ class AhpSessionClient(
         }
     }
 
+    internal suspend fun loadCachedSessionSnapshot(sessionUri: String?): CachedSessionSnapshot? {
+        if (sessionUri.isNullOrBlank()) return null
+        getCachedSessionSnapshot(sessionUri)?.let { return it }
+        val disk = snapshotDiskCache ?: return null
+        val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            disk.load(sessionUri)
+        } ?: return null
+        synchronized(sessionSnapshotCacheLock) {
+            sessionSnapshotCache[sessionUri] = loaded
+            enforceSnapshotCacheByteBudget(sessionSnapshotCache, MAX_CACHED_SNAPSHOT_TOTAL_BYTES)
+        }
+        return loaded
+    }
+
     fun evictSessionSnapshot(sessionUri: String?) {
         if (sessionUri.isNullOrBlank()) return
         synchronized(sessionSnapshotCacheLock) {
             sessionSnapshotCache.remove(sessionUri)
         }
+        val disk = snapshotDiskCache
+        if (disk != null) {
+            backfillScope.launch {
+                disk.evict(sessionUri)
+            }
+        }
     }
 
-    fun clearSessionSnapshotCache() {
+    fun clearSessionSnapshotCache(clearDisk: Boolean = true) {
         synchronized(sessionSnapshotCacheLock) {
             sessionSnapshotCache.clear()
+        }
+        if (clearDisk) {
+            val disk = snapshotDiskCache
+            if (disk != null) {
+                backfillScope.launch {
+                    disk.clearAll()
+                }
+            }
         }
     }
 

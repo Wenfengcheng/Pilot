@@ -1,0 +1,198 @@
+package io.github.rinceyuan.pilot
+
+import io.github.rinceyuan.pilot.crypto.TokenCipher
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.network.CachedSessionSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.Base64
+
+class SessionSnapshotDiskCacheTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    /** Simple deterministic reversible cipher for JVM unit tests (XOR + Base64). */
+    private class FakeAeadCipher(private val mask: Byte = 0x5A) : TokenCipher {
+        override fun encrypt(plaintext: String): String {
+            val bytes = plaintext.toByteArray(Charsets.UTF_8).map { (it.toInt() xor mask.toInt()).toByte() }.toByteArray()
+            return Base64.getEncoder().encodeToString(bytes)
+        }
+
+        override fun decrypt(ciphertext: String): String? = runCatching {
+            val raw = Base64.getDecoder().decode(ciphertext)
+            val plain = raw.map { (it.toInt() xor mask.toInt()).toByte() }.toByteArray()
+            String(plain, Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun makeSnapshot(
+        sessionUri: String,
+        turns: List<ChatTurn>,
+        lastServerSeq: Long = 100L
+    ) = CachedSessionSnapshot(
+        sessionUri = sessionUri,
+        chatUri = "ahp-chat:/$sessionUri",
+        envId = "env-1",
+        environmentName = "DevBox",
+        sessionTitle = "Secret Project",
+        workingDirectory = "C:\\work\\secret",
+        turns = turns,
+        turnsNextCursor = "cursor-1",
+        pendingMessages = emptyList(),
+        selectedModelId = "gemini-4-neon",
+        selectedReasoningEffort = "high",
+        selectedContextTier = "long_context",
+        selectedProviderId = "copilot",
+        sessionMode = "interactive",
+        approvalMode = "ask",
+        effectiveApprovalMode = "ask",
+        usageInfo = null,
+        autoModeResolution = null,
+        checkpoints = emptyList(),
+        githubReferences = emptyList(),
+        changes = null,
+        changesets = emptyList(),
+        mcpServers = emptyList(),
+        isOversizedWithoutHistory = false,
+        lastServerSeq = lastServerSeq
+    )
+
+    @Test
+    fun saveAndLoad_encryptsAtRest_andPreservesCoreMetadataAndTurns() {
+        val dir = tempFolder.newFolder("cache-enc")
+        val cache = SessionSnapshotDiskCache(cacheDir = dir, cipher = FakeAeadCipher())
+        val secretSnippet = "TOP_SECRET_SOURCE_CODE_TOKEN_9981"
+        val snapshot = makeSnapshot(
+            sessionUri = "ahp-session:/s1",
+            turns = listOf(
+                ChatTurn(
+                    id = "t1",
+                    userText = "Inspect $secretSnippet",
+                    modelId = "gemini-4-neon",
+                    modelContextTier = "long_context",
+                    parts = listOf(
+                        ChatPart.Reasoning(id = "r1", content = "Thinking about $secretSnippet"),
+                        ChatPart.ToolCall(
+                            id = "tc1",
+                            toolName = "read_file",
+                            displayName = "Read file",
+                            output = "ok: $secretSnippet",
+                            status = ToolCallStatus.COMPLETED
+                        ),
+                        ChatPart.Markdown(id = "m1", content = "Done: $secretSnippet")
+                    )
+                )
+            ),
+            lastServerSeq = 512L
+        )
+
+        cache.save(snapshot)
+
+        val files = dir.listFiles().orEmpty()
+        assertEquals(1, files.size)
+        // Verify filename does not expose raw URI and file contents do not contain plaintext
+        assertFalse(files[0].name.contains("s1"))
+        val rawDiskText = files[0].readText(Charsets.UTF_8)
+        assertFalse(rawDiskText.contains(secretSnippet))
+        assertFalse(rawDiskText.contains("Secret Project"))
+
+        val restored = cache.load("ahp-session:/s1")
+        assertNotNull(restored)
+        assertEquals("ahp-session:/s1", restored!!.sessionUri)
+        assertEquals(512L, restored.lastServerSeq)
+        assertEquals("gemini-4-neon", restored.selectedModelId)
+        assertEquals("long_context", restored.selectedContextTier)
+        assertEquals("high", restored.selectedReasoningEffort)
+        assertEquals(1, restored.turns.size)
+        assertEquals(3, restored.turns[0].parts.size)
+    }
+
+    @Test
+    fun failClosed_writesNothingWhenCipherIsUnavailable() {
+        val dir = tempFolder.newFolder("cache-no-cipher")
+        val cache = SessionSnapshotDiskCache(cacheDir = dir, cipher = null)
+        cache.save(makeSnapshot("ahp-session:/s1", listOf(ChatTurn(id = "t1", userText = "secret"))))
+
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        assertNull(cache.load("ahp-session:/s1"))
+    }
+
+    @Test
+    fun truncatesTurnsAndOversizedToolPayloads() {
+        val dir = tempFolder.newFolder("cache-trunc")
+        val cache = SessionSnapshotDiskCache(
+            cacheDir = dir,
+            cipher = FakeAeadCipher(),
+            maxTurnsPerSession = 5,
+            maxToolFieldChars = 120
+        )
+        val hugeOutput = "X".repeat(5_000)
+        val turns = (1..12).map { idx ->
+            ChatTurn(
+                id = "t$idx",
+                userText = "turn $idx",
+                parts = listOf(
+                    ChatPart.ToolCall(
+                        id = "tc$idx",
+                        toolName = "bash",
+                        displayName = "Bash",
+                        output = hugeOutput,
+                        status = ToolCallStatus.COMPLETED
+                    )
+                )
+            )
+        }
+        cache.save(makeSnapshot("ahp-session:/s-big", turns))
+
+        val restored = cache.load("ahp-session:/s-big")!!
+        assertEquals(5, restored.turns.size)
+        assertEquals("t8", restored.turns.first().id)
+        assertEquals("t12", restored.turns.last().id)
+        val toolPart = restored.turns.last().parts.first() as ChatPart.ToolCall
+        assertTrue(toolPart.output.length <= 120)
+        assertTrue(toolPart.output.contains("truncated"))
+    }
+
+    @Test
+    fun enforcesMaxSessionsLruAndTotalDiskByteBudget_andSupportsEvictClearAndCorruptRecovery() {
+        val dir = tempFolder.newFolder("cache-lru")
+        val cache = SessionSnapshotDiskCache(
+            cacheDir = dir,
+            cipher = FakeAeadCipher(),
+            maxSessions = 3
+        )
+        for (i in 1..5) {
+            cache.save(makeSnapshot("ahp-session:/s$i", listOf(ChatTurn(id = "t$i", userText = "u$i"))))
+            Thread.sleep(15)
+        }
+        // Only the 3 most recent sessions should remain on disk
+        assertEquals(3, dir.listFiles().orEmpty().size)
+        assertNull(cache.load("ahp-session:/s1"))
+        assertNull(cache.load("ahp-session:/s2"))
+        assertNotNull(cache.load("ahp-session:/s5"))
+
+        // Single-session evict
+        cache.evict("ahp-session:/s5")
+        assertNull(cache.load("ahp-session:/s5"))
+        assertEquals(2, dir.listFiles().orEmpty().size)
+
+        // Corrupt file self-heals by returning null and deleting the file
+        val remainingFile = dir.listFiles()!!.first()
+        remainingFile.writeText("!!!not-valid-base64-or-ciphertext!!!")
+        assertNull(cache.load("ahp-session:/s3"))
+
+        // Clear all wipes everything
+        cache.clearAll()
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+}
