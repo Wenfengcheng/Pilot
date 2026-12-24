@@ -97,15 +97,24 @@ private fun AhpSessionClient.bufferWhileSubscribing(channel: String, serverSeq: 
     }
 }
 
-/** Stops buffering [channel] and replays, in arrival order, the actions newer than the snapshot's [fromSeq]. */
-private fun AhpSessionClient.flushBufferedActions(channel: String, fromSeq: Long?, apply: (JsonObject) -> Unit) {
-    val buffer = pendingExtraActions[channel] ?: return
+/**
+ * Stops buffering [channel] and replays, in arrival order, the actions newer than the snapshot's [fromSeq].
+ * [buffer] is the one this subscribe installed; it doubles as the call's ownership token.
+ */
+private fun AhpSessionClient.flushBufferedActions(
+    channel: String,
+    buffer: MutableList<Pair<Long?, JsonObject>>,
+    fromSeq: Long?,
+    apply: (JsonObject) -> Unit
+): Boolean {
     synchronized(buffer) {
+        if (pendingExtraActions[channel] !== buffer) return false
         for ((seq, action) in buffer) {
             if (fromSeq == null || seq == null || seq > fromSeq) apply(action)
         }
         pendingExtraActions.remove(channel, buffer)
     }
+    return true
 }
 
 /** Re-subscribes the terminal / automation channels an open sheet still shows (reconnect drops them). */
@@ -130,16 +139,19 @@ suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendi
     wantedTerminal = uri to title
     val selfId = currentClientId
     _state.update { it.copy(terminalView = TerminalViewState(uri = uri, title = title, selfClientId = selfId, pendingCmdCwd = pendingCmdCwd)) }
-    pendingExtraActions[uri] = mutableListOf()
+    val buffer = mutableListOf<Pair<Long?, JsonObject>>()
+    pendingExtraActions[uri] = buffer
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
     }
     if (_state.value.terminalView.uri != uri) {
-        pendingExtraActions.remove(uri)
+        pendingExtraActions.remove(uri, buffer)
         // Closed or switched while subscribing: drop the host-side subscription so output stops streaming.
         if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
         return
     }
+    // A newer open of the same terminal (e.g. the post-reconnect re-subscribe) owns the view now.
+    if (pendingExtraActions[uri] !== buffer) return
     _state.update { s ->
         if (s.terminalView.uri != uri) return@update s
         res.fold(
@@ -152,19 +164,21 @@ suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendi
         )
     }
     if (res.isFailure) {
-        pendingExtraActions.remove(uri)
+        pendingExtraActions.remove(uri, buffer)
         return
     }
     val view = _state.value.terminalView
     // A shell still blocked on its startup cursor query (nothing printed after it) needs the reply now.
     var awaitingReply = view.uri == uri && view.running && view.canInput && AhpTerminalParser.awaitsCursorReply(view.output)
     val fromSeq = (res.getOrNull()?.get("snapshot") as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull
-    flushBufferedActions(uri, fromSeq) { action ->
+    val owned = flushBufferedActions(uri, buffer, fromSeq) { action ->
         // Replayed output either already answers its own queries or shows the shell moved past the old one.
         if (action["type"]?.jsonPrimitive?.contentOrNull == "terminal/data") awaitingReply = false
         applyTerminalAction(uri, action)
     }
-    if (awaitingReply) answerCursorQuery(uri)
+    // An overlapping open may already have answered the same query; a second reply would be read as typed input.
+    val recentlyAnswered = System.currentTimeMillis() - (lastCursorReplyMs[uri] ?: 0L) < 3_000L
+    if (owned && awaitingReply && !recentlyAnswered) answerCursorQuery(uri)
 }
 
 /** Moves a terminal owned by another (e.g. stale) client to this client so it accepts our input. */
@@ -192,6 +206,7 @@ fun AhpSessionClient.takeOverTerminal(): Boolean {
  * `ESC[row;colR`. Real terminal emulators answer automatically; without it the shell never shows a prompt.
  */
 private fun AhpSessionClient.answerCursorQuery(channel: String) {
+    lastCursorReplyMs[channel] = System.currentTimeMillis()
     dispatchClientAction(channel, "terminal/input") { put("data", "\u001B[1;1R") }
 }
 
@@ -256,16 +271,19 @@ suspend fun AhpSessionClient.disposeTerminal(uri: String) {
 suspend fun AhpSessionClient.openAutomations() {
     automationsWanted = true
     _state.update { it.copy(automations = it.automations.copy(loading = true, error = null)) }
-    pendingExtraActions[AUTOMATIONS_CHANNEL] = mutableListOf()
+    val buffer = mutableListOf<Pair<Long?, JsonObject>>()
+    pendingExtraActions[AUTOMATIONS_CHANNEL] = buffer
     val res = runCatchingKeepCancel {
         rpcCall("subscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }, timeoutMs = 15_000).jsonObject
     }
     if (!automationsWanted) {
-        pendingExtraActions.remove(AUTOMATIONS_CHANNEL)
+        pendingExtraActions.remove(AUTOMATIONS_CHANNEL, buffer)
         // Sheet closed while subscribing.
         if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
         return
     }
+    // Superseded by a newer open (sheet reopened or post-reconnect re-subscribe), which applies its own snapshot.
+    if (pendingExtraActions[AUTOMATIONS_CHANNEL] !== buffer) return
     _state.update { s ->
         res.fold(
             onSuccess = { r ->
@@ -287,11 +305,11 @@ suspend fun AhpSessionClient.openAutomations() {
     }
     val fromSeq = (res.getOrNull()?.get("snapshot") as? JsonObject)?.get("fromSeq")?.jsonPrimitive?.longOrNull
     if (res.isSuccess) {
-        flushBufferedActions(AUTOMATIONS_CHANNEL, fromSeq) { action ->
+        flushBufferedActions(AUTOMATIONS_CHANNEL, buffer, fromSeq) { action ->
             _state.update { s -> s.copy(automations = AhpTerminalParser.reduceAutomations(s.automations, action)) }
         }
     } else {
-        pendingExtraActions.remove(AUTOMATIONS_CHANNEL)
+        pendingExtraActions.remove(AUTOMATIONS_CHANNEL, buffer)
     }
 }
 

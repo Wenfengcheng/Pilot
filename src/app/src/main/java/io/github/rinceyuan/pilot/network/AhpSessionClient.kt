@@ -117,6 +117,11 @@ class AhpSessionClient(
     /** Terminal (uri to title) / automation catalogue the open UI sheet wants; re-subscribed after a reconnect. */
     @Volatile internal var wantedTerminal: Pair<String, String>? = null
     @Volatile internal var automationsWanted = false
+    internal val lastCursorReplyMs = ConcurrentHashMap<String, Long>()
+
+    /** Host whose projects `remoteProjects` holds, and the host of the latest listProjects request. */
+    @Volatile internal var remoteProjectsEnvId: String? = null
+    @Volatile internal var remoteProjectsRequestEnvId: String? = null
 
     @Volatile
     internal var webSocket: WebSocket? = null

@@ -299,8 +299,9 @@ fun SessionListScreen(
     val onlineHosts = state.onlineHosts
     var groupByProject by rememberSaveable { mutableStateOf(false) }
     val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
-    val runningCounts = remember(state.sessions, onlineHosts, hostActiveSessionUris) {
-        runningSessionCountsByHost(state.sessions, onlineHosts.mapTo(HashSet()) { it.id }, hostActiveSessionUris)
+    val onlineHostIds = remember(onlineHosts) { onlineHosts.mapTo(HashSet()) { it.id } }
+    val runningCounts = remember(state.sessions, onlineHostIds, hostActiveSessionUris) {
+        runningSessionCountsByHost(state.sessions, onlineHostIds, hostActiveSessionUris)
     }
 
     Scaffold(
@@ -750,7 +751,8 @@ fun SessionListScreen(
                     val grouped = if (groupByProject) groupSessionsByProject(state.filteredSessions) else null
                     grouped?.forEach { (project, members) ->
                         item(key = "group:$project") {
-                            val running = members.count { it.state == "in_progress" }
+                            // Same rule as the host badges: stale "in_progress" rows on offline hosts are not running.
+                            val running = runningSessionCountsByHost(members, onlineHostIds, hostActiveSessionUris).values.sum()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

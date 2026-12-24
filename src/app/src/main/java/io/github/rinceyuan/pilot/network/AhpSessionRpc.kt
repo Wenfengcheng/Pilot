@@ -1367,6 +1367,12 @@ fun AhpSessionClient.closeChangeset() {
 // --- Remote Projects, Resource Directory/File Browser & Completions ---
 
 suspend fun AhpSessionClient.fetchRemoteProjects(token: String, env: EnvironmentInfo): List<RemoteProjectInfo> {
+    // The list is host-specific: never show (or let the user pick) another machine's project paths.
+    remoteProjectsRequestEnvId = env.id
+    if (remoteProjectsEnvId != env.id) {
+        remoteProjectsEnvId = env.id
+        _state.update { it.copy(remoteProjects = emptyList()) }
+    }
     ensureConnected(token, env)
     return try {
         val res = rpcCall(
@@ -1375,7 +1381,8 @@ suspend fun AhpSessionClient.fetchRemoteProjects(token: String, env: Environment
             timeoutMs = 10_000
         )
         val projects = AhpParser.parseListProjectsResult(res)
-        _state.update { it.copy(remoteProjects = projects) }
+        // A slower reply for a host the user already switched away from must not overwrite the newer list.
+        if (remoteProjectsRequestEnvId == env.id) _state.update { it.copy(remoteProjects = projects) }
         projects
     } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce

@@ -654,8 +654,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (live.phase == ConnectionPhase.CONNECTED && live.workingDirectory.isNotBlank()) {
                     val cleanDir = TokenStore.normalizeDirectoryForStorage(live.workingDirectory)
-                    val hostId = ui.activeSessionSummary?.environmentId?.takeIf { it.isNotBlank() }
-                        ?: ui.onlineHost?.id
+                    // openSession publishes the new activeSessionSummary before the live state is reset, so the
+                    // previous session's directory must not be attributed to the newly opened session's host.
+                    val active = ui.activeSessionSummary?.takeIf { it.id == liveSessionId }
+                    val hostId = active?.let { it.environmentId?.takeIf { id -> id.isNotBlank() } ?: ui.onlineHost?.id }
                     if (cleanDir != null && !hostId.isNullOrBlank()) {
                         val topKey = ui.recentDirectoriesByHost[hostId]?.firstOrNull()
                             ?.let { TokenStore.directoryDedupKey(it) }
