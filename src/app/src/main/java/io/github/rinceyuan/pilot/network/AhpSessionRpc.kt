@@ -94,7 +94,9 @@ fun AhpSessionClient.selectModel(modelId: String?) {
                 else -> null
             }
         }
-        val provider = if (modelId == null) null else s.selectedProviderId
+        // providerId must be an exact provider for *this* model ("a named unavailable provider fails rather
+        // than falling back"); the one remembered from the previous model's turn may not serve the new one.
+        val provider = if (modelId != null && modelId == s.selectedModelId) s.selectedProviderId else null
         s.copy(
             selectedModelId = modelId,
             selectedReasoningEffort = effort,
@@ -158,10 +160,8 @@ fun AhpSessionClient.sendUserMessage(
     val reasoningEffort = snapshotState.selectedReasoningEffort?.takeIf { it.isNotBlank() }
     val contextTier = snapshotState.selectedContextTier?.takeIf { it.isNotBlank() }
     val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() }
-    // The pick is not persisted across reconnects; fall back to the tier the host already committed so
-    // an `auto` message never silently drops back to the default tier.
-    val autoTier = (snapshotState.selectedAutoTier ?: snapshotState.effectiveAutoTier)
-        ?.takeIf { it.isNotBlank() && it != "default" && modelId == "auto" }
+    // Omitting autoTier keeps the session's committed tier, so only an explicit pick is sent.
+    val autoTier = snapshotState.selectedAutoTier?.takeIf { it.isNotBlank() && modelId == "auto" }
     val modelJson = modelId?.let { id ->
         buildJsonObject {
             put("id", id)

@@ -103,7 +103,9 @@ internal fun resolveModelSelectionFromTurns(
     if (preferFallback) {
         return ResolvedModelSelection(fallbackModelId, fallbackEffort, fallbackContextTier, fallbackProviderId)
     }
-    val latestModelTurn = turns.lastOrNull { !it.modelId.isNullOrBlank() }
+    // A turn the host rejected before any model ran (e.g. an unavailable provider/model pair) never took
+    // effect; restoring its selection would make every later message fail the same way.
+    val latestModelTurn = turns.lastOrNull { !it.modelId.isNullOrBlank() && !it.failedBeforeModelRan() }
     val modelId = latestModelTurn?.modelId ?: fallbackModelId
     val modelInfo = availableModels.firstOrNull { it.id == modelId }
     val rawEffort = latestModelTurn?.modelReasoningEffort ?: fallbackEffort
@@ -124,6 +126,9 @@ internal fun resolveModelSelectionFromTurns(
         providerId = provider
     )
 }
+
+private fun ChatTurn.failedBeforeModelRan(): Boolean =
+    state == "error" && parts.size <= 1 && parts.none { it is ChatPart.Reasoning || it is ChatPart.ToolCall }
 
 internal fun AhpSessionClient.buildFullAttachProgress(hostLabel: String, includeCreate: Boolean = false): ConnectionProgress {
     val steps = buildList {

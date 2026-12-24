@@ -211,4 +211,33 @@ class HostExtrasParsingTest {
             AhpTerminalParser.toDisplayText("\u001B[?25l版权所有。\u001B[7;1HC:\\Windows>\u001B[?25h")
         )
     }
+
+    @Test
+    fun modelSelection_ignoresTurnRejectedBeforeModelRan() {
+        val ok = io.github.rinceyuan.pilot.data.ChatTurn(
+            id = "t1", modelId = "gemini-4-neon", modelProviderId = "copilot", state = "complete",
+            parts = listOf(io.github.rinceyuan.pilot.data.ChatPart.Markdown("p1", "done"))
+        )
+        val rejected = io.github.rinceyuan.pilot.data.ChatTurn(
+            id = "t2", modelId = "auto", modelProviderId = "copilot", state = "error",
+            parts = listOf(io.github.rinceyuan.pilot.data.ChatPart.Markdown("e", "model unavailable"))
+        )
+        val resolved = io.github.rinceyuan.pilot.network.resolveModelSelectionFromTurns(
+            turns = listOf(ok, rejected),
+            availableModels = emptyList(),
+            fallbackModelId = null,
+            fallbackEffort = null,
+            fallbackContextTier = null,
+            fallbackProviderId = null
+        )
+        assertEquals("gemini-4-neon", resolved.modelId)
+
+        val ranThenFailed = rejected.copy(
+            parts = listOf(io.github.rinceyuan.pilot.data.ChatPart.Reasoning("r", "thinking"), rejected.parts.single())
+        )
+        val resolved2 = io.github.rinceyuan.pilot.network.resolveModelSelectionFromTurns(
+            listOf(ok, ranThenFailed), emptyList(), null, null, null, null
+        )
+        assertEquals("auto", resolved2.modelId)
+    }
 }
