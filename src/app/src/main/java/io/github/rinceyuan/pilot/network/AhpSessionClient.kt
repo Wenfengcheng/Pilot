@@ -991,12 +991,20 @@ class AhpSessionClient(
 
         // Fallback: fetch a fresh copilot.authChallenge via initialize and retry authenticate.
         val freshOk = runCatchingActive {
+            // Must match the primary handshake shape; initialSubscriptions is omitted because the
+            // root channel is already subscribed on this connection.
             val initParams = buildJsonObject {
-                put("protocolVersion", "1.1.0")
-                put("client", buildJsonObject {
-                    put("name", "Pilot-Android")
-                    put("version", "1.0.0")
+                put("channel", "ahp-root://")
+                put("protocolVersions", buildJsonArray {
+                    add(JsonPrimitive("1.1.0"))
+                    add(JsonPrimitive("1.0.0"))
                 })
+                currentClientId?.let { put("clientId", it) }
+                putJsonObject("clientInfo") {
+                    put("name", "copilot-android")
+                    put("version", "1.0.1")
+                    put("title", "Copilot Android")
+                }
                 put("locale", "zh-CN")
             }
             val initResult = rpcCallOnce("initialize", initParams, timeoutMs = 12_000).jsonObject
