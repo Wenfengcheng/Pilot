@@ -846,12 +846,30 @@ class AhpSessionClient(
         pendingAcks.clear()
     }
 
+    internal fun clearStaleResumeAuthState(reason: String) {
+        lastReconnectClientId = null
+        lastReconnectEnvId = null
+        awpsConnectionId = null
+        awpsReconnectionToken = null
+        lastAuthChallenge = null
+        onDiagEvent?.invoke("AhpPerf", "cleared stale resume/auth state reason=$reason")
+    }
+
     internal suspend fun tryReAuthenticateOn32007(): Boolean = reAuthMutex.withLock {
-        val token = lastAuthToken?.takeIf { it.isNotBlank() } ?: return@withLock false
-        val env = lastAuthEnv ?: return@withLock false
-        val challenge = lastAuthChallenge?.takeIf { it.isNotBlank() } ?: return@withLock false
-        val hpkeKey = env.findAuthHpkeKey() ?: return@withLock false
-        return@withLock runCatchingActive {
+        val token = lastAuthToken?.takeIf { it.isNotBlank() } ?: run {
+            clearStaleResumeAuthState("32007_no_token")
+            return@withLock false
+        }
+        val env = lastAuthEnv ?: run {
+            clearStaleResumeAuthState("32007_no_env")
+            return@withLock false
+        }
+        val hpkeKey = env.findAuthHpkeKey() ?: run {
+            clearStaleResumeAuthState("32007_no_hpke_key")
+            return@withLock false
+        }
+
+        suspend fun submitAuthenticate(challenge: String) {
             val sealedToken = HpkeSealer.sealAuthToken(
                 keyId = hpkeKey.keyId,
                 publicKeyBase64Url = hpkeKey.publicKey,
@@ -867,9 +885,51 @@ class AhpSessionClient(
                 },
                 timeoutMs = 12_000
             )
-            Log.i("AhpClient", "Transparently re-authenticated after RPC -32007")
+        }
+
+        // Fast path: re-seal with the cached challenge when still valid.
+        val cachedChallenge = lastAuthChallenge?.takeIf { it.isNotBlank() }
+        if (cachedChallenge != null) {
+            val cachedOk = runCatchingActive {
+                submitAuthenticate(cachedChallenge)
+                true
+            }.getOrDefault(false)
+            if (cachedOk) {
+                Log.i("AhpClient", "Transparently re-authenticated after RPC -32007 (cached challenge)")
+                onDiagEvent?.invoke("AhpPerf", "reauth -32007 ok via cached challenge")
+                return@withLock true
+            }
+        }
+
+        // Fallback: fetch a fresh copilot.authChallenge via initialize and retry authenticate.
+        val freshOk = runCatchingActive {
+            val initParams = buildJsonObject {
+                put("protocolVersion", "1.1.0")
+                put("client", buildJsonObject {
+                    put("name", "Pilot-Android")
+                    put("version", "1.0.0")
+                })
+                put("locale", "zh-CN")
+            }
+            val initResult = rpcCallOnce("initialize", initParams, timeoutMs = 12_000).jsonObject
+            updateServerSeq(initResult["serverSeq"]?.jsonPrimitive?.longOrNull)
+            val freshChallenge = ((initResult["_meta"] as? JsonObject)
+                ?.get("copilot.authChallenge") as? JsonObject)
+                ?.get("challenge")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: return@runCatchingActive false
+            lastAuthChallenge = freshChallenge
+            submitAuthenticate(freshChallenge)
+            Log.i("AhpClient", "Transparently re-authenticated after RPC -32007 (fresh initialize challenge)")
+            onDiagEvent?.invoke("AhpPerf", "reauth -32007 ok via fresh initialize challenge")
             true
         }.getOrDefault(false)
+
+        if (!freshOk) {
+            // Drop stale L1/L2 resume tokens so the next auto-reconnect performs a clean L3 handshake.
+            clearStaleResumeAuthState("32007_reauth_failed")
+        }
+        return@withLock freshOk
     }
 
     /**
