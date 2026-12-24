@@ -1,0 +1,157 @@
+package io.github.rinceyuan.pilot.network
+
+import android.util.Log
+import io.github.rinceyuan.pilot.data.AutoTierOption
+import io.github.rinceyuan.pilot.data.AutoTiersInfo
+import io.github.rinceyuan.pilot.data.SessionCreditsUsage
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+/**
+ * Copilot CLI session operations exposed through the `x-copilot/session` command
+ * (`{channel: <session>, request: {operation: ...}}`), as used by the GitHub Android app.
+ */
+internal suspend fun AhpSessionClient.copilotSessionOperation(
+    sessionUri: String,
+    operation: String,
+    extra: JsonObject? = null
+): JsonElement = rpcCall(
+    "x-copilot/session",
+    buildJsonObject {
+        put("channel", sessionUri)
+        putJsonObject("request") {
+            put("operation", operation)
+            if (extra != null) put("params", extra)
+        }
+    },
+    timeoutMs = 8_000
+)
+
+/** Refreshes AI-credit usage and the `auto` tier catalogue for the live session (session sheet open). */
+suspend fun AhpSessionClient.refreshCreditsAndAutoTiers() {
+    val sessionUri = currentSessionUri ?: return
+    val usage = runCatchingActive { copilotSessionOperation(sessionUri, "getSessionUsage") }
+        .onFailure { Log.w("AhpClient", "getSessionUsage unavailable: ${it.message}") }
+        .getOrNull()?.let(AhpExtrasParser::parseSessionCredits)
+    val tiers = runCatchingActive { copilotSessionOperation(sessionUri, "getAutoTiers") }
+        .onFailure { Log.w("AhpClient", "getAutoTiers unavailable: ${it.message}") }
+        .getOrNull()?.let(AhpExtrasParser::parseAutoTiers)
+    if (currentSessionUri != sessionUri) return
+    _state.update { s ->
+        if (s.sessionUri != sessionUri) s
+        else s.copy(sessionCredits = usage ?: s.sessionCredits, autoTiers = tiers ?: s.autoTiers)
+    }
+}
+
+/** Picks the routing tier used when the selected model is `auto` (sent as model config `autoTier`). */
+fun AhpSessionClient.selectAutoTier(tierId: String?) {
+    _state.update { it.copy(selectedAutoTier = tierId?.takeIf { t -> t.isNotBlank() }, modelSelectionPinnedByUser = true) }
+}
+
+/**
+ * Marks the live session and chat as read (`session/isReadChanged` / `chat/isReadChanged`), so the
+ * PC and other clients stop flagging output the user already saw on the phone.
+ */
+fun AhpSessionClient.markCurrentSessionRead(): Boolean {
+    // Passive (read-only) connections get every dispatch rejected, which would surface as an error banner.
+    if (isPassiveConnection) return false
+    val sessionUri = currentSessionUri ?: return false
+    val chatUri = currentChatUri
+    var ok = dispatchClientAction(sessionUri, "session/isReadChanged") { put("isRead", true) }
+    if (chatUri != null) ok = dispatchClientAction(chatUri, "chat/isReadChanged") { put("isRead", true) } && ok
+    return ok
+}
+
+/** Starts or stops a session MCP server (`session/mcpServerStartRequested` / `...StopRequested`). */
+fun AhpSessionClient.requestMcpServerRunning(serverId: String, start: Boolean): Boolean {
+    val sessionUri = currentSessionUri ?: return false
+    val type = if (start) "session/mcpServerStartRequested" else "session/mcpServerStopRequested"
+    val sent = dispatchClientAction(sessionUri, type) { put("id", serverId) }
+    if (sent) {
+        _state.update { s ->
+            s.copy(mcpServers = s.mcpServers.map {
+                if (it.id == serverId) it.copy(status = if (start) "starting" else "stopped") else it
+            })
+        }
+    }
+    return sent
+}
+
+internal fun AhpSessionClient.dispatchClientAction(
+    channel: String,
+    type: String,
+    fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit
+): Boolean {
+    val seq = nextTrackedClientSeq()
+    val params = buildJsonObject {
+        put("channel", channel)
+        put("clientSeq", seq)
+        putJsonObject("action") {
+            put("type", type)
+            fields()
+        }
+    }
+    if (!rpcNotify("dispatchAction", params)) {
+        dispatchedSeqs.remove(seq)
+        return false
+    }
+    return true
+}
+
+internal object AhpExtrasParser {
+    /** Some host operations wrap their payload (`{result: {...}}` / `{response: {...}}`); unwrap leniently. */
+    fun unwrap(el: JsonElement?): JsonObject? {
+        var obj = el as? JsonObject ?: return null
+        repeat(3) {
+            val inner = (obj["result"] ?: obj["response"] ?: obj["data"]) as? JsonObject ?: return obj
+            obj = inner
+        }
+        return obj
+    }
+
+    fun parseSessionCredits(el: JsonElement): SessionCreditsUsage? {
+        val obj = unwrap(el) ?: return null
+        val status = obj["aiCreditsStatus"]?.let { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() }
+        val nano = obj["totalNanoAiu"]?.jsonPrimitive?.doubleOrNull
+        if (status == null && nano == null) return null
+        return SessionCreditsUsage(aiCreditsStatus = status, totalNanoAiu = nano)
+    }
+
+    fun parseAutoTiers(el: JsonElement): AutoTiersInfo? {
+        val obj = unwrap(el) ?: return null
+        val tiersArr = obj["tiers"] as? JsonArray ?: return null
+        val tiers = tiersArr.mapNotNull { t ->
+            val o = t as? JsonObject ?: return@mapNotNull null
+            val id = o["id"]?.jsonPrimitive?.contentOrNull ?: o["type"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            val type = o["type"]?.jsonPrimitive?.contentOrNull ?: "auto"
+            val status = o["status"] as? JsonObject
+            val promo = (o["billing"] as? JsonObject)?.get("promo") as? JsonObject
+            AutoTierOption(
+                id = id,
+                type = type,
+                displayName = o["displayName"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: id,
+                description = o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                enabled = status?.get("enabled")?.jsonPrimitive?.booleanOrNull ?: true,
+                pickerVisible = status?.get("pickerVisible")?.jsonPrimitive?.booleanOrNull ?: true,
+                disabledReason = status?.get("reason")?.jsonPrimitive?.contentOrNull,
+                statusMessage = status?.get("message")?.jsonPrimitive?.contentOrNull,
+                promoMessage = promo?.get("message")?.jsonPrimitive?.contentOrNull,
+                discountPercent = promo?.get("discountPercent")?.jsonPrimitive?.doubleOrNull?.toInt(),
+                showPromoBanner = promo?.get("showBanner")?.jsonPrimitive?.booleanOrNull ?: false
+            )
+        }
+        return AutoTiersInfo(defaultTier = obj["defaultTier"]?.jsonPrimitive?.contentOrNull, tiers = tiers)
+    }
+}

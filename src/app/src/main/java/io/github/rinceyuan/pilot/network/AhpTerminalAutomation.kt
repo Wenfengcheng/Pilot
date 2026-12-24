@@ -1,0 +1,466 @@
+package io.github.rinceyuan.pilot.network
+
+import io.github.rinceyuan.pilot.data.AutomationInfo
+import io.github.rinceyuan.pilot.data.AutomationRunInfo
+import io.github.rinceyuan.pilot.data.AutomationsState
+import io.github.rinceyuan.pilot.data.TerminalInfo
+import io.github.rinceyuan.pilot.data.TerminalViewState
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.UUID
+
+/*
+ * AHP terminal channels (`ahp-terminal:`) and the automation catalogue (`ahp-automations://`).
+ * Wire shapes follow AHP spec v1.1.0 (types/channels-terminal, types/channels-automation).
+ */
+
+const val AUTOMATIONS_CHANNEL = "ahp-automations://"
+private const val MAX_TERMINAL_CHARS = 200_000
+
+/** Routes actions for terminal / automation channels. Returns true when the action was consumed. */
+internal fun AhpSessionClient.handleExtraChannelAction(channel: String, action: JsonObject): Boolean {
+    val type = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    if (io.github.rinceyuan.pilot.BuildConfig.DEBUG &&
+        (channel.startsWith("ahp-terminal:") || channel.startsWith("ahp-automation") || type == "root/terminalsChanged")
+    ) {
+        // Terminal payloads are shell I/O and must not land in the exportable diagnostic log.
+        val detail = if (channel.startsWith("ahp-terminal:")) "" else " ${action.toString().take(200)}"
+        android.util.Log.d("AhpExtras", "action[$type] channel=$channel$detail")
+    }
+    when {
+        type == "root/terminalsChanged" -> {
+            val terminals = AhpTerminalParser.parseTerminalList(action["terminals"] as? JsonArray)
+            _state.update { it.copy(hostTerminals = terminals) }
+            return true
+        }
+        channel.startsWith("ahp-terminal:") -> {
+            _state.update { s ->
+                if (s.terminalView.uri != channel) s
+                else s.copy(terminalView = AhpTerminalParser.reduceTerminal(s.terminalView, action))
+            }
+            val view = _state.value.terminalView
+            if (type == "terminal/data" && view.uri == channel && view.canInput) {
+                val queries = AhpTerminalParser.cursorQueryCount(action["data"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                repeat(queries) { answerCursorQuery(channel) }
+            }
+            if (type == "terminal/titleChanged" && view.uri == channel && view.pendingCmdCwd != null) {
+                val title = action["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (view.canInput && title.endsWith("cmd.exe", ignoreCase = true)) {
+                    dispatchClientAction(channel, "terminal/input") { put("data", "cd /d \"${view.pendingCmdCwd}\"\r") }
+                }
+                _state.update { s ->
+                    if (s.terminalView.uri == channel) s.copy(terminalView = s.terminalView.copy(pendingCmdCwd = null)) else s
+                }
+            }
+            return true
+        }
+        channel == AUTOMATIONS_CHANNEL -> {
+            _state.update { s -> s.copy(automations = AhpTerminalParser.reduceAutomations(s.automations, action)) }
+            return true
+        }
+        channel.startsWith("ahp-automation-run:") || channel.startsWith("ahp-resource-watch:") -> return true
+    }
+    return false
+}
+
+/** Re-reads the host terminal catalogue from the root snapshot. */
+suspend fun AhpSessionClient.refreshHostTerminals() {
+    val res = runCatchingKeepCancel {
+        rpcCall("subscribe", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 10_000).jsonObject
+    }.getOrNull() ?: return
+    val state = (res["snapshot"] as? JsonObject)?.get("state") as? JsonObject ?: return
+    val terminals = AhpTerminalParser.parseTerminalList(state["terminals"] as? JsonArray)
+    _state.update { it.copy(hostTerminals = terminals) }
+}
+
+suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendingCmdCwd: String? = null) {
+    val previous = _state.value.terminalView.uri
+    if (previous != null && previous != uri) closeTerminal()
+    val selfId = currentClientId
+    _state.update { it.copy(terminalView = TerminalViewState(uri = uri, title = title, selfClientId = selfId, pendingCmdCwd = pendingCmdCwd)) }
+    val res = runCatchingKeepCancel {
+        rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
+    }
+    if (_state.value.terminalView.uri != uri) {
+        // Closed or switched while subscribing: drop the host-side subscription so output stops streaming.
+        if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+        return
+    }
+    _state.update { s ->
+        if (s.terminalView.uri != uri) return@update s
+        res.fold(
+            onSuccess = { r ->
+                val snap = (r["snapshot"] as? JsonObject)?.get("state") as? JsonObject
+                s.copy(terminalView = AhpTerminalParser.parseTerminalSnapshot(uri, snap, title)
+                    .copy(selfClientId = selfId, pendingCmdCwd = s.terminalView.pendingCmdCwd))
+            },
+            onFailure = { e -> s.copy(terminalView = s.terminalView.copy(error = e.message ?: "无法订阅终端")) }
+        )
+    }
+    // A shell still blocked on its startup cursor query (nothing printed after it) needs the reply now.
+    val view = _state.value.terminalView
+    if (view.uri == uri && view.running && view.canInput && AhpTerminalParser.awaitsCursorReply(view.output)) {
+        answerCursorQuery(uri)
+    }
+}
+
+/** Moves a terminal owned by another (e.g. stale) client to this client so it accepts our input. */
+fun AhpSessionClient.takeOverTerminal(): Boolean {
+    val view = _state.value.terminalView
+    val uri = view.uri ?: return false
+    val clientId = currentClientId ?: return false
+    val sent = dispatchClientAction(uri, "terminal/claimed") {
+        putJsonObject("claim") {
+            put("kind", "client")
+            put("clientId", clientId)
+        }
+    }
+    if (!sent) return false
+    _state.update { s ->
+        if (s.terminalView.uri != uri) s
+        else s.copy(terminalView = s.terminalView.copy(claimKind = "client", claimClientId = clientId, selfClientId = clientId))
+    }
+    if (view.running && AhpTerminalParser.awaitsCursorReply(view.output)) answerCursorQuery(uri)
+    return true
+}
+
+/**
+ * ConPTY / PSReadLine send a cursor-position query (`ESC[6n`) and block until the terminal answers
+ * `ESC[row;colR`. Real terminal emulators answer automatically; without it the shell never shows a prompt.
+ */
+private fun AhpSessionClient.answerCursorQuery(channel: String) {
+    dispatchClientAction(channel, "terminal/input") { put("data", "\u001B[1;1R") }
+}
+
+fun AhpSessionClient.closeTerminal() {
+    val uri = _state.value.terminalView.uri ?: return
+    runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+    _state.update { it.copy(terminalView = TerminalViewState()) }
+}
+
+fun AhpSessionClient.sendTerminalInput(data: String): Boolean {
+    val uri = _state.value.terminalView.uri ?: return false
+    return dispatchClientAction(uri, "terminal/input") { put("data", data) }
+}
+
+/** Creates a client-claimed shell on the host (`createTerminal`) and opens it. */
+suspend fun AhpSessionClient.createClientTerminal(cwdPath: String?) {
+    val clientId = currentClientId ?: error("尚未连接宿主机")
+    val uri = "ahp-terminal:/pilot-${UUID.randomUUID()}"
+    rpcCall(
+        "createTerminal",
+        buildJsonObject {
+            put("channel", uri)
+            putJsonObject("claim") {
+                put("kind", "client")
+                put("clientId", clientId)
+            }
+            put("name", "Pilot")
+            cwdPath?.takeIf { it.isNotBlank() }?.let { put("cwd", toFileUri(it)) }
+            put("cols", 100)
+            put("rows", 32)
+        },
+        timeoutMs = 15_000
+    )
+    val winDir = cwdPath?.trim()?.takeIf { Regex("^[A-Za-z]:[\\\\/]").containsMatchIn(it) }?.replace('/', '\\')
+    openTerminal(uri, "Pilot 终端", pendingCmdCwd = winDir)
+}
+
+suspend fun AhpSessionClient.disposeTerminal(uri: String) {
+    try {
+        rpcCall("disposeTerminal", buildJsonObject { put("channel", uri) }, timeoutMs = 10_000)
+    } catch (e: AhpRpcException) {
+        // Client ids change on every full reconnect, so our own older shells are owned by a dead client.
+        rpcCall(
+            "extensions/forceDisposeTerminal",
+            buildJsonObject {
+                put("channel", uri)
+                put("force", true)
+                put("reason", "Mobile client closing a terminal it created on an earlier connection")
+            },
+            timeoutMs = 15_000
+        )
+    }
+    if (_state.value.terminalView.uri == uri) {
+        _state.update { it.copy(terminalView = it.terminalView.copy(running = false)) }
+    }
+}
+
+// --- Automations ---
+
+suspend fun AhpSessionClient.openAutomations() {
+    _state.update { it.copy(automations = it.automations.copy(loading = true, error = null)) }
+    val res = runCatchingKeepCancel {
+        rpcCall("subscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }, timeoutMs = 15_000).jsonObject
+    }
+    if (!_state.value.automations.loading) {
+        // Sheet closed while subscribing (closeAutomations reset the state).
+        if (res.isSuccess) runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
+        return
+    }
+    _state.update { s ->
+        res.fold(
+            onSuccess = { r ->
+                val snap = (r["snapshot"] as? JsonObject)?.get("state") as? JsonObject
+                val entries = AhpTerminalParser.parseAutomationEntries(snap?.get("entries") as? JsonArray)
+                s.copy(automations = AutomationsState(subscribed = true, entries = entries))
+            },
+            onFailure = { e ->
+                val unsupported = (e as? AhpRpcException)?.code == -32008 || (e as? AhpRpcException)?.code == -32601
+                s.copy(
+                    automations = s.automations.copy(
+                        loading = false,
+                        unsupported = unsupported,
+                        error = if (unsupported) null else e.message ?: "无法加载自动化任务"
+                    )
+                )
+            }
+        )
+    }
+}
+
+fun AhpSessionClient.closeAutomations() {
+    val current = _state.value.automations
+    if (current.subscribed) {
+        runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }) }
+    }
+    if (current.subscribed || current.loading) _state.update { it.copy(automations = AutomationsState()) }
+}
+
+suspend fun AhpSessionClient.runAutomationNow(automationUri: String) {
+    rpcCall(
+        "runAutomation",
+        buildJsonObject {
+            put("channel", AUTOMATIONS_CHANNEL)
+            put("automation", automationUri)
+            put("requestId", UUID.randomUUID().toString())
+        },
+        timeoutMs = 15_000
+    )
+}
+
+suspend fun AhpSessionClient.fetchAutomationRuns(automationUri: String) {
+    rpcCall(
+        "fetchAutomationRuns",
+        buildJsonObject {
+            put("channel", AUTOMATIONS_CHANNEL)
+            put("automation", automationUri)
+        },
+        timeoutMs = 15_000
+    )
+}
+
+fun AhpSessionClient.setAutomationEnabled(automationUri: String, enabled: Boolean): Boolean =
+    dispatchClientAction(AUTOMATIONS_CHANNEL, "automation/updateRequested") {
+        put("resource", automationUri)
+        putJsonObject("changes") { put("enabled", enabled) }
+    }
+
+fun AhpSessionClient.removeAutomation(automationUri: String): Boolean =
+    dispatchClientAction(AUTOMATIONS_CHANNEL, "automation/removed") { put("resource", automationUri) }
+
+/** Creates a scheduled automation that starts a new session in [workingDirectory] with [prompt]. */
+fun AhpSessionClient.createScheduledAutomation(
+    title: String,
+    prompt: String,
+    cronExpression: String,
+    timeZone: String,
+    workingDirectory: String?
+): Boolean = dispatchClientAction(AUTOMATIONS_CHANNEL, "automation/createRequested") {
+    put("resource", "ahp-automation:/${UUID.randomUUID()}")
+    putJsonObject("definition") {
+        put("title", title)
+        putJsonObject("message") {
+            put("text", prompt)
+            putJsonObject("origin") { put("kind", "automation") }
+        }
+        putJsonObject("session") {
+            workingDirectory?.takeIf { it.isNotBlank() }?.let { dir ->
+                putJsonArray("workingDirectories") { add(toFileUri(dir)) }
+            }
+        }
+        put("enabled", true)
+        putJsonArray("triggers") {
+            add(buildJsonObject {
+                put("id", "schedule-1")
+                put("kind", "schedule")
+                putJsonObject("schedule") {
+                    put("expression", cronExpression)
+                    put("timeZone", timeZone)
+                }
+            })
+        }
+    }
+}
+
+private inline fun <T> runCatchingKeepCancel(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (ce: kotlinx.coroutines.CancellationException) {
+    throw ce
+} catch (e: Exception) {
+    Result.failure(e)
+}
+
+internal object AhpTerminalParser {
+    private val ansiCsi = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
+    private val ansiOsc = Regex("\u001B\\][^\u0007\u001B]*(\u0007|\u001B\\\\)")
+    private val ansiOther = Regex("\u001B[()][0-9A-Za-z]|\u001B[=>]")
+
+    /** Terminal bytes rendered as plain text: ANSI control sequences removed, CR/LF normalised. */
+    private val cursorPosition = Regex("\u001B\\[\\d*(;\\d*)?[Hf]")
+
+    fun toDisplayText(raw: String): String = raw
+        .replace(ansiOsc, "")
+        // Full-screen redraws position the cursor instead of printing newlines; approximate with a line break.
+        .replace(cursorPosition, "\n")
+        .replace(ansiCsi, "")
+        .replace(ansiOther, "")
+        .replace("\r\n", "\n")
+        .replace("\r", "")
+
+    private const val CURSOR_QUERY = "\u001B[6n"
+
+    fun cursorQueryCount(data: String): Int {
+        var count = 0
+        var i = data.indexOf(CURSOR_QUERY)
+        while (i >= 0) {
+            count++
+            i = data.indexOf(CURSOR_QUERY, i + CURSOR_QUERY.length)
+        }
+        return count
+    }
+
+    /** True when the last thing the shell printed is an unanswered cursor query. */
+    fun awaitsCursorReply(rawOutput: String): Boolean = rawOutput.trimEnd().endsWith(CURSOR_QUERY)
+
+    fun parseTerminalList(arr: JsonArray?): List<TerminalInfo> = arr.orEmpty().mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        val uri = o["resource"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        val claim = o["claim"] as? JsonObject
+        TerminalInfo(
+            uri = uri,
+            title = o["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: uri.substringAfterLast('/'),
+            running = (o["lifecycle"] as? JsonObject)?.get("status")?.jsonPrimitive?.contentOrNull != "exited",
+            ownedByClientId = claim?.get("clientId")?.jsonPrimitive?.contentOrNull
+        )
+    }
+
+    fun parseTerminalSnapshot(uri: String, state: JsonObject?, fallbackTitle: String): TerminalViewState {
+        if (state == null) return TerminalViewState(uri = uri, title = fallbackTitle)
+        val content = (state["content"] as? JsonArray).orEmpty().joinToString("") { el ->
+            val p = el as? JsonObject ?: return@joinToString ""
+            when (p["type"]?.jsonPrimitive?.contentOrNull) {
+                "command" -> {
+                    val line = p["commandLine"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val out = p["output"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    "$ $line\n$out"
+                }
+                else -> p["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+        }
+        val lifecycle = state["lifecycle"] as? JsonObject
+        val claim = state["claim"] as? JsonObject
+        return TerminalViewState(
+            uri = uri,
+            title = state["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: fallbackTitle,
+            output = content.takeLast(MAX_TERMINAL_CHARS),
+            running = lifecycle?.get("status")?.jsonPrimitive?.contentOrNull != "exited",
+            exitCode = lifecycle?.get("exitCode")?.jsonPrimitive?.intOrNull,
+            claimKind = claim?.get("kind")?.jsonPrimitive?.contentOrNull,
+            claimClientId = claim?.get("clientId")?.jsonPrimitive?.contentOrNull,
+            isPty = state["isPty"]?.jsonPrimitive?.booleanOrNull ?: true
+        )
+    }
+
+    fun reduceTerminal(view: TerminalViewState, action: JsonObject): TerminalViewState =
+        when (action["type"]?.jsonPrimitive?.contentOrNull) {
+            "terminal/data" -> {
+                val data = action["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                view.copy(output = (view.output + data).takeLast(MAX_TERMINAL_CHARS))
+            }
+            "terminal/cleared" -> view.copy(output = "")
+            "terminal/exited" -> view.copy(running = false, exitCode = action["exitCode"]?.jsonPrimitive?.intOrNull)
+            "terminal/titleChanged" -> view.copy(title = action["title"]?.jsonPrimitive?.contentOrNull ?: view.title)
+            "terminal/claimed" -> {
+                val claim = action["claim"] as? JsonObject
+                view.copy(
+                    claimKind = claim?.get("kind")?.jsonPrimitive?.contentOrNull,
+                    claimClientId = claim?.get("clientId")?.jsonPrimitive?.contentOrNull
+                )
+            }
+            "terminal/commandExecuted" -> {
+                val line = action["commandLine"]?.jsonPrimitive?.contentOrNull
+                if (line.isNullOrBlank()) view else view
+            }
+            else -> view
+        }
+
+    fun parseAutomationEntries(arr: JsonArray?): List<AutomationInfo> =
+        arr.orEmpty().mapNotNull { (it as? JsonObject)?.let(::parseAutomationEntry) }
+
+    fun parseAutomationEntry(o: JsonObject): AutomationInfo? {
+        val uri = o["resource"]?.jsonPrimitive?.contentOrNull ?: return null
+        val def = o["definition"] as? JsonObject
+        val triggers = (def?.get("triggers") as? JsonArray).orEmpty().mapNotNull { t ->
+            val tj = t as? JsonObject ?: return@mapNotNull null
+            when (tj["kind"]?.jsonPrimitive?.contentOrNull) {
+                "schedule" -> "定时 " + ((tj["schedule"] as? JsonObject)?.get("expression")?.jsonPrimitive?.contentOrNull ?: "")
+                "oneTime" -> "单次 " + (tj["runAt"]?.jsonPrimitive?.contentOrNull ?: "")
+                "event" -> "事件 " + (tj["title"]?.jsonPrimitive?.contentOrNull ?: "")
+                else -> null
+            }
+        }
+        val runs = (o["runs"] as? JsonArray).orEmpty().mapNotNull { r ->
+            val rj = r as? JsonObject ?: return@mapNotNull null
+            val lifecycle = rj["lifecycle"] as? JsonObject
+            AutomationRunInfo(
+                uri = rj["resource"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
+                status = lifecycle?.get("status")?.jsonPrimitive?.contentOrNull
+                    ?: rj["status"]?.jsonPrimitive?.contentOrNull ?: "unknown",
+                createdAt = lifecycle?.get("createdAt")?.jsonPrimitive?.contentOrNull,
+                completedAt = lifecycle?.get("completedAt")?.jsonPrimitive?.contentOrNull,
+                origin = (rj["origin"] as? JsonObject)?.get("kind")?.jsonPrimitive?.contentOrNull,
+                primarySession = rj["primarySession"]?.jsonPrimitive?.contentOrNull
+            )
+        }
+        return AutomationInfo(
+            uri = uri,
+            title = def?.get("title")?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: uri.substringAfterLast('/'),
+            prompt = (def?.get("message") as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty(),
+            enabled = def?.get("enabled")?.jsonPrimitive?.booleanOrNull ?: true,
+            nextRunAt = o["nextRunAt"]?.jsonPrimitive?.contentOrNull,
+            runCount = o["runCount"]?.jsonPrimitive?.intOrNull,
+            triggerSummary = triggers.joinToString("；"),
+            operations = (o["operations"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet(),
+            runs = runs
+        )
+    }
+
+    fun reduceAutomations(state: AutomationsState, action: JsonObject): AutomationsState =
+        when (action["type"]?.jsonPrimitive?.contentOrNull) {
+            "automation/set" -> {
+                val entry = (action["automation"] as? JsonObject)?.let(::parseAutomationEntry) ?: return state
+                val idx = state.entries.indexOfFirst { it.uri == entry.uri }
+                val next = if (idx >= 0) state.entries.toMutableList().apply { this[idx] = entry } else state.entries + entry
+                state.copy(entries = next, loading = false)
+            }
+            "automation/removed" -> {
+                val uri = action["resource"]?.jsonPrimitive?.contentOrNull ?: return state
+                state.copy(entries = state.entries.filterNot { it.uri == uri })
+            }
+            else -> state
+        }
+}

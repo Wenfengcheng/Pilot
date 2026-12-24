@@ -674,6 +674,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 sessionMode = parsedMeta.mode,
                 approvalMode = parsedMeta.approvalMode,
                 effectiveApprovalMode = parsedMeta.effectiveApprovalMode,
+                effectiveAutoTier = parsedMeta.effectiveAutoTier,
                 usageInfo = parsedMeta.usageInfo,
                 autoModeResolution = parsedMeta.autoModeResolution,
                 autoTierFailure = parsedMeta.autoTierFailure,
@@ -847,6 +848,7 @@ internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionSt
             sessionMode = parsedMeta.mode.ifBlank { s.sessionMode },
             approvalMode = parsedMeta.approvalMode.ifBlank { s.approvalMode },
             effectiveApprovalMode = parsedMeta.effectiveApprovalMode.ifBlank { s.effectiveApprovalMode },
+            effectiveAutoTier = parsedMeta.effectiveAutoTier ?: s.effectiveAutoTier,
             usageInfo = parsedMeta.usageInfo ?: s.usageInfo,
             autoModeResolution = parsedMeta.autoModeResolution ?: s.autoModeResolution,
             autoTierFailure = parsedMeta.autoTierFailure ?: s.autoTierFailure,
@@ -1482,6 +1484,7 @@ suspend fun AhpSessionClient.attachToSession(
                 sessionMode = parsedMeta.mode,
                 approvalMode = parsedMeta.approvalMode,
                 effectiveApprovalMode = parsedMeta.effectiveApprovalMode,
+                effectiveAutoTier = parsedMeta.effectiveAutoTier,
                 usageInfo = parsedMeta.usageInfo,
                 autoModeResolution = parsedMeta.autoModeResolution,
                 autoTierFailure = parsedMeta.autoTierFailure,
@@ -1651,7 +1654,9 @@ suspend fun AhpSessionClient.createAndAttachSession(
     mode: String? = "interactive",
     modelId: String? = null,
     reasoningEffort: String? = null,
-    contextTier: String? = null
+    contextTier: String? = null,
+    extras: io.github.rinceyuan.pilot.data.CreateSessionExtras = io.github.rinceyuan.pilot.data.CreateSessionExtras(),
+    onWorkspaceGrantRequired: suspend (uri: String, write: Boolean) -> Boolean = { _, _ -> false }
 ): String {
     unsubscribeCurrent()
     val canHotSwitch = webSocket != null && connectedEnvId == env.id
@@ -1684,9 +1689,18 @@ suspend fun AhpSessionClient.createAndAttachSession(
         if (normalizedUri != null) {
             put("workingDirectories", buildJsonArray { add(JsonPrimitive(normalizedUri)) })
         }
-        put("config", buildCreateSessionConfig(mode))
+        put("config", buildCreateSessionConfig(mode, extras))
     }
-    rpcCall("createSession", params)
+    try {
+        rpcCall("createSession", params)
+    } catch (e: AhpRpcException) {
+        // Untrusted working directory: the host names the grant to request, ask the user, then retry once.
+        val grant = e.permissionRequest() ?: throw e
+        if (!onWorkspaceGrantRequired(grant.uri, grant.write)) throw e
+        advanceStep("创建远程会话", "已授权目录，正在重试")
+        requestResourceAccess(grant)
+        rpcCall("createSession", params)
+    }
     attachToSession(token, env, sessionUri, "新远程会话", preserveProgress = true)
     val cleanModelId = modelId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
     if (cleanModelId != null) {
@@ -1703,16 +1717,25 @@ suspend fun AhpSessionClient.createAndAttachSession(
     return sessionUri
 }
 
-internal fun buildCreateSessionConfig(mode: String?): JsonObject = buildJsonObject {
+internal fun buildCreateSessionConfig(
+    mode: String?,
+    extras: io.github.rinceyuan.pilot.data.CreateSessionExtras = io.github.rinceyuan.pilot.data.CreateSessionExtras()
+): JsonObject = buildJsonObject {
     put("remoteSession", "on")
     val cleanMode = mode?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanMode != null) {
         put("mode", cleanMode)
         // Ensure plan mode defaults to manual confirmation rather than auto-proceeding.
         if (cleanMode == "plan") {
-            put("approvalMode", "ask")
+            put("approvalMode", "manual")
         }
     }
+    if (extras.target == "worktree") put("target", "worktree")
+    // checkoutBranch switches the existing checkout's HEAD; it must not ride along with a fresh worktree.
+    if (extras.target != "worktree") {
+        extras.checkoutBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("checkoutBranch", it) }
+    }
+    if (extras.imageGeneration) put("imageGeneration", true)
 }
 
 /**

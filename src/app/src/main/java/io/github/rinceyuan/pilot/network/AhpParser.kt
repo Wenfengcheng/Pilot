@@ -58,6 +58,7 @@ object AhpParser {
         val mode: String = "",
         val approvalMode: String = "",
         val effectiveApprovalMode: String = "",
+        val effectiveAutoTier: String? = null,
         val usageInfo: SessionUsageInfo? = null,
         val autoModeResolution: AutoModeResolution? = null,
         val autoTierFailure: AutoTierFailureNotice? = null,
@@ -168,6 +169,7 @@ object AhpParser {
             mode = mode,
             approvalMode = approvalMode,
             effectiveApprovalMode = effectiveApproval,
+            effectiveAutoTier = configValues?.get("effectiveAutoTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
             usageInfo = usageInfo,
             autoModeResolution = autoModeResolution,
             autoTierFailure = autoTierFailure,
@@ -728,14 +730,15 @@ object AhpParser {
                 .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
                 .firstOrNull { !io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(it) }
                 .orEmpty()
+            // AHP SessionStatus bit set (CLI 1.0.129): Idle = 1, Error = 2, InProgress = 8,
+            // InputNeeded = 8|16, IsRead = 32, IsArchived = 64. An errored session stays usable, so it maps to idle.
             val statusInt = obj["status"]?.jsonPrimitive?.intOrNull
-            val stateStr = when (statusInt) {
-                2 -> "in_progress"
-                else -> "idle"
-            }
+            val stateStr = if (statusInt != null && (statusInt and 8) != 0) "in_progress" else "idle"
             val modifiedAt = obj["modifiedAt"]?.jsonPrimitive?.contentOrNull
             val createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull
             val rawWorkingDir = listOf(
+                // CLI 1.0.129 publishes `workingDirectories: [file URI, ...]`; the first one is the primary directory
+                ((obj["workingDirectories"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.contentOrNull,
                 obj["workingDirectory"]?.jsonPrimitive?.contentOrNull,
                 obj["cwd"]?.jsonPrimitive?.contentOrNull,
                 obj["directory"]?.jsonPrimitive?.contentOrNull,
@@ -752,7 +755,8 @@ object AhpParser {
                 ahpResourceUri = resource,
                 lastUpdatedAt = modifiedAt ?: createdAt,
                 createdAt = createdAt,
-                workingDirectory = rawWorkingDir
+                workingDirectory = rawWorkingDir,
+                hostIsRead = statusInt?.let { (it and 32) != 0 }
             )
         }
     }

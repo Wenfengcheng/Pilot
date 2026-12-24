@@ -1285,7 +1285,7 @@ class AhpSessionClient(
             if (err != null) {
                 val code = err["code"]?.jsonPrimitive?.intOrNull ?: -1
                 val errMsg = err["message"]?.jsonPrimitive?.contentOrNull ?: "RPC Error"
-                deferred.completeExceptionally(IllegalStateException("RPC $code: $errMsg"))
+                deferred.completeExceptionally(AhpRpcException(code, errMsg, err["data"]))
             } else {
                 deferred.complete(msg["result"] ?: buildJsonObject {})
             }
@@ -1319,6 +1319,7 @@ class AhpSessionClient(
             var nextEffort = s.selectedReasoningEffort
             var nextContextTier = s.selectedContextTier
             var nextProviderId = s.selectedProviderId
+            var nextAutoTier = s.selectedAutoTier
 
             for ((params, action) in batch) {
                 val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1339,6 +1340,7 @@ class AhpSessionClient(
                             nextEffort = cfg?.get("reasoningEffort")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                             nextContextTier = cfg?.get("contextTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                             nextProviderId = cfg?.get("providerId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            nextAutoTier = cfg?.get("autoTier")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         }
                     }
                     "chat/turnsLoaded" -> {
@@ -1429,6 +1431,7 @@ class AhpSessionClient(
                 selectedReasoningEffort = nextEffort,
                 selectedContextTier = nextContextTier,
                 selectedProviderId = nextProviderId,
+                selectedAutoTier = nextAutoTier,
                 errorMessage = if (shouldClearStaleError) null else s.errorMessage
             )
         }
@@ -1500,6 +1503,8 @@ class AhpSessionClient(
             trackedClientSeqs = dispatchedSeqs
         )
 
+        if (handleExtraChannelAction(channel, action)) return
+
         val actionType = action["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (actionType in setOf(
                 "session/metaChanged",
@@ -1546,11 +1551,13 @@ class AhpSessionClient(
                         val mode = cfgObj["mode"]?.jsonPrimitive?.contentOrNull
                         val approval = cfgObj["approvalMode"]?.jsonPrimitive?.contentOrNull
                         val effApproval = cfgObj["effectiveApprovalMode"]?.jsonPrimitive?.contentOrNull
+                        val effTier = cfgObj["effectiveAutoTier"]?.jsonPrimitive?.contentOrNull
                         _state.update { s ->
                             s.copy(
                                 sessionMode = mode ?: s.sessionMode,
                                 approvalMode = approval ?: s.approvalMode,
-                                effectiveApprovalMode = effApproval ?: s.effectiveApprovalMode
+                                effectiveApprovalMode = effApproval ?: s.effectiveApprovalMode,
+                                effectiveAutoTier = effTier ?: s.effectiveAutoTier
                             )
                         }
                     } else {
@@ -1562,6 +1569,7 @@ class AhpSessionClient(
                                     "mode" -> s.copy(sessionMode = value)
                                     "approvalMode" -> s.copy(approvalMode = value)
                                     "effectiveApprovalMode" -> s.copy(effectiveApprovalMode = value)
+                                    "effectiveAutoTier" -> s.copy(effectiveAutoTier = value.ifBlank { null })
                                     else -> s
                                 }
                             }

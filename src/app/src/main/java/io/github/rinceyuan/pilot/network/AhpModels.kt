@@ -4,6 +4,11 @@ import android.util.Log
 import io.github.rinceyuan.pilot.crypto.HpkeSealer
 import io.github.rinceyuan.pilot.data.ActiveClientInfo
 import io.github.rinceyuan.pilot.data.AutoModeResolution
+import io.github.rinceyuan.pilot.data.AutoTiersInfo
+import io.github.rinceyuan.pilot.data.AutomationsState
+import io.github.rinceyuan.pilot.data.TerminalInfo
+import io.github.rinceyuan.pilot.data.TerminalViewState
+import io.github.rinceyuan.pilot.data.SessionCreditsUsage
 import io.github.rinceyuan.pilot.data.AutoTierFailureNotice
 import io.github.rinceyuan.pilot.data.AutopilotObjectiveInfo
 import io.github.rinceyuan.pilot.data.BackgroundWorkItem
@@ -143,6 +148,15 @@ data class LiveSessionState(
     val approvalMode: String = "",
     val effectiveApprovalMode: String = "",
     val usageInfo: SessionUsageInfo? = null,
+    val sessionCredits: SessionCreditsUsage? = null,
+    val autoTiers: AutoTiersInfo? = null,
+    /** Tier requested for the `auto` model; null = host default. */
+    val selectedAutoTier: String? = null,
+    /** Tier the runtime committed (`config.values.effectiveAutoTier`). */
+    val effectiveAutoTier: String? = null,
+    val hostTerminals: List<TerminalInfo> = emptyList(),
+    val terminalView: TerminalViewState = TerminalViewState(),
+    val automations: AutomationsState = AutomationsState(),
     val autoModeResolution: AutoModeResolution? = null,
     val autoTierFailure: AutoTierFailureNotice? = null,
     val checkpoints: List<CheckpointSummary> = emptyList(),

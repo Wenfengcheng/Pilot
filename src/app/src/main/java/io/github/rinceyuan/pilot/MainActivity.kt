@@ -90,6 +90,29 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                uiState.workspaceGrantPrompt?.let { grant ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { vm.answerWorkspaceGrant(false) },
+                        title = { androidx.compose.material3.Text("授权访问工作目录？") },
+                        text = {
+                            androidx.compose.material3.Text(
+                                "宿主机尚未信任该目录，需要授予" + (if (grant.write) "读写" else "读取") +
+                                    "权限后才能在此创建会话：\n" + grant.uri.removePrefix("file:///")
+                            )
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { vm.answerWorkspaceGrant(true) }) {
+                                androidx.compose.material3.Text("授权并继续")
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = { vm.answerWorkspaceGrant(false) }) {
+                                androidx.compose.material3.Text("取消")
+                            }
+                        }
+                    )
+                }
+
                 when (uiState.screen) {
                     AppScreen.LOGIN -> LoginScreen(
                         state = uiState,
@@ -115,6 +138,10 @@ class MainActivity : ComponentActivity() {
                             onToggleHostFilter = vm::toggleHostFilter,
                             onOpenSession = vm::openSession,
                             onCreateSession = vm::createNewRemoteSession,
+                            onLoadCheckoutBranches = vm::loadCheckoutBranches,
+                            onAddProject = vm::addRemoteProject,
+                            onCloneProject = vm::cloneRemoteProject,
+                            onRemoveProject = vm::removeRemoteProject,
                             onTogglePin = vm::togglePinSession,
                             onArchiveSession = vm::archiveSession,
                             onDeleteSession = vm::deleteSession,
@@ -227,6 +254,29 @@ class MainActivity : ComponentActivity() {
                             onUpdateApprovalMode = vm::updateApprovalMode,
                             onRepairSandbox = vm::repairSandbox,
                             onForceDisposeTerminal = vm::forceDisposeTerminal,
+                            onSetMcpServerRunning = vm::setMcpServerRunning,
+                            cloudSteerable = uiState.activeSessionSummary?.let { it.remoteSteerable == true && !it.taskId.isNullOrBlank() } == true && liveState.phase == io.github.rinceyuan.pilot.data.ConnectionPhase.READ_ONLY_HISTORY,
+                            onAbortCloudTask = vm::abortCloudTask,
+                            onCreateCloudPullRequest = vm::createCloudTaskPullRequest,
+                            onSelectAutoTier = vm::selectAutoTier,
+                            terminalAutomationActions = androidx.compose.runtime.remember(vm) {
+                                io.github.rinceyuan.pilot.ui.chat.TerminalAutomationActions(
+                                    refreshTerminals = vm::refreshHostTerminals,
+                                    openTerminal = vm::openTerminal,
+                                    closeTerminal = vm::closeTerminal,
+                                    takeOverTerminal = vm::takeOverTerminal,
+                                    sendTerminalInput = vm::sendTerminalInput,
+                                    createTerminal = vm::createTerminal,
+                                    disposeTerminal = vm::disposeTerminal,
+                                    openAutomations = vm::openAutomations,
+                                    closeAutomations = vm::closeAutomations,
+                                    runAutomation = vm::runAutomationNow,
+                                    setAutomationEnabled = vm::setAutomationEnabled,
+                                    removeAutomation = vm::removeAutomation,
+                                    loadAutomationRuns = vm::loadAutomationRuns,
+                                    createAutomation = vm::createAutomation
+                                )
+                            },
                             onDisposeSession = vm::disposeCurrentSession,
                             onCreateNewSessionOnSameHost = vm::createNewSessionOnActiveHost,
                             onLoadOlderTurns = vm::loadOlderTurns

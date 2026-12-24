@@ -77,6 +77,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -87,6 +88,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,8 +130,13 @@ fun SessionListScreen(
         mode: String?,
         modelId: String?,
         reasoningEffort: String?,
-        contextTier: String?
+        contextTier: String?,
+        extras: io.github.rinceyuan.pilot.data.CreateSessionExtras
     ) -> Unit,
+    onLoadCheckoutBranches: (targetEnvId: String?, workingDirectory: String) -> Unit = { _, _ -> },
+    onAddProject: (targetEnvId: String?, path: String) -> Unit = { _, _ -> },
+    onCloneProject: (targetEnvId: String?, url: String) -> Unit = { _, _ -> },
+    onRemoveProject: (targetEnvId: String?, projectId: String) -> Unit = { _, _ -> },
     onTogglePin: (SessionSummary) -> Unit = {},
     onArchiveSession: (SessionSummary) -> Unit = {},
     onDeleteSession: (SessionSummary) -> Unit = {},
@@ -163,14 +171,21 @@ fun SessionListScreen(
             onLoadProjects = onLoadRemoteProjects,
             onBrowseDirectory = onBrowseDirectory,
             onClearDirectory = onClearDirectory,
+            branchOptions = state.branchOptions,
+            isLoadingBranches = state.isLoadingBranches,
+            projectOperation = state.projectOperation,
+            onLoadBranches = onLoadCheckoutBranches,
+            onAddProject = onAddProject,
+            onCloneProject = onCloneProject,
+            onRemoveProject = onRemoveProject,
             onDismiss = {
                 onClearDirectory()
                 showCreateDialog = false
             },
-            onConfirm = { envId, dir, mode, modelId, effort, contextTier ->
+            onConfirm = { envId, dir, mode, modelId, effort, contextTier, extras ->
                 onClearDirectory()
                 showCreateDialog = false
-                onCreateSession(envId, dir.ifBlank { null }, mode, modelId, effort, contextTier)
+                onCreateSession(envId, dir.ifBlank { null }, mode, modelId, effort, contextTier, extras)
             }
         )
     }
@@ -282,6 +297,8 @@ fun SessionListScreen(
     }
     val liveCount = baseSessions.count { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
     val onlineHosts = state.onlineHosts
+    var groupByProject by rememberSaveable { mutableStateOf(false) }
+    val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
     val runningCounts = remember(state.sessions, onlineHosts, hostActiveSessionUris) {
         runningSessionCountsByHost(state.sessions, onlineHosts.mapTo(HashSet()) { it.id }, hostActiveSessionUris)
     }
@@ -615,6 +632,18 @@ fun SessionListScreen(
                         onClick = { onSelectFilter(SessionFilter.HISTORY) },
                         label = { Text("历史") }
                     )
+                    Spacer(Modifier.weight(1f))
+                    FilterChip(
+                        selected = groupByProject,
+                        onClick = { groupByProject = !groupByProject },
+                        label = {
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = if (groupByProject) "取消按目录分组" else "按目录分组",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
                 }
             }
 
@@ -681,7 +710,32 @@ fun SessionListScreen(
                     }
                 }
             } else {
+                val sessionRow: @Composable (SessionSummary) -> Unit = { session ->
+                    val isHostOnline = state.environments.any {
+                        it.id == session.environmentId && it.status == "online"
+                    }
+                    val hostKnownActive = session.environmentId?.let { hostActiveSessionUris[it] }
+                    val hostConfirmedActive = hostKnownActive?.let { set ->
+                        session.ahpResourceUri != null && session.ahpResourceUri in set
+                    }
+                    SessionCard(
+                        session = session,
+                        hostShortName = state.hostShortNameFor(session.environmentId),
+                        isHostOnline = isHostOnline,
+                        hostConfirmedActive = hostConfirmedActive,
+                        isPinned = state.isPinned(session),
+                        attention = state.attentionSessions[session.id],
+                        onClick = { onOpenSession(session) },
+                        onTogglePin = { onTogglePin(session) },
+                        onArchive = { onArchiveSession(session) },
+                        onRequestDelete = { pendingDeleteSession = session }
+                    )
+                }
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                // Group headers are inserted above the anchored first item; jump to the top so they are visible.
+                LaunchedEffect(groupByProject) { listState.scrollToItem(0) }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(horizontalSafeInsets),
@@ -693,32 +747,59 @@ fun SessionListScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)
                 ) {
-                    items(state.filteredSessions, key = { it.id }) { session ->
-                        val isHostOnline = state.environments.any {
-                            it.id == session.environmentId && it.status == "online"
+                    val grouped = if (groupByProject) groupSessionsByProject(state.filteredSessions) else null
+                    grouped?.forEach { (project, members) ->
+                        item(key = "group:$project") {
+                            val running = members.count { it.state == "in_progress" }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { collapsedGroups[project] = !(collapsedGroups[project] ?: false) }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (collapsedGroups[project] == true) Icons.Default.ChevronRight else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = GhColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = project,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = GhColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (running > 0) "${members.size} · 运行中 $running" else "${members.size}",
+                                    fontSize = 11.sp,
+                                    color = if (running > 0) GhColors.Green else GhColors.TextSecondary
+                                )
+                            }
                         }
-                        val hostKnownActive = session.environmentId?.let { hostActiveSessionUris[it] }
-                        val hostConfirmedActive = hostKnownActive?.let { set ->
-                            session.ahpResourceUri != null && session.ahpResourceUri in set
+                        if (collapsedGroups[project] != true) {
+                            items(members, key = { it.id }) { session -> sessionRow(session) }
                         }
-                        SessionCard(
-                            session = session,
-                            hostShortName = state.hostShortNameFor(session.environmentId),
-                            isHostOnline = isHostOnline,
-                            hostConfirmedActive = hostConfirmedActive,
-                            isPinned = state.isPinned(session),
-                            attention = state.attentionSessions[session.id],
-                            onClick = { onOpenSession(session) },
-                            onTogglePin = { onTogglePin(session) },
-                            onArchive = { onArchiveSession(session) },
-                            onRequestDelete = { pendingDeleteSession = session }
-                        )
                     }
+                    if (grouped == null) items(state.filteredSessions, key = { it.id }) { session -> sessionRow(session) }
                 }
             }
         }
     }
 }
+
+/** Groups sessions by project (working-directory leaf), keeping the incoming order within and across groups. */
+internal fun groupSessionsByProject(sessions: List<SessionSummary>): List<Pair<String, List<SessionSummary>>> {
+    fun leaf(s: SessionSummary) = s.workingDirectory?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')
+        ?.takeIf { it.isNotBlank() } ?: "未知目录"
+    // Windows paths are case-insensitive; group on a lowercase key but show the first spelling seen.
+    return sessions.groupBy { leaf(it).lowercase() }.values.map { group -> leaf(group.first()) to group }
+}
+
 
 @Composable
 private fun HostStatusBanner(
@@ -1125,6 +1206,13 @@ private fun CreateSessionDialog(
     onLoadProjects: (targetEnvId: String?) -> Unit,
     onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit,
     onClearDirectory: () -> Unit,
+    branchOptions: List<io.github.rinceyuan.pilot.data.ConfigCompletionItem>,
+    isLoadingBranches: Boolean,
+    projectOperation: String?,
+    onLoadBranches: (targetEnvId: String?, workingDirectory: String) -> Unit,
+    onAddProject: (targetEnvId: String?, path: String) -> Unit,
+    onCloneProject: (targetEnvId: String?, url: String) -> Unit,
+    onRemoveProject: (targetEnvId: String?, projectId: String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (
         targetEnvId: String?,
@@ -1132,7 +1220,8 @@ private fun CreateSessionDialog(
         mode: String,
         modelId: String?,
         reasoningEffort: String?,
-        contextTier: String?
+        contextTier: String?,
+        extras: io.github.rinceyuan.pilot.data.CreateSessionExtras
     ) -> Unit
 ) {
     var selectedHostId by remember(onlineHosts, initialHostId) {
@@ -1156,11 +1245,22 @@ private fun CreateSessionDialog(
     var selectedEffort by remember { mutableStateOf<String?>(null) }
     var selectedContextTier by remember { mutableStateOf<String?>(null) }
     var showBrowser by remember { mutableStateOf(false) }
+    var useWorktree by remember { mutableStateOf(false) }
+    var checkoutBranch by remember { mutableStateOf<String?>(null) }
+    var imageGeneration by remember { mutableStateOf(false) }
+    var showProjectManager by remember { mutableStateOf(false) }
+    var cloneUrl by remember { mutableStateOf("") }
     val modes = listOf(
         "interactive" to "交互模式",
         "plan" to "计划模式（手动）",
         "autopilot" to "自动模式"
     )
+
+    LaunchedEffect(selectedHostId, dir) {
+        checkoutBranch = null
+        kotlinx.coroutines.delay(600)
+        onLoadBranches(selectedHostId, dir.trim())
+    }
 
     LaunchedEffect(selectedHostId) {
         onClearDirectory()
@@ -1376,6 +1476,88 @@ private fun CreateSessionDialog(
                         }
                     }
                 }
+                TextButton(
+                    onClick = { showProjectManager = !showProjectManager },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        if (showProjectManager) "收起项目管理" else "管理宿主机项目（添加 / 克隆 / 移除）",
+                        color = GhColors.Primary,
+                        fontSize = 12.sp
+                    )
+                }
+                if (showProjectManager) {
+                    ProjectManagerPanel(
+                        projects = remoteProjects,
+                        currentDir = dir.trim(),
+                        cloneUrl = cloneUrl,
+                        onCloneUrlChange = { cloneUrl = it },
+                        projectOperation = projectOperation,
+                        onAddCurrentDir = { onAddProject(selectedHostId, dir.trim()) },
+                        onClone = { onCloneProject(selectedHostId, cloneUrl.trim()) },
+                        onRemove = { onRemoveProject(selectedHostId, it) }
+                    )
+                }
+                if (dir.isNotBlank()) {
+                    Text(
+                        text = "会话位置",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GhColors.TextSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !useWorktree,
+                            onClick = { useWorktree = false },
+                            label = { Text("直接使用该目录", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = useWorktree,
+                            onClick = { useWorktree = true },
+                            label = { Text("新建 git worktree", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                    if (useWorktree) {
+                        Text("将基于该目录当前分支新建 worktree，不影响原目录", fontSize = 11.sp, color = GhColors.TextSecondary)
+                    } else if (isLoadingBranches || branchOptions.isNotEmpty()) {
+                        Text(
+                            text = "检出分支（会切换该目录的 HEAD）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GhColors.TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = checkoutBranch == null,
+                                onClick = { checkoutBranch = null },
+                                label = { Text("不切换", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                            )
+                            if (isLoadingBranches) {
+                                LowPowerSpinner(modifier = Modifier.size(14.dp).align(Alignment.CenterVertically), strokeWidth = 2.dp, color = GhColors.Primary)
+                            }
+                            branchOptions.forEach { b ->
+                                FilterChip(
+                                    selected = checkoutBranch == b.value,
+                                    onClick = { checkoutBranch = b.value },
+                                    label = { Text(b.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
+                        branchOptions.firstOrNull { it.value == checkoutBranch }?.description?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, fontSize = 11.sp, color = GhColors.TextSecondary)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("启用图像生成", style = MaterialTheme.typography.labelMedium, color = GhColors.TextSecondary)
+                        Text("允许 Copilot 生成 / 编辑图片（创建后不可更改）", fontSize = 11.sp, color = GhColors.TextSecondary)
+                    }
+                    Switch(checked = imageGeneration, onCheckedChange = { imageGeneration = it })
+                }
                 Text(
                     text = "初始执行模式",
                     style = MaterialTheme.typography.labelMedium,
@@ -1503,7 +1685,13 @@ private fun CreateSessionDialog(
                         selectedMode,
                         selectedModelId,
                         selectedEffort,
-                        selectedContextTier
+                        selectedContextTier,
+                        io.github.rinceyuan.pilot.data.CreateSessionExtras(
+                            target = if (useWorktree && dir.isNotBlank()) "worktree" else "workspace",
+                            // checkoutBranch switches the existing checkout's HEAD, so never combine it with a worktree.
+                            checkoutBranch = checkoutBranch.takeIf { dir.isNotBlank() && !useWorktree },
+                            imageGeneration = imageGeneration
+                        )
                     )
                 }
             ) {
@@ -1516,6 +1704,71 @@ private fun CreateSessionDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ProjectManagerPanel(
+    projects: List<RemoteProjectInfo>,
+    currentDir: String,
+    cloneUrl: String,
+    onCloneUrlChange: (String) -> Unit,
+    projectOperation: String?,
+    onAddCurrentDir: () -> Unit,
+    onClone: () -> Unit,
+    onRemove: (String) -> Unit
+) {
+    val busy = projectOperation != null
+    Surface(
+        color = GhColors.Bg,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, GhColors.Border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (busy) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LowPowerSpinner(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                    Text("$projectOperation 中…", fontSize = 11.5.sp, color = GhColors.TextSecondary)
+                }
+            }
+            if (projects.isEmpty()) {
+                Text("宿主机还没有登记的项目", fontSize = 11.5.sp, color = GhColors.TextSecondary)
+            }
+            projects.forEach { p ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, fontSize = 12.sp, color = GhColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(p.path, fontSize = 10.sp, color = GhColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(onClick = { onRemove(p.id) }, enabled = !busy) {
+                        Text("移除", color = GhColors.Red, fontSize = 12.sp)
+                    }
+                }
+            }
+            TextButton(
+                onClick = onAddCurrentDir,
+                enabled = !busy && currentDir.isNotBlank(),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    if (currentDir.isBlank()) "先在上方填写目录，再添加为项目" else "将当前目录添加为项目",
+                    fontSize = 12.sp
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = cloneUrl,
+                    onValueChange = onCloneUrlChange,
+                    singleLine = true,
+                    label = { Text("Git 仓库地址", fontSize = 11.sp) },
+                    placeholder = { Text("https://github.com/owner/repo", fontSize = 11.sp) },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onClone, enabled = !busy && cloneUrl.isNotBlank()) { Text("克隆") }
+            }
+        }
+    }
 }
 
 private fun normalizeRemotePath(path: String): String {
