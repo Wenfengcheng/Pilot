@@ -900,6 +900,8 @@ internal fun AhpSessionClient.buildChatSubscribeParams(chatUri: String, maxTurns
     putJsonObject("delivery") {
         put("maxLatencyMs", 80)
     }
+    // CLI 1.0.129 parses view.turns (i64) but ignores it: 5, 10, 20, 0 and -5 all return every turn,
+    // and flowControl.receive limits are ignored too. Snapshot size is bounded only by the caching paths.
     putJsonObject("view") {
         put("turns", maxTurns)
     }
