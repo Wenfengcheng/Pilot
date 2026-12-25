@@ -619,7 +619,8 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                 val newParts = if (isErrorAction && !errMsg.isNullOrBlank()) {
                     settledParts + ChatPart.Markdown(
                         id = "$id-err-${settledParts.size}",
-                        content = "⚠️ 错误: $errMsg"
+                        content = "⚠️ 错误: $errMsg" +
+                            (AhpExtrasParser.turnErrorHint(errMsg)?.let { "\n\n> $it" } ?: "")
                     )
                 } else {
                     settledParts

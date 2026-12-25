@@ -197,6 +197,10 @@ class HostExtrasParsingTest {
                 "and select an available provider/model pair."
         ))
         assertFalse(AhpExtrasParser.isModelCatalogMiss(msg))
+        assertTrue(AhpExtrasParser.turnErrorHint("Execution failed: Model \"M365/claude-opus-5.5\" is not available.")
+            ?.contains("M365/claude-opus-5.5") == true)
+        assertTrue(AhpExtrasParser.turnErrorHint("Provider model 'M365/claude-opus-5.5' is not registered") != null)
+        assertNull(AhpExtrasParser.turnErrorHint("Execution failed: Model \"gemini-4-neon\" is not available."))
         assertTrue(AhpExtrasParser.isModelCatalogMiss(
             "internal error: copilot-sdk set_model: RPC error -32603: Request session.model.switchTo failed " +
                 "with message: Provider model 'M365/claude-opus-5.5' is not registered"

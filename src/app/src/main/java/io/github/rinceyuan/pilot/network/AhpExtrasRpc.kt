@@ -158,6 +158,21 @@ internal object AhpExtrasParser {
     fun isModelCatalogMiss(message: String?): Boolean =
         message != null && modelCatalogMissMarkers.any { message.contains(it, ignoreCase = true) }
 
+    private val byokModelUnavailable = Regex(
+        """(?:Model "|Provider model ')([A-Za-z0-9_.-]+/[^"']+)["'] is not (?:available|registered)"""
+    )
+
+    /**
+     * Explains errors whose cause is not obvious from the host text. A provider-qualified model
+     * (`<provider>/<model>`) comes from the PC's providers.json, which the CLI hands only to sessions its own
+     * UI opens; a dormant session the host wakes for a phone message has cloud models only.
+     */
+    fun turnErrorHint(message: String?): String? {
+        val model = message?.let { byokModelUnavailable.find(it)?.groupValues?.get(1) } ?: return null
+        return "「$model」是电脑 providers.json 里的自定义模型。会话在电脑上未打开时，由手机唤醒的会话不会加载自定义模型。" +
+            "请先在电脑 CLI 打开这个会话（/resume），再从手机发送；或在模型菜单换成云端模型。"
+    }
+
     private val modelCatalogMissMarkers = listOf(
         "unavailable from the requested provider",
         "' is not registered",

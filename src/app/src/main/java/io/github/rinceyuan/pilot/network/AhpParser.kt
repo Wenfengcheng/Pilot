@@ -574,7 +574,10 @@ object AhpParser {
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull
                     ?: obj["content"]?.jsonPrimitive?.contentOrNull
                     ?: ""
-                if (errMsg.isNotBlank()) ChatPart.Markdown(id = id, content = "⚠️ 错误: $errMsg") else null
+                if (errMsg.isNotBlank()) {
+                    val hint = AhpExtrasParser.turnErrorHint(errMsg)?.let { "\n\n> $it" } ?: ""
+                    ChatPart.Markdown(id = id, content = "⚠️ 错误: $errMsg$hint")
+                } else null
             }
             else -> {
                 val fallback = obj["content"]?.jsonPrimitive?.contentOrNull
