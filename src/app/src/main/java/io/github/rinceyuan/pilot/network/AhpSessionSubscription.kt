@@ -1267,6 +1267,8 @@ suspend fun AhpSessionClient.attachToSession(
     // The AWPS fast resume above only remembers the last host's client id. Switching back to a host we
     // left earlier lands here with a brand-new socket; host serverSeq survives reconnects, so replay just
     // the missed actions on top of the cached transcript before falling back to a full chat snapshot.
+    // The authenticate inside ensureConnected cannot be skipped even though reconnect drops it again:
+    // on an unauthenticated connection reconnect reports the session and chat channels as missing.
     if (!canTryHotIncremental && !reloadFullHistory && cachedTarget?.canIncrementalReplayFor(env.id) == true) {
         val replayed = tryHotIncrementalReplay(token, env, cachedTarget, passiveWarning)
         Log.i("AhpClient", "Cold-socket incremental replay for $sessionUri from seq=${cachedTarget.lastServerSeq}: $replayed")
