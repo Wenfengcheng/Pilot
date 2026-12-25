@@ -1173,7 +1173,7 @@ suspend fun AhpSessionClient.attachToSession(
     val hasMatchingResumeTarget = lastReconnectEnvId == env.id && !resumeChatUri.isNullOrBlank()
     // A parked socket for this host is restored further down; a fast resume here would open a second
     // connection with the same client id while the parked one is still alive.
-    val hasParkedForHost = parked?.env?.id == env.id && connectedEnvId != env.id
+    val hasParkedForHost = hasParkedConnection(env.id) && connectedEnvId != env.id
     if (!hasParkedForHost && shouldAttemptFastResume(
             forceReconnect = forceReconnect,
             hasLiveSocket = webSocket != null,
@@ -1219,7 +1219,7 @@ suspend fun AhpSessionClient.attachToSession(
 
     unsubscribeCurrent()
     // Switching back to the host we just left: reuse its parked socket so the hot paths below apply.
-    if (!forceReconnect && connectedEnvId != env.id && parked?.env?.id == env.id) {
+    if (!forceReconnect && connectedEnvId != env.id && hasParkedConnection(env.id)) {
         connectMutex.withLock { restoreParkedConnection(env.id) }
     }
     val canHotSwitch = !forceReconnect && webSocket != null && connectedEnvId == env.id
