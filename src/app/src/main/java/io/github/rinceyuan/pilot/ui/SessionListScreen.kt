@@ -94,7 +94,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1018,6 +1021,7 @@ private fun SessionCard(
     val looksStoppedOnHost = isLikelyStaleRunningSession(session, liveControllable, isStaleOnHost)
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val isUnread = attention == SessionAttention.COMPLETED
     val dotColor = when {
         isStaleOnHost -> GhColors.Yellow
         session.state == "in_progress" && liveControllable -> GhColors.Green
@@ -1030,7 +1034,9 @@ private fun SessionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = GhColors.Surface),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isUnread) GhColors.Purple.copy(alpha = 0.07f).compositeOver(GhColors.Surface) else GhColors.Surface
+        ),
         border = BorderStroke(
             if (isLiveRunning) 1.5.dp else 1.dp,
             when {
@@ -1042,7 +1048,13 @@ private fun SessionCard(
         ),
         shape = RoundedCornerShape(14.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .drawBehind {
+                    if (isUnread) drawRect(GhColors.Purple, size = Size(4.dp.toPx(), size.height))
+                }
+                .padding(14.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -1080,14 +1092,14 @@ private fun SessionCard(
                 if (attention != null) {
                     val isNeedsAction = attention == SessionAttention.NEEDS_ATTENTION
                     Surface(
-                        color = (if (isNeedsAction) GhColors.Yellow else GhColors.Green).copy(alpha = 0.22f),
+                        color = if (isNeedsAction) GhColors.Yellow.copy(alpha = 0.22f) else GhColors.Purple,
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
                             text = if (isNeedsAction) "待办" else "未读",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isNeedsAction) GhColors.Yellow else GhColors.Green,
+                            fontWeight = if (isNeedsAction) FontWeight.SemiBold else FontWeight.Bold,
+                            color = if (isNeedsAction) GhColors.Yellow else GhColors.Bg,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }

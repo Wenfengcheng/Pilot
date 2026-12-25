@@ -15,6 +15,8 @@ object GhColors {
     val Green = Color(0xFF3FB950)
     val Yellow = Color(0xFFD29922)
     val Red = Color(0xFFF85149)
+    /** Finished-but-unread sessions (GitHub's "done" purple), distinct from running green. */
+    val Purple = Color(0xFFA371F7)
     val TextPrimary = Color(0xFFE6EDF3)
     val TextSecondary = Color(0xFF8B949E)
     val UserBubble = Color(0xFF1F6FEB)
