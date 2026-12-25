@@ -279,6 +279,57 @@ class AhpSessionClient(
         if (authGap.value) closeAuthGap()
     }
 
+    /*
+     * A `reconnect` returns the missed actions in its response, but live actions for the same channels can
+     * reach the socket before that response is applied (the caller still re-authenticates first). Applied
+     * early they arrive out of order, or are dropped because the channel is not current yet while their
+     * serverSeq is still recorded, so a later replay skips them for good (e.g. a lost chat/turnComplete
+     * leaves the turn "running"). The gate holds such live actions until the replay has been applied.
+     */
+    private val replayGateLock = Any()
+    @Volatile private var replayGateChannels: Set<String> = emptySet()
+    private val replayGateQueue = ArrayList<JsonObject>()
+    private var replayGateToken = 0L
+
+    /** Returns the token that [releaseReplayGate] / [discardReplayGate] need, so a stale caller cannot end a newer gate. */
+    internal fun openReplayGate(channels: Set<String>): Long = synchronized(replayGateLock) {
+        replayGateQueue.clear()
+        replayGateChannels = channels
+        ++replayGateToken
+    }
+
+    /** Applies [replayed] first, then the live actions held since the gate opened, in arrival order. */
+    internal fun releaseReplayGate(token: Long, replayed: List<JsonObject> = emptyList()) {
+        if (synchronized(replayGateLock) { token != replayGateToken || replayGateChannels.isEmpty() }) {
+            replayed.forEach { handleActionParams(it) }
+            return
+        }
+        replayed.forEach { handleActionParams(it, bypassReplayGate = true) }
+        while (true) {
+            val batch = synchronized(replayGateLock) {
+                if (token != replayGateToken) return
+                if (replayGateQueue.isEmpty()) {
+                    replayGateChannels = emptySet()
+                    return
+                }
+                replayGateQueue.toList().also { replayGateQueue.clear() }
+            }
+            batch.forEach { handleActionParams(it, bypassReplayGate = true) }
+        }
+    }
+
+    /**
+     * Drops held actions when a replay is abandoned (the fallback reloads fresh snapshots). With a [token],
+     * only that replay's gate is discarded; without one (socket closed, session left) any gate is.
+     */
+    internal fun discardReplayGate(token: Long? = null) {
+        synchronized(replayGateLock) {
+            if (token != null && token != replayGateToken) return
+            replayGateQueue.clear()
+            replayGateChannels = emptySet()
+        }
+    }
+
     @Volatile
     internal var activeHistoryBackfillJob: Job? = null
 
@@ -814,6 +865,7 @@ class AhpSessionClient(
     }
 
     fun unsubscribeCurrent() {
+        discardReplayGate()
         cacheCurrentSessionSnapshot()
         cancelHistoryBackfill()
         lastSubscription = null
@@ -897,6 +949,7 @@ class AhpSessionClient(
     }
 
     internal fun closeSocketInternal(preserveAwpsResume: Boolean = false) {
+        discardReplayGate()
         stopAhpKeepAliveTimer()
         closeAuthGap(deliver = false)
         val ws = webSocket
@@ -1612,7 +1665,18 @@ class AhpSessionClient(
         }
     }
 
-    internal fun handleActionParams(params: JsonObject) {
+    internal fun handleActionParams(params: JsonObject, bypassReplayGate: Boolean = false) {
+        if (!bypassReplayGate && replayGateChannels.isNotEmpty()) {
+            val gated = params["channel"]?.jsonPrimitive?.contentOrNull
+            if (gated != null && gated in replayGateChannels) {
+                synchronized(replayGateLock) {
+                    if (gated in replayGateChannels) {
+                        replayGateQueue += params
+                        return
+                    }
+                }
+            }
+        }
         updateServerSeq(params["serverSeq"]?.jsonPrimitive?.longOrNull)
         val channel = params["channel"]?.jsonPrimitive?.contentOrNull ?: return
         val action = params["action"] as? JsonObject ?: return

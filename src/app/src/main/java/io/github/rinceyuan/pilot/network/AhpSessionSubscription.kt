@@ -333,6 +333,7 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
     if (prevSeq <= 0L || lastReconnectEnvId != env.id) return@withLock false
 
     var ws: WebSocket? = null
+    var gateToken: Long? = null
     try {
         closeSocketInternal()
         _state.update {
@@ -349,6 +350,7 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         ws = openSocketAndJoinGroups(conn)
 
         advanceStep("补齐增量状态")
+        gateToken = openReplayGate(setOf(sessionUri, chatUri))
         val reconnectParams = buildJsonObject {
             put("channel", "ahp-root://")
             put("clientId", conn.clientId)
@@ -407,10 +409,7 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         when (resultType) {
             "replay" -> {
                 val actions = result["actions"] as? JsonArray
-                actions?.forEach { el ->
-                    val envObj = el as? JsonObject ?: return@forEach
-                    handleActionParams(envObj)
-                }
+                releaseReplayGate(gateToken, actions?.mapNotNull { it as? JsonObject }.orEmpty())
                 val missing = (result["missing"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     .orEmpty()
@@ -462,6 +461,7 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                     closeSocketInternal()
                     return@withLock false
                 }
+                releaseReplayGate(gateToken)
             }
             else -> {
                 runCatching { ws.close(1000, "unknown reconnect response") }
@@ -495,6 +495,8 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         runCatching { ws?.close(1000, "fast reconnect fallback") }
         closeSocketInternal()
         false
+    } finally {
+        gateToken?.let { discardReplayGate(it) }
     }
 }
 
@@ -538,6 +540,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         }
     }
     var handedOffHistory = false
+    var gateToken: Long? = null
 
     return try {
         if (!reuseExistingConnection || webSocket == null || connectedEnvId != env.id) {
@@ -553,6 +556,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         }
         val activeClientId = lastReconnectClientId ?: return false
         val resumeSeq = maxOf(prevSeq, lastSeenServerSeq.get())
+        gateToken = openReplayGate(setOf(sessionUri, chatUri))
         val preReconnectTurnIds = _state.value.turns.mapTo(HashSet()) { it.id }
 
         val reconnectParams = buildJsonObject {
@@ -717,10 +721,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         }
 
         val actions = result["actions"] as? JsonArray
-        actions?.forEach { el ->
-            val envObj = el as? JsonObject ?: return@forEach
-            handleActionParams(envObj)
-        }
+        releaseReplayGate(gateToken, actions?.mapNotNull { it as? JsonObject }.orEmpty())
         // Recover existing queued/steering pending messages after 32MB delta-replay bypass
         runCatchingActive {
             val pendingRes = rpcCall(
@@ -829,6 +830,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         }
         return false
     } finally {
+        gateToken?.let { discardReplayGate(it) }
         if (!handedOffHistory) historyDeferred.cancel()
     }
 }
@@ -1905,8 +1907,10 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         )
     }
 
+    var gateToken: Long? = null
     return try {
         advanceStep("补齐增量状态", "增量同步离线期间变更...")
+        gateToken = openReplayGate(setOf(cached.sessionUri, chatUri))
         val reconnectParams = buildJsonObject {
             put("channel", "ahp-root://")
             put("clientId", activeClientId)
@@ -1955,6 +1959,8 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         }
 
         if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing) {
+            // The caller reloads full snapshots on this still-open socket; held live actions predate them.
+            discardReplayGate(gateToken)
             onDiagEvent?.invoke(
                 "AhpPerf",
                 "hotIncremental fallback type=$resultType missing=${missing.size} seq=${cached.lastServerSeq}"
@@ -1970,10 +1976,7 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         currentChatUri = chatUri
 
         val actions = result["actions"] as? JsonArray
-        actions?.forEach { el ->
-            val envObj = el as? JsonObject ?: return@forEach
-            handleActionParams(envObj)
-        }
+        releaseReplayGate(gateToken, actions?.mapNotNull { it as? JsonObject }.orEmpty())
 
         lastSubscription = Subscription(env.id, cached.sessionUri, chatUri)
         _state.update {
@@ -1997,6 +2000,9 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         // Close the poisoned socket so the caller re-establishes a clean authenticated connection.
         closeSocketInternal()
         false
+    } finally {
+        // Also covers cancellation (leaving the chat mid-replay), which keeps the socket open.
+        gateToken?.let { discardReplayGate(it) }
     }
 }
 

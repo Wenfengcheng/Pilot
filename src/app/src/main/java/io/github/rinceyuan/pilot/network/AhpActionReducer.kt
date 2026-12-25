@@ -187,6 +187,8 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                 ?.get("copilot.visibility")?.jsonPrimitive?.contentOrNull
                 .equals("internal", ignoreCase = true)
             val attachmentLabels = extractAttachmentLabels(msgObj?.get("attachments") as? JsonArray)
+            // A chat has at most one running turn: one still marked active here missed its end action.
+            val turns = turns.map { if (it.isActive && it.id != id) it.copy(isActive = false) else it }
             val existingIdx = turns.indexOfFirst { it.id == id }
             if (existingIdx >= 0) {
                 turns.toMutableList().apply {
@@ -598,6 +600,11 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
             }
             val partObj = action["part"] as? JsonObject
             val errMsg = AhpExtrasParser.turnErrorMessage(action)
+            // Earlier turns still marked active missed their own end action (only one turn runs at a time).
+            val endedIdx = if (turnId != null) turns.indexOfFirst { it.id == turnId } else -1
+            val turns = if (endedIdx > 0) {
+                turns.mapIndexed { i, t -> if (i < endedIdx && t.isActive) t.copy(isActive = false) else t }
+            } else turns
 
             updateTurn(turns, id) { turn ->
                 val settledStatus = when {

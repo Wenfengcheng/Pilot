@@ -370,4 +370,23 @@ class ContextTierAndSessionFilterTest {
         )
         assertTrue(filtered.isEmpty())
     }
+
+    @Test
+    fun turnStartedEndsAStaleActiveTurnThatMissedItsEnd() {
+        val stale = ChatTurn(id = "old", userText = "earlier", isActive = true)
+        val started = Json.parseToJsonElement(
+            """{"type":"chat/turnStarted","turnId":"new","message":{"text":"next"}}"""
+        ).jsonObject
+        val turns = AhpParser.reduceAction(listOf(stale), started)
+        assertEquals(listOf("old", "new"), turns.map { it.id })
+        assertFalse(turns[0].isActive)
+        assertTrue(turns[1].isActive)
+
+        val completed = Json.parseToJsonElement("""{"type":"chat/turnComplete","turnId":"cur"}""").jsonObject
+        val afterEnd = AhpParser.reduceAction(
+            listOf(stale, ChatTurn(id = "cur", userText = "now", isActive = true)),
+            completed
+        )
+        assertTrue(afterEnd.none { it.isActive })
+    }
 }
