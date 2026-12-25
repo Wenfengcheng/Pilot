@@ -198,6 +198,21 @@ class TokenStore internal constructor(
         return next
     }
 
+    /** How many authenticated host sockets are kept for quick switching back (0 disables it). */
+    fun getParkedConnectionLimit(): Int =
+        prefs.getInt(KEY_PARKED_CONNECTION_LIMIT, DEFAULT_PARKED_CONNECTION_LIMIT).coerceIn(0, MAX_PARKED_CONNECTION_LIMIT)
+
+    /** How long, in minutes, a parked host socket is kept before it is closed. */
+    fun getParkedConnectionMinutes(): Int =
+        prefs.getInt(KEY_PARKED_CONNECTION_MINUTES, DEFAULT_PARKED_CONNECTION_MINUTES).coerceIn(1, MAX_PARKED_CONNECTION_MINUTES)
+
+    fun setParkedConnectionConfig(limit: Int, minutes: Int) {
+        prefs.edit {
+            putInt(KEY_PARKED_CONNECTION_LIMIT, limit.coerceIn(0, MAX_PARKED_CONNECTION_LIMIT))
+            putInt(KEY_PARKED_CONNECTION_MINUTES, minutes.coerceIn(1, MAX_PARKED_CONNECTION_MINUTES))
+        }
+    }
+
     fun isBatteryPromptDismissed(): Boolean {
         return prefs.getBoolean("battery_prompt_dismissed", false)
     }
@@ -350,6 +365,13 @@ class TokenStore internal constructor(
         internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
         internal const val KEY_CLOUD_LOOKUP_BACKOFF = "cloud_lookup_backoff_v1"
+        internal const val KEY_PARKED_CONNECTION_LIMIT = "parked_connection_limit_v1"
+        internal const val KEY_PARKED_CONNECTION_MINUTES = "parked_connection_minutes_v1"
+        /** Defaults chosen by replaying device usage logs (see AhpSessionClient.ParkedConnection). */
+        const val DEFAULT_PARKED_CONNECTION_LIMIT = 2
+        const val DEFAULT_PARKED_CONNECTION_MINUTES = 30
+        const val MAX_PARKED_CONNECTION_LIMIT = 4
+        const val MAX_PARKED_CONNECTION_MINUTES = 120
         internal const val KEY_DELETED_SESSION_KEYS = "deleted_session_keys_v1"
         internal const val KEY_REMOVED_SESSION_ENTRIES = "removed_session_entries_v2"
         internal const val KEY_RECENT_DIRECTORIES = "recent_working_directories_v1"

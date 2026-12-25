@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -148,6 +149,7 @@ fun SessionListScreen(
     onBrowseDirectory: (targetEnvId: String?, path: String) -> Unit = { _, _ -> },
     onClearDirectory: () -> Unit = {},
     onClearLocalCache: () -> Unit = {},
+    onSetParkedConnectionConfig: (Int, Int) -> Unit = { _, _ -> },
     onExportDiagnosticLogs: () -> Unit = {},
     onAddQuickPhrase: (String) -> Unit = {},
     onRemoveQuickPhrase: (String) -> Unit = {},
@@ -158,6 +160,7 @@ fun SessionListScreen(
     var showAccountSheet by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showQuickPhrasesDialog by remember { mutableStateOf(false) }
+    var showParkingDialog by remember { mutableStateOf(false) }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
 
     if (showCreateDialog) {
@@ -231,6 +234,10 @@ fun SessionListScreen(
                 showAccountSheet = false
                 showQuickPhrasesDialog = true
             },
+            onOpenParkingSettings = {
+                showAccountSheet = false
+                showParkingDialog = true
+            },
             onClearLocalCache = {
                 showAccountSheet = false
                 onClearLocalCache()
@@ -248,6 +255,18 @@ fun SessionListScreen(
                 showLogoutConfirm = true
             },
             onDismiss = { showAccountSheet = false }
+        )
+    }
+
+    if (showParkingDialog) {
+        ParkedConnectionSettingsDialog(
+            limit = state.parkedConnectionLimit,
+            minutes = state.parkedConnectionMinutes,
+            onSave = { limit, minutes ->
+                showParkingDialog = false
+                onSetParkedConnectionConfig(limit, minutes)
+            },
+            onDismiss = { showParkingDialog = false }
         )
     }
 
@@ -1930,11 +1949,79 @@ private fun computeParentDirectory(path: String): String {
     return if (parent.length == 2 && parent[1] == ':') "$parent\\" else parent
 }
 
+@Composable
+private fun ParkedConnectionSettingsDialog(
+    limit: Int,
+    minutes: Int,
+    onSave: (Int, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selLimit by remember { mutableStateOf(limit) }
+    var selMinutes by remember { mutableStateOf(minutes) }
+    val minuteOptions = (listOf(10, 30, 60, 120) + minutes).distinct().sorted()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text("宿主机连接暂存", color = GhColors.TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "切换到其他宿主机时，把刚离开的宿主机的已认证连接保留一段时间；切回时直接复用，" +
+                        "省去申请隧道、建立连接和加密认证（约 2.5–4.5 秒）。息屏休眠时会全部断开。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary
+                )
+                Text("暂存连接数", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (0..io.github.rinceyuan.pilot.data.TokenStore.MAX_PARKED_CONNECTION_LIMIT).forEach { n ->
+                        FilterChip(
+                            selected = selLimit == n,
+                            onClick = { selLimit = n },
+                            label = { Text(if (n == 0) "关闭" else "$n") }
+                        )
+                    }
+                }
+                Text("最长暂存时间", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    minuteOptions.forEach { m ->
+                        FilterChip(
+                            selected = selMinutes == m,
+                            enabled = selLimit > 0,
+                            onClick = { selMinutes = m },
+                            label = { Text("$m 分") }
+                        )
+                    }
+                }
+                Text(
+                    text = "默认：${io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT} 条 · " +
+                        "${io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES} 分钟（按实际使用记录回放选出）。" +
+                        "每条暂存连接都会定时心跳，数量越多越耗电。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GhColors.TextSecondary
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(selLimit, selMinutes) }) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    selLimit = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT
+                    selMinutes = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES
+                }) { Text("恢复默认", color = GhColors.TextSecondary) }
+                TextButton(onClick = onDismiss) { Text("取消", color = GhColors.TextSecondary) }
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountMenuBottomSheet(
     state: MainUiState,
     onOpenQuickPhrases: () -> Unit,
+    onOpenParkingSettings: () -> Unit,
     onClearLocalCache: () -> Unit,
     onExportDiagnosticLogs: () -> Unit,
     onForceRefresh: () -> Unit,
@@ -2107,6 +2194,18 @@ private fun AccountMenuBottomSheet(
                         title = "自定义快捷指令",
                         subtitle = "编辑聊天底部的快捷回复短语（当前 ${state.quickPhrases.size} 条）",
                         onClick = onOpenQuickPhrases
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.SwapHoriz,
+                        iconTint = GhColors.Primary,
+                        title = "宿主机连接暂存",
+                        subtitle = if (state.parkedConnectionLimit == 0) {
+                            "已关闭 · 切换宿主机时每次重新建立连接"
+                        } else {
+                            "暂存 ${state.parkedConnectionLimit} 条 · 最长 ${state.parkedConnectionMinutes} 分钟，切回宿主机免重连"
+                        },
+                        onClick = onOpenParkingSettings
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
                     AccountMenuRow(

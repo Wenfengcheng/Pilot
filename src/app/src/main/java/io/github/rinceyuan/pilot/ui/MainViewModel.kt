@@ -88,6 +88,8 @@ data class MainUiState(
     val draftMessages: Map<String, String> = emptyMap(),
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
+    val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
+    val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
     val completions: List<ChatCompletionItem> = emptyList(),
     val directoryEntries: List<RemoteResourceEntry> = emptyList(),
     val directoryError: String? = null,
@@ -469,6 +471,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris())
         hydratedCloudLookupAtMs.putAll(tokenStore.getCloudLookupBackoff())
+        ahpClient.configureParking(tokenStore.getParkedConnectionLimit(), tokenStore.getParkedConnectionMinutes())
         ahpClient.onOversizedChatDetected = { chatUri ->
             tokenStore.markOversizedChatUri(chatUri)
         }
@@ -487,6 +490,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
+                parkedConnectionLimit = tokenStore.getParkedConnectionLimit(),
+                parkedConnectionMinutes = tokenStore.getParkedConnectionMinutes(),
                 localPinnedSessionIds = tokenStore.getLocalPinnedSessionIds(),
                 recentDirectoriesByHost = tokenStore.getRecentDirectories(),
                 batteryPromptDismissed = tokenStore.isBatteryPromptDismissed(),
@@ -1748,6 +1753,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun setParkedConnectionConfig(limit: Int, minutes: Int) {
+        tokenStore.setParkedConnectionConfig(limit, minutes)
+        val savedLimit = tokenStore.getParkedConnectionLimit()
+        val savedMinutes = tokenStore.getParkedConnectionMinutes()
+        ahpClient.configureParking(savedLimit, savedMinutes)
+        _uiState.update { it.copy(parkedConnectionLimit = savedLimit, parkedConnectionMinutes = savedMinutes) }
     }
 
     fun selectModel(modelId: String?) {

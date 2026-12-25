@@ -1017,8 +1017,24 @@ class AhpSessionClient(
         val pingTimer: java.util.Timer
     )
 
-    /** Parked sockets by host id; at most [MAX_PARKED_CONNECTIONS]. */
+    /** Parked sockets by host id; at most [maxParkedConnections]. */
     internal val parkedPool = ConcurrentHashMap<String, ParkedConnection>()
+
+    @Volatile
+    internal var maxParkedConnections: Int = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT
+    @Volatile
+    internal var parkedConnectionMaxMs: Long =
+        io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES * 60_000L
+
+    /** Applies the user's parking settings; lowering the limit closes the oldest parked sockets at once. */
+    fun configureParking(maxConnections: Int, maxMinutes: Int) {
+        maxParkedConnections = maxConnections.coerceAtLeast(0)
+        parkedConnectionMaxMs = maxMinutes.coerceAtLeast(1) * 60_000L
+        while (parkedPool.size > maxParkedConnections) {
+            val oldest = parkedPool.values.minByOrNull { it.parkedAtMs } ?: break
+            closeParked(oldest, "limit")
+        }
+    }
 
     internal fun isParkedSocket(ws: WebSocket): Boolean = parkedPool.values.any { it.ws === ws }
 
@@ -1030,7 +1046,7 @@ class AhpSessionClient(
         val envId = connectedEnvId ?: return false
         val group = toHostGroup ?: return false
         val env = lastAuthEnv?.takeIf { it.id == envId } ?: return false
-        if (authGap.value) return false
+        if (authGap.value || maxParkedConnections <= 0) return false
         if (currentSessionUri != null) unsubscribeCurrent()
         parkedPool[envId]?.let { closeParked(it, "replaced") }
         discardReplayGate()
@@ -1058,7 +1074,7 @@ class AhpSessionClient(
             pingTimer = timer
         )
         parkedPool[envId] = conn
-        while (parkedPool.size > MAX_PARKED_CONNECTIONS) {
+        while (parkedPool.size > maxParkedConnections) {
             val oldest = parkedPool.values.filter { it !== conn }.minByOrNull { it.parkedAtMs } ?: break
             closeParked(oldest, "evicted")
         }
@@ -1068,7 +1084,7 @@ class AhpSessionClient(
                     cancel()
                     return
                 }
-                if (System.currentTimeMillis() - conn.parkedAtMs > PARKED_CONNECTION_MAX_MS) {
+                if (System.currentTimeMillis() - conn.parkedAtMs > parkedConnectionMaxMs) {
                     closeParked(conn, "idle")
                     return
                 }
@@ -1108,7 +1124,7 @@ class AhpSessionClient(
         val p = parkedPool.remove(envId) ?: return false
         runCatching { p.pingTimer.cancel() }
         val idleMs = System.currentTimeMillis() - p.parkedAtMs
-        if (idleMs > PARKED_CONNECTION_MAX_MS) {
+        if (idleMs > parkedConnectionMaxMs) {
             runCatching { p.ws.close(1000, "parked socket expired") }
             return false
         }
@@ -2223,8 +2239,6 @@ class AhpSessionClient(
 
     companion object {
         internal const val MAX_CACHED_SESSION_SNAPSHOTS = 8
-        internal const val PARKED_CONNECTION_MAX_MS = 30 * 60_000L
-        internal const val MAX_PARKED_CONNECTIONS = 2
         internal const val MAX_CACHED_TURNS_PER_SESSION = 80
         internal const val MAX_CACHED_SNAPSHOT_TOTAL_BYTES = 8L * 1024 * 1024
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L

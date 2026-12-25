@@ -80,6 +80,23 @@ class RecentDirectoriesTest {
     }
 
     @Test
+    fun tokenStore_parkedConnectionConfigDefaultsAndClamps() {
+        val prefs = InMemorySharedPreferences()
+        val store = TokenStore(prefs = prefs, cipher = null)
+        assertEquals(2, store.getParkedConnectionLimit())
+        assertEquals(30, store.getParkedConnectionMinutes())
+
+        store.setParkedConnectionConfig(limit = 0, minutes = 60)
+        assertEquals(0, store.getParkedConnectionLimit())
+        assertEquals(60, store.getParkedConnectionMinutes())
+
+        store.setParkedConnectionConfig(limit = 9, minutes = 999)
+        val reloaded = TokenStore(prefs = prefs, cipher = null)
+        assertEquals(TokenStore.MAX_PARKED_CONNECTION_LIMIT, reloaded.getParkedConnectionLimit())
+        assertEquals(TokenStore.MAX_PARKED_CONNECTION_MINUTES, reloaded.getParkedConnectionMinutes())
+    }
+
+    @Test
     fun parseHostListSessions_extractsWorkingDirectoryAndDecodesFileUri() {
         val env = EnvironmentInfo(id = "env-1", name = "DevBox", kind = "user-local", status = "online")
         val payload = Json.parseToJsonElement(
