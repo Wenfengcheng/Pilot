@@ -166,7 +166,11 @@ fun AhpSessionClient.sendUserMessage(
     val providerId = snapshotState.selectedProviderId?.takeIf { it.isNotBlank() && !omitProviderId }
     // Omitting autoTier keeps the session's committed tier, so only an explicit pick is sent.
     val autoTier = snapshotState.selectedAutoTier?.takeIf { it.isNotBlank() && modelId == "auto" }
-    val modelJson = modelId?.let { id ->
+    // Only a selection the user changed on this phone is sent. A per-message model makes the host run
+    // session.model.switchTo while it opens a dormant session's runtime, before that runtime has registered
+    // every provider (BYOK models from providers.json fail as "not registered", CAPI pairs as "unavailable
+    // from the requested provider"); without it the session simply keeps its current model.
+    val modelJson = modelId?.takeIf { snapshotState.modelSelectionPinnedByUser }?.let { id ->
         buildJsonObject {
             put("id", id)
             if (reasoningEffort != null || contextTier != null || providerId != null || autoTier != null) {

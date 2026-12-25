@@ -156,7 +156,13 @@ internal object AhpExtrasParser {
      * after waking, before its catalog has loaded.
      */
     fun isModelCatalogMiss(message: String?): Boolean =
-        message != null && message.contains("unavailable from the requested provider", ignoreCase = true)
+        message != null && modelCatalogMissMarkers.any { message.contains(it, ignoreCase = true) }
+
+    private val modelCatalogMissMarkers = listOf(
+        "unavailable from the requested provider",
+        "' is not registered",
+        "Could not initialize the session model catalog"
+    )
 
     /**
      * `getSessionQuota` returns the Copilot user quota snapshots (`premium_interactions` with
