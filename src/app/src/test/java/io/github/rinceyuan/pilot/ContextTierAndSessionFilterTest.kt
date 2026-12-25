@@ -311,6 +311,20 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun offlineSessionsSortAfterLiveOnes() {
+        fun s(id: String, env: String, state: String = "idle") = SessionSummary(
+            id = id, state = state, environmentId = env, ahpResourceUri = "ahp-session:/$id"
+        )
+        val ordered = io.github.rinceyuan.pilot.ui.orderLiveSessionsFirst(
+            sessions = listOf(s("dormant", "h1"), s("off", "h2"), s("live", "h1"), s("done", "h1", "completed"), s("ask", "h2"), s("unknown", "h3")),
+            onlineHostIds = setOf("h1", "h3"),
+            hostActiveSessionUris = mapOf("h1" to setOf("ahp-session:/live")),
+            attention = mapOf("ask" to SessionAttention.NEEDS_ATTENTION)
+        )
+        assertEquals(listOf("ask", "live", "unknown", "dormant", "off", "done"), ordered.map { it.id })
+    }
+
+    @Test
     fun attentionSessionsSortBeforePinned() {
         val sessions = listOf("p", "x", "done", "todo").map { SessionSummary(id = it) }
         val state = MainUiState(

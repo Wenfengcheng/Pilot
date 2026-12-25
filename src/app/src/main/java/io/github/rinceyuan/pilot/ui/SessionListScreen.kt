@@ -713,6 +713,9 @@ fun SessionListScreen(
                     }
                 }
             } else {
+                val orderedSessions = remember(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions) {
+                    orderLiveSessionsFirst(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions)
+                }
                 val sessionRow: @Composable (SessionSummary) -> Unit = { session ->
                     val isHostOnline = state.environments.any {
                         it.id == session.environmentId && it.status == "online"
@@ -750,7 +753,7 @@ fun SessionListScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)
                 ) {
-                    val grouped = if (groupByProject) groupSessionsByProject(state.filteredSessions) else null
+                    val grouped = if (groupByProject) groupSessionsByProject(orderedSessions) else null
                     grouped?.forEach { (project, members) ->
                         item(key = "group:$project") {
                             // Same rule as the host badges: stale "in_progress" rows on offline hosts are not running.
@@ -789,7 +792,7 @@ fun SessionListScreen(
                             items(members, key = { it.id }) { session -> sessionRow(session) }
                         }
                     }
-                    if (grouped == null) items(state.filteredSessions, key = { it.id }) { session -> sessionRow(session) }
+                    if (grouped == null) items(orderedSessions, key = { it.id }) { session -> sessionRow(session) }
                 }
             }
         }
@@ -1228,6 +1231,27 @@ internal fun isLikelyStaleRunningSession(
     if (liveControllable) return false
     val updated = parseIsoInstantOrNull(session.lastUpdatedAt ?: session.createdAt) ?: return false
     return Duration.between(updated, now).toMinutes() >= STALE_RUNNING_AFTER_MINUTES
+}
+
+/**
+ * Stable reorder of the list: sessions awaiting approval stay on top, then sessions the phone can drive live,
+ * then everything else (offline on the host, read-only, closed). The order within each band is kept.
+ */
+internal fun orderLiveSessionsFirst(
+    sessions: List<SessionSummary>,
+    onlineHostIds: Set<String>,
+    hostActiveSessionUris: Map<String, Set<String>>,
+    attention: Map<String, SessionAttention>
+): List<SessionSummary> = sessions.sortedBy { s ->
+    val envId = s.environmentId
+    val live = envId != null && envId in onlineHostIds && s.isLiveCapable &&
+        (s.state == "in_progress" || s.state == "idle") &&
+        hostActiveSessionUris[envId]?.let { s.ahpResourceUri != null && s.ahpResourceUri in it } != false
+    when {
+        attention[s.id] == SessionAttention.NEEDS_ATTENTION -> 0
+        live -> 1
+        else -> 2
+    }
 }
 
 /** Live, host-confirmed running sessions per environment id (feeds the host chip badges). */
