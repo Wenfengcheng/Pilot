@@ -275,11 +275,29 @@ class TokenStore internal constructor(
         prefs.edit { putStringSet(KEY_REMOVED_SESSION_ENTRIES, next) }
     }
 
+    /** Session ids the cloud API answered 404 for, mapped to the epoch ms until which lookups are skipped. */
+    fun getCloudLookupBackoff(nowMs: Long = System.currentTimeMillis()): Map<String, Long> =
+        prefs.getStringSet(KEY_CLOUD_LOOKUP_BACKOFF, emptySet()).orEmpty().mapNotNull { entry ->
+            val id = entry.substringBefore('|')
+            val until = entry.substringAfter('|', "").toLongOrNull() ?: return@mapNotNull null
+            if (id.isNotBlank() && until > nowMs) id to until else null
+        }.toMap()
+
+    fun setCloudLookupBackoff(entries: Map<String, Long>, nowMs: Long = System.currentTimeMillis()) {
+        val live = entries.filter { (id, until) -> id.isNotBlank() && until > nowMs }
+            .entries.sortedByDescending { it.value }.take(100)
+            .mapTo(LinkedHashSet()) { "${it.key}|${it.value}" }
+        prefs.edit {
+            if (live.isEmpty()) remove(KEY_CLOUD_LOOKUP_BACKOFF) else putStringSet(KEY_CLOUD_LOOKUP_BACKOFF, live)
+        }
+    }
+
     fun clearCacheOnly() {
         lastDashboardSnapshotFingerprint = null
         prefs.edit {
             remove(KEY_DASHBOARD_SNAPSHOT)
             remove(KEY_OVERSIZED_CHAT_URIS)
+            remove(KEY_CLOUD_LOOKUP_BACKOFF)
             remove("disposed_sessions")
         }
     }
@@ -331,6 +349,7 @@ class TokenStore internal constructor(
         internal const val KEY_OAUTH_TOKEN_LEGACY = "oauth_token"
         internal const val KEY_DASHBOARD_SNAPSHOT = "dashboard_snapshot_v1"
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
+        internal const val KEY_CLOUD_LOOKUP_BACKOFF = "cloud_lookup_backoff_v1"
         internal const val KEY_DELETED_SESSION_KEYS = "deleted_session_keys_v1"
         internal const val KEY_REMOVED_SESSION_ENTRIES = "removed_session_entries_v2"
         internal const val KEY_RECENT_DIRECTORIES = "recent_working_directories_v1"

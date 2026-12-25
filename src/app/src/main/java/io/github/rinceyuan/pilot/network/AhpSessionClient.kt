@@ -881,9 +881,10 @@ class AhpSessionClient(
         currentSessionUri = null
     }
 
-    fun disconnect() {
+    /** [clearDiskCache] = false keeps the encrypted snapshots for the next app start (only logout wipes them). */
+    fun disconnect(clearDiskCache: Boolean = true) {
         unsubscribeCurrent()
-        clearSessionSnapshotCache()
+        clearSessionSnapshotCache(clearDisk = clearDiskCache)
         closeSocketInternal()
         lastReconnectEnvId = null
         lastReconnectClientId = null

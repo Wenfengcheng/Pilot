@@ -468,6 +468,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris())
+        hydratedCloudLookupAtMs.putAll(tokenStore.getCloudLookupBackoff())
         ahpClient.onOversizedChatDetected = { chatUri ->
             tokenStore.markOversizedChatUri(chatUri)
         }
@@ -1198,7 +1199,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 result.exceptionOrNull()?.message?.contains("HTTP 404") == true
             if (definitelyMissing) {
                 // No cloud record (never synced, or sync off): retrying every minute only repeats the miss.
+                // Persisted so a recreated ViewModel (back out of the app, reopen) does not re-ask at once.
                 hydratedCloudLookupAtMs[sessionId] = now + CLOUD_HYDRATE_MISS_BACKOFF_MS
+                tokenStore.setCloudLookupBackoff(hydratedCloudLookupAtMs.filterValues { it > now })
             } else if (detail != null) {
                 hydratedCloudSessionCache[sessionId] = detail
                 if (!isPlaceholderSessionTitle(detail.name)) {
@@ -3063,7 +3066,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         directoryJob?.cancel()
         CopilotIslandService.stop(getApplication())
         taskFeedClient.stop()
-        ahpClient.disconnect()
+        // The disk snapshots exist to survive exactly this (activity finished / ViewModel recreated).
+        ahpClient.disconnect(clearDiskCache = false)
     }
 
     companion object {

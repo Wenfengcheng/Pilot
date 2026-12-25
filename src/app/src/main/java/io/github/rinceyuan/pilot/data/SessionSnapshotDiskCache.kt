@@ -38,11 +38,26 @@ class SessionSnapshotDiskCache internal constructor(
         val activeCipher = cipher ?: return // Fail-closed: never persist plaintext transcripts
         if (snapshot.sessionUri.isBlank() || snapshot.turns.isEmpty()) return
 
-        val dto = toDiskDto(snapshot)
-        val plaintext = runCatching { json.encodeToString(dto) }.getOrNull() ?: return
-        val encrypted = activeCipher.encrypt(plaintext) ?: return
-        val bytes = encrypted.toByteArray(Charsets.UTF_8)
-        if (bytes.size.toLong() > maxSingleFileBytes) return
+        // Agentic chats with many large tool calls overflow the file cap at full fidelity; shrink the oldest
+        // detail instead of dropping the snapshot (a missing snapshot forces a full multi-MB resubscribe).
+        val levels = listOf(
+            Triple(maxTurnsPerSession, maxToolFieldChars, maxMarkdownChars),
+            Triple(maxTurnsPerSession, minOf(maxToolFieldChars, 1_024), minOf(maxMarkdownChars, 8_192)),
+            Triple(minOf(maxTurnsPerSession, 12), minOf(maxToolFieldChars, 256), minOf(maxMarkdownChars, 4_096)),
+            Triple(minOf(maxTurnsPerSession, 4), minOf(maxToolFieldChars, 128), minOf(maxMarkdownChars, 2_048))
+        ).distinct()
+        var bytes: ByteArray? = null
+        for ((turns, toolChars, mdChars) in levels) {
+            val plaintext = runCatching { json.encodeToString(toDiskDto(snapshot, turns, toolChars, mdChars)) }
+                .getOrNull() ?: return
+            val encrypted = activeCipher.encrypt(plaintext) ?: return
+            val candidate = encrypted.toByteArray(Charsets.UTF_8)
+            if (candidate.size.toLong() <= maxSingleFileBytes) {
+                bytes = candidate
+                break
+            }
+        }
+        if (bytes == null) return
 
         synchronized(lock) {
             runCatching {
@@ -135,17 +150,22 @@ class SessionSnapshotDiskCache internal constructor(
     private fun fileForSession(sessionUri: String): File =
         File(cacheDir, "${sha256Hex(sessionUri)}$FILE_EXT")
 
-    private fun toDiskDto(snapshot: CachedSessionSnapshot): PersistedSessionSnapshotDto {
-        val trimmedTurns = snapshot.turns.takeLast(maxTurnsPerSession).map { turn ->
+    private fun toDiskDto(
+        snapshot: CachedSessionSnapshot,
+        maxTurns: Int,
+        maxToolChars: Int,
+        maxMdChars: Int
+    ): PersistedSessionSnapshotDto {
+        val trimmedTurns = snapshot.turns.takeLast(maxTurns).map { turn ->
             PersistedChatTurnDto(
                 id = turn.id,
                 startedAt = turn.startedAt,
-                userText = truncateText(turn.userText, maxMarkdownChars),
+                userText = truncateText(turn.userText, maxMdChars),
                 modelId = turn.modelId,
                 modelReasoningEffort = turn.modelReasoningEffort,
                 modelContextTier = turn.modelContextTier,
                 modelProviderId = turn.modelProviderId,
-                parts = turn.parts.mapNotNull { part -> toDiskPartDto(part) },
+                parts = turn.parts.mapNotNull { part -> toDiskPartDto(part, maxToolChars, maxMdChars) },
                 state = turn.state,
                 durationMs = turn.durationMs,
                 isInternal = turn.isInternal,
@@ -175,16 +195,16 @@ class SessionSnapshotDiskCache internal constructor(
         )
     }
 
-    private fun toDiskPartDto(part: ChatPart): PersistedChatPartDto? = when (part) {
+    private fun toDiskPartDto(part: ChatPart, maxToolChars: Int, maxMdChars: Int): PersistedChatPartDto? = when (part) {
         is ChatPart.Markdown -> PersistedChatPartDto(
             kind = "markdown",
             id = part.id,
-            content = truncateText(part.content, maxMarkdownChars)
+            content = truncateText(part.content, maxMdChars)
         )
         is ChatPart.Reasoning -> PersistedChatPartDto(
             kind = "reasoning",
             id = part.id,
-            content = truncateText(part.content, maxMarkdownChars)
+            content = truncateText(part.content, maxMdChars)
         )
         is ChatPart.ToolCall -> PersistedChatPartDto(
             kind = "tool",
@@ -192,10 +212,10 @@ class SessionSnapshotDiskCache internal constructor(
             toolName = part.toolName,
             displayName = part.displayName,
             intention = truncateText(part.intention, 512),
-            input = truncateText(part.input, maxToolFieldChars),
-            output = truncateText(part.output, maxToolFieldChars),
-            inlineDiff = truncateText(part.inlineDiff, maxToolFieldChars),
-            subagentSummary = truncateText(part.subagentSummary, maxToolFieldChars),
+            input = truncateText(part.input, maxToolChars),
+            output = truncateText(part.output, maxToolChars),
+            inlineDiff = truncateText(part.inlineDiff, maxToolChars),
+            subagentSummary = truncateText(part.subagentSummary, maxToolChars),
             status = part.status.name
         )
         is ChatPart.InputRequest -> null // Transient interactive prompts are re-synced live from host

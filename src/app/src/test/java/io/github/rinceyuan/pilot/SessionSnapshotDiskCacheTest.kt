@@ -164,6 +164,32 @@ class SessionSnapshotDiskCacheTest {
     }
 
     @Test
+    fun shrinksSnapshotThatExceedsFileCapInsteadOfDroppingIt() {
+        val dir = tempFolder.newFolder("cache-shrink")
+        val cache = SessionSnapshotDiskCache(cacheDir = dir, cipher = FakeAeadCipher(), maxSingleFileBytes = 64 * 1024)
+        val turns = (1..25).map { idx ->
+            ChatTurn(
+                id = "t$idx",
+                userText = "turn $idx",
+                parts = (1..4).map { n ->
+                    ChatPart.ToolCall(
+                        id = "tc$idx-$n",
+                        toolName = "bash",
+                        displayName = "Bash",
+                        output = "Y".repeat(4_000),
+                        status = ToolCallStatus.COMPLETED
+                    )
+                }
+            )
+        }
+        cache.save(makeSnapshot("ahp-session:/s-agentic", turns))
+
+        val restored = cache.load("ahp-session:/s-agentic")!!
+        assertEquals("t25", restored.turns.last().id)
+        assertTrue(dir.listFiles().orEmpty().all { it.length() <= 64 * 1024 })
+    }
+
+    @Test
     fun enforcesMaxSessionsLruAndTotalDiskByteBudget_andSupportsEvictClearAndCorruptRecovery() {
         val dir = tempFolder.newFolder("cache-lru")
         val cache = SessionSnapshotDiskCache(

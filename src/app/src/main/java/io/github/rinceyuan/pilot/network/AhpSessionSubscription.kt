@@ -1921,7 +1921,10 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
                 add(JsonPrimitive(chatUri))
             })
         }
-        val result = rpcCall("reconnect", reconnectParams, timeoutMs = 12_000).jsonObject
+        // A session the host has not loaded answers only after its runtime starts (device logs: 14-20 s);
+        // timing out earlier resets the socket and redoes the whole handshake on top of that wait.
+        val dormantOnHost = _state.value.hostActiveSessionUris[env.id]?.let { cached.sessionUri !in it } == true
+        val result = rpcCall("reconnect", reconnectParams, timeoutMs = if (dormantOnHost) 30_000 else 12_000).jsonObject
         val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val missing = (result["missing"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
