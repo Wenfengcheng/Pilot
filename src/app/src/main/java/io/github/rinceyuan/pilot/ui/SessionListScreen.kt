@@ -328,7 +328,7 @@ fun SessionListScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Pilot · 会话管理",
+                                    text = "Pilot",
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = GhColors.TextPrimary,
@@ -342,14 +342,7 @@ fun SessionListScreen(
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (onlineHosts.isNotEmpty()) GhColors.Green else GhColors.TextSecondary)
-                            )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(6.dp))
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
