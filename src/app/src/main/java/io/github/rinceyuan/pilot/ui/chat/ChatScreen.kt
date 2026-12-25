@@ -150,6 +150,7 @@ import io.github.rinceyuan.pilot.data.PendingImageAttachment
 import io.github.rinceyuan.pilot.data.RemoteFileContent
 import io.github.rinceyuan.pilot.data.SessionPlanState
 import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.network.AhpExtrasParser
 import io.github.rinceyuan.pilot.network.AhpParser
 import io.github.rinceyuan.pilot.data.ToolCallStatus
 import io.github.rinceyuan.pilot.network.LiveSessionState
@@ -195,6 +196,7 @@ fun ChatScreen(
     onSendReply: (String, Boolean) -> Boolean,
     onCancelTurn: () -> Unit,
     onResumeTurn: (String) -> Unit = {},
+    onRetryTurnWithModel: (String, String) -> Unit = { _, _ -> },
     onToggleApproveAll: () -> Unit = {},
     onCancelPendingMessage: (String, String) -> Unit,
     onReorderQueuedMessages: (List<String>) -> Unit,
@@ -1919,6 +1921,13 @@ fun ChatScreen(
                                 isLiveConnected &&
                                 turn.state == "error" &&
                                 turn.isResumable
+                            val cloudRetryModel = if (turn.id == lastTurnId && !turn.isActive && isLiveConnected &&
+                                liveState.activeTurnId == null && turn.userText.isNotBlank()
+                            ) {
+                                turn.parts.asReversed().firstNotNullOfOrNull { part ->
+                                    (part as? ChatPart.Markdown)?.content?.let(AhpExtrasParser::byokUnavailableModel)
+                                }?.let { AhpExtrasParser.cloudFallbackModel(it, liveState.availableModels) }
+                            } else null
                             TurnItem(
                                 turn = turn,
                                 isLandscape = isLandscape,
@@ -1926,6 +1935,8 @@ fun ChatScreen(
                                 isLiveConnected = isLiveConnected,
                                 canResumeTurn = canResume,
                                 onResumeTurn = { onResumeTurn(turn.id) },
+                                cloudRetryModelName = cloudRetryModel?.let { it.name.ifBlank { it.id } },
+                                onRetryWithCloudModel = { cloudRetryModel?.let { onRetryTurnWithModel(turn.id, it.id) } },
                                 onConfirmToolCall = { toolCallId, approved, optionId, editedInput, suggestion ->
                                     hapticConfirmToolCall(turn.id, toolCallId, approved, optionId, editedInput, suggestion)
                                 },

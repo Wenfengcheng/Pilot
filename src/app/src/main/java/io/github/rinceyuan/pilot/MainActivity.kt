@@ -227,6 +227,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onCancelTurn = vm::cancelActiveTurn,
                             onResumeTurn = vm::resumeTurn,
+                            onRetryTurnWithModel = vm::retryTurnWithModel,
                             onToggleApproveAll = vm::toggleApproveAll,
                             onCancelPendingMessage = vm::cancelPendingMessage,
                             onReorderQueuedMessages = vm::reorderQueuedMessages,

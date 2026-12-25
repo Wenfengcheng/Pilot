@@ -171,6 +171,8 @@ internal fun TurnItem(
     isLiveConnected: Boolean = false,
     canResumeTurn: Boolean = false,
     onResumeTurn: () -> Unit = {},
+    cloudRetryModelName: String? = null,
+    onRetryWithCloudModel: () -> Unit = {},
     onConfirmToolCall: (String, Boolean, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
     onConfirmToolCallResult: (String, Boolean) -> Unit = { _, _ -> },
     onLoadFullToolOutput: (String, String) -> Unit = { _, _ -> },
@@ -320,7 +322,25 @@ internal fun TurnItem(
                     Text("继续恢复", fontSize = 11.5.sp, color = GhColors.Primary)
                 }
             }
-        } else if (turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {
+        }
+        if (!turn.isActive && cloudRetryModelName != null) {
+            OutlinedButton(
+                onClick = onRetryWithCloudModel,
+                border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.65f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.padding(start = 4.dp).height(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = GhColors.Primary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(3.dp))
+                Text("改用 $cloudRetryModelName 重发", fontSize = 11.5.sp, color = GhColors.Primary, maxLines = 1)
+            }
+        }
+        if (!turn.isActive && !canResumeTurn && turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {
             val durLabel = turn.durationMs?.takeIf { it > 0L }?.let { ms ->
                 if (ms >= 60_000L) String.format(java.util.Locale.US, "%dm%ds", ms / 60_000L, (ms % 60_000L) / 1000L)
                 else String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)

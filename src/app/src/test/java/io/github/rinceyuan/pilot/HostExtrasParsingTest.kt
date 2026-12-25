@@ -201,6 +201,12 @@ class HostExtrasParsingTest {
             ?.contains("M365/claude-opus-5.5") == true)
         assertTrue(AhpExtrasParser.turnErrorHint("Provider model 'M365/claude-opus-5.5' is not registered") != null)
         assertNull(AhpExtrasParser.turnErrorHint("Execution failed: Model \"gemini-4-neon\" is not available."))
+        val models = listOf("M365/claude-opus-5.5", "auto", "claude-opus-5.5", "gpt-6-sol")
+            .map { io.github.rinceyuan.pilot.data.ModelOption(id = it, name = it) }
+        assertEquals("claude-opus-5.5", AhpExtrasParser.cloudFallbackModel("M365/claude-opus-5.5", models)?.id)
+        assertEquals("auto", AhpExtrasParser.cloudFallbackModel("GPU/Qwen4-35B", models)?.id)
+        assertEquals("gpt-6-sol", AhpExtrasParser.cloudFallbackModel("GPU/x", models.filter { it.id == "gpt-6-sol" || '/' in it.id })?.id)
+        assertNull(AhpExtrasParser.cloudFallbackModel("GPU/x", models.filter { '/' in it.id }))
         assertTrue(AhpExtrasParser.isModelCatalogMiss(
             "internal error: copilot-sdk set_model: RPC error -32603: Request session.model.switchTo failed " +
                 "with message: Provider model 'M365/claude-opus-5.5' is not registered"

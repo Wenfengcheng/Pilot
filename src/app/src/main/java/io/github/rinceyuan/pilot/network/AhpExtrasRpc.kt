@@ -168,9 +168,28 @@ internal object AhpExtrasParser {
      * UI opens; a dormant session the host wakes for a phone message has cloud models only.
      */
     fun turnErrorHint(message: String?): String? {
-        val model = message?.let { byokModelUnavailable.find(it)?.groupValues?.get(1) } ?: return null
+        val model = byokUnavailableModel(message) ?: return null
         return "「$model」是电脑 providers.json 里的自定义模型。会话在电脑上未打开时，由手机唤醒的会话不会加载自定义模型。" +
-            "请先在电脑 CLI 打开这个会话（/resume），再从手机发送；或在模型菜单换成云端模型。"
+            "请先在电脑 CLI 打开这个会话（/resume），再从手机发送；或换成云端模型重发。"
+    }
+
+    /** The provider-qualified (providers.json) model an error says is unavailable, if any. */
+    fun byokUnavailableModel(message: String?): String? =
+        message?.let { byokModelUnavailable.find(it)?.groupValues?.get(1) }
+
+    /**
+     * Cloud model to retry with after [byokModelId] proved unavailable: the same model name without the
+     * provider prefix when the host offers it, else `auto`, else the first cloud model.
+     */
+    fun cloudFallbackModel(
+        byokModelId: String,
+        available: List<io.github.rinceyuan.pilot.data.ModelOption>
+    ): io.github.rinceyuan.pilot.data.ModelOption? {
+        val cloud = available.filter { '/' !in it.id }
+        val bare = byokModelId.substringAfter('/')
+        return cloud.firstOrNull { it.id.equals(bare, ignoreCase = true) }
+            ?: cloud.firstOrNull { it.id == "auto" }
+            ?: cloud.firstOrNull()
     }
 
     private val modelCatalogMissMarkers = listOf(

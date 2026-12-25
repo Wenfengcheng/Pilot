@@ -1798,6 +1798,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Resends a failed turn's prompt after switching to [modelId] (used when a providers.json model is unavailable). */
+    fun retryTurnWithModel(turnId: String, modelId: String) {
+        val turn = liveState.value.turns.firstOrNull { it.id == turnId }
+        val text = turn?.userText?.takeIf { it.isNotBlank() }
+        if (text == null) {
+            _uiState.update { it.copy(toastMessage = "找不到这一轮的原始消息，请手动重发") }
+            return
+        }
+        ahpClient.selectModel(modelId)
+        try {
+            val result = ahpClient.sendUserMessage(text)
+            diagnosticsLog.record("ChatPerf", "byok fallback resend session=${liveState.value.sessionUri} model=$modelId")
+            val lostImages = turn.attachmentLabels.isNotEmpty()
+            _uiState.update {
+                it.copy(toastMessage = "已改用 $modelId 重发" + if (lostImages) "（原消息的图片未附带）" else "")
+            }
+            viewModelScope.launch {
+                ahpClient.awaitUserMessageAck(result.pendingAck, timeoutMs = 5_000L)?.let { err ->
+                    _uiState.update { it.copy(toastMessage = err) }
+                }
+            }
+        } catch (e: Exception) {
+            _uiState.update { it.copy(toastMessage = "重发失败: ${e.message}") }
+        }
+    }
+
     fun resumeTurn(turnId: String) {
         val sent = runCatching { ahpClient.resumeTurn(turnId) }.getOrDefault(false)
         _uiState.update {
