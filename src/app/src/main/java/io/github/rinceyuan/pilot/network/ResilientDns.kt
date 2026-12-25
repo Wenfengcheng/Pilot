@@ -3,6 +3,7 @@ package io.github.rinceyuan.pilot.network
 import android.util.Log
 import okhttp3.Dns
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.UnknownHostException
 
@@ -85,7 +86,7 @@ class ResilientDns internal constructor(
     }
 
     private fun lookupAndCache(hostname: String, key: String): List<InetAddress> {
-        val resolved = delegate.lookup(hostname)
+        val resolved = orderPreferIpv4(delegate.lookup(hostname))
         if (resolved.isNotEmpty()) {
             val now = clockMs()
             val resolvedList = resolved.toList()
@@ -133,8 +134,10 @@ class ResilientDns internal constructor(
                     val host = parts[0].trim().lowercase()
                     val ts = parts[1].toLongOrNull() ?: continue
                     if (host.isEmpty() || now - ts > staleTtlMs) continue
-                    val addrs = parts[2].split(',')
-                        .mapNotNull { ip -> parseNumericIp(host, ip.trim()) }
+                    val addrs = orderPreferIpv4(
+                        parts[2].split(',')
+                            .mapNotNull { ip -> parseNumericIp(host, ip.trim()) }
+                    )
                     if (addrs.isNotEmpty()) {
                         cache[host] = CacheEntry(addresses = addrs, resolvedAtMs = ts)
                     }
@@ -181,5 +184,17 @@ class ResilientDns internal constructor(
         internal const val MAX_CACHE_ENTRIES = 32
         private const val DISK_PERSIST_MIN_INTERVAL_MS = 60_000L
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
+        internal fun orderPreferIpv4(addresses: List<InetAddress>): List<InetAddress> {
+            if (addresses.size <= 1) return addresses
+            val ipv4 = ArrayList<InetAddress>(addresses.size)
+            val other = ArrayList<InetAddress>(addresses.size)
+            for (addr in addresses) {
+                if (addr is Inet4Address) ipv4.add(addr) else other.add(addr)
+            }
+            if (ipv4.isEmpty() || other.isEmpty()) return addresses
+            ipv4.addAll(other)
+            return ipv4
+        }
     }
 }

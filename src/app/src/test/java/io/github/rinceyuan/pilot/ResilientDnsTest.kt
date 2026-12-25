@@ -147,6 +147,28 @@ class ResilientDnsTest {
     }
 
     @Test
+    fun prefersIpv4AheadOfIpv6_whilePreservingIpv6Fallback() {
+        val v6a = InetAddress.getByName("2603:1030:10:4::117")
+        val v4a = InetAddress.getByAddress("api.github.com", byteArrayOf(140.toByte(), 82, 114, 6))
+        val v6b = InetAddress.getByName("2603:1030:10:4::118")
+        val v4b = InetAddress.getByAddress("api.github.com", byteArrayOf(140.toByte(), 82, 114, 5))
+        val dns = ResilientDns(
+            delegate = Dns { listOf(v6a, v4a, v6b, v4b) },
+            sleeper = {},
+            retryDelayMs = 0L
+        )
+        assertEquals(listOf(v4a, v4b, v6a, v6b), dns.lookup("api.github.com"))
+
+        // IPv6-only networks still receive IPv6 addresses untouched
+        val v6OnlyDns = ResilientDns(
+            delegate = Dns { listOf(v6a, v6b) },
+            sleeper = {},
+            retryDelayMs = 0L
+        )
+        assertEquals(listOf(v6a, v6b), v6OnlyDns.lookup("api.github.com"))
+    }
+
+    @Test
     fun isTransientRetryableIoException_matchesOnlyTransientNetworkErrors() {
         assertTrue(CmcApiClient.isTransientRetryableIoException(UnknownHostException("dns")))
         assertTrue(CmcApiClient.isTransientRetryableIoException(SocketTimeoutException("timeout")))
