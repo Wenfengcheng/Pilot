@@ -200,10 +200,17 @@ fun SessionListScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteSession = null },
             containerColor = GhColors.Surface,
-            title = { Text("确认永久删除会话？", color = GhColors.TextPrimary) },
+            title = {
+                Text(if (target.taskId.isNullOrBlank()) "从列表移除会话？" else "确认永久删除会话？", color = GhColors.TextPrimary)
+            },
             text = {
                 Text(
-                    text = "将从云端任务列表中删除「${target.displayTitle}」，该操作不可恢复。",
+                    text = if (target.taskId.isNullOrBlank()) {
+                        "「${target.displayTitle}」只存在于宿主机上，没有云端记录，无法永久删除。确认后会在宿主机上归档它" +
+                            "（宿主机已找不到该会话时跳过），并从 Pilot 列表中永久隐藏。"
+                    } else {
+                        "将从云端任务列表中删除「${target.displayTitle}」，该操作不可恢复。"
+                    },
                     color = GhColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -216,7 +223,7 @@ fun SessionListScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = GhColors.Red)
                 ) {
-                    Text("确认删除")
+                    Text(if (target.taskId.isNullOrBlank()) "确认移除" else "确认删除")
                 }
             },
             dismissButton = {
@@ -1188,9 +1195,10 @@ private fun SessionCard(
                                 }
                             )
                         }
-                        if (!session.taskId.isNullOrBlank()) {
+                        val isHostOnly = session.taskId.isNullOrBlank()
+                        if (!isHostOnly || session.ahpResourceUri?.startsWith("ahp-session:/") == true) {
                             DropdownMenuItem(
-                                text = { Text("删除会话", color = GhColors.Red) },
+                                text = { Text(if (isHostOnly) "从列表移除" else "删除会话", color = GhColors.Red) },
                                 leadingIcon = {
                                     Icon(Icons.Default.Delete, contentDescription = null, tint = GhColors.Red, modifier = Modifier.size(18.dp))
                                 },

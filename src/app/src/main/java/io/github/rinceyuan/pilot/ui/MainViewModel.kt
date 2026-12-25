@@ -1615,7 +1615,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(toastMessage = "云端记录加载失败: ${histErr.message}") }
                     }
                 } else {
-                    _uiState.update { it.copy(toastMessage = e.message ?: "宿主机上未找到该活跃会话") }
+                    _uiState.update {
+                        it.copy(toastMessage = "宿主机上已找不到这个会话（可能已在电脑上删除或数据丢失）。可在会话卡片菜单里选「从列表移除」。")
+                    }
                 }
             } catch (e: ChatSnapshotTooLargeException) {
                 Log.w(CONN_LOG_TAG, "openSession(${session.id}) chat snapshot too large: ${e.message}", e)
@@ -2574,12 +2576,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 // Host-side archive hides it on the PC too; cloud-only sessions skip it, host-only ones rely on it.
+                var goneOnHost = false
                 if (hostEnv != null && hostUri != null) {
                     val hostResult = runCatchingActive { ahpClient.setHostSessionArchived(token, hostEnv, hostUri, archived = true) }
-                    if (taskId == null) hostResult.getOrThrow()
+                    goneOnHost = hostResult.exceptionOrNull()?.let(::isSessionGoneOnHost) == true
+                    if (taskId == null && !goneOnHost) hostResult.getOrThrow()
                 }
                 if (taskId != null) api.archiveTask(token, taskId)
-                tokenStore.markSessionArchived(session.id, taskId)
+                // The host keeps listing a session it can no longer open; an expiring archive tombstone would let
+                // it reappear, so such host-only entries are hidden for good.
+                if (goneOnHost && taskId == null) tokenStore.markSessionDeleted(session.id, null)
+                else tokenStore.markSessionArchived(session.id, taskId)
                 ahpClient.evictSessionSnapshot(session.ahpResourceUri)
                 fun SessionSummary.isTarget() = id == session.id || (taskId != null && this.taskId == taskId)
                 lastCloudSessions = lastCloudSessions.filterNot { it.isTarget() }
@@ -2591,7 +2598,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     st.copy(
                         sessions = updatedSessions,
                         pinnedTaskIds = updatedPins,
-                        toastMessage = "已归档会话"
+                        toastMessage = if (goneOnHost && taskId == null) "宿主机上已不存在该会话，已从列表移除" else "已归档会话"
                     )
                 }
             } catch (e: CancellationException) {
@@ -2602,10 +2609,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Host-only sessions (no cloud task) cannot be deleted through AHP; archive them on the host so the PC hides
+     * them too, then hide them here for good. A session the host lists but can no longer open (its data is gone)
+     * fails that archive with "not found" and is only removed from the list.
+     */
+    private fun removeHostOnlySession(session: SessionSummary) {
+        val token = tokenStore.token ?: return
+        val hostEnv = session.environmentId?.let { id -> _uiState.value.onlineHosts.firstOrNull { it.id == id } }
+        val hostUri = session.ahpResourceUri?.takeIf { it.startsWith("ahp-session:/") }
+        viewModelScope.launch {
+            val message = if (hostEnv != null && hostUri != null) {
+                val result = runCatchingActive { ahpClient.setHostSessionArchived(token, hostEnv, hostUri, archived = true) }
+                val error = result.exceptionOrNull()
+                when {
+                    error == null -> "已在宿主机归档并从列表移除（宿主机会话不支持永久删除）"
+                    isSessionGoneOnHost(error) -> "宿主机上已不存在该会话，已从列表移除"
+                    else -> {
+                        _uiState.update { it.copy(toastMessage = "移除失败: ${error.message}") }
+                        return@launch
+                    }
+                }
+            } else {
+                "已从本机列表移除（宿主机离线，电脑上的会话未改动）"
+            }
+            tokenStore.markSessionDeleted(session.id, null)
+            ahpClient.evictSessionSnapshot(session.ahpResourceUri)
+            lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id }
+            discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id } }
+            val updatedSessions = _uiState.value.sessions.filterNot { it.id == session.id }
+            tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, _uiState.value.pinnedTaskIds)
+            _uiState.update { it.copy(sessions = updatedSessions, toastMessage = message) }
+        }
+    }
+
+    private fun isSessionGoneOnHost(t: Throwable): Boolean =
+        t is io.github.rinceyuan.pilot.network.SessionNotFoundOnHostException ||
+            io.github.rinceyuan.pilot.network.isSessionNotFoundRpcError(t.message)
+
     fun deleteSession(session: SessionSummary) {
         val token = tokenStore.token ?: return
         val taskId = session.taskId ?: run {
-            _uiState.update { it.copy(toastMessage = "该会话无任务 ID，暂不支持删除") }
+            removeHostOnlySession(session)
             return
         }
         viewModelScope.launch {

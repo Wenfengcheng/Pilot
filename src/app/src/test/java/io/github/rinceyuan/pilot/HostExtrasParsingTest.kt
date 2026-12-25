@@ -201,6 +201,10 @@ class HostExtrasParsingTest {
             ?.contains("M365/claude-opus-5.5") == true)
         assertTrue(AhpExtrasParser.turnErrorHint("Provider model 'M365/claude-opus-5.5' is not registered") != null)
         assertNull(AhpExtrasParser.turnErrorHint("Execution failed: Model \"gemini-4-neon\" is not available."))
+        // A host-listed session whose data is gone fails archive this way; Pilot then only hides it locally.
+        assertTrue(io.github.rinceyuan.pilot.network.isSessionNotFoundRpcError(
+            "RPC -32603: internal error: copilot-sdk resume_session: session not found: c6954d3d-04eb-4e20-a776-7164bae143aa"
+        ))
         val models = listOf("M365/claude-opus-5.5", "auto", "claude-opus-5.5", "gpt-6-sol")
             .map { io.github.rinceyuan.pilot.data.ModelOption(id = it, name = it) }
         assertEquals("claude-opus-5.5", AhpExtrasParser.cloudFallbackModel("M365/claude-opus-5.5", models)?.id)
