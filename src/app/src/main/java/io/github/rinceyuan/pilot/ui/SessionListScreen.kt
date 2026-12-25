@@ -713,8 +713,8 @@ fun SessionListScreen(
                     }
                 }
             } else {
-                val orderedSessions = remember(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions) {
-                    orderLiveSessionsFirst(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions)
+                val orderedSessions = remember(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions, state.pinnedTaskIds, state.localPinnedSessionIds) {
+                    orderLiveSessionsFirst(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions, state::isPinned)
                 }
                 val sessionRow: @Composable (SessionSummary) -> Unit = { session ->
                     val isHostOnline = state.environments.any {
@@ -1234,23 +1234,25 @@ internal fun isLikelyStaleRunningSession(
 }
 
 /**
- * Stable reorder of the list: sessions awaiting approval stay on top, then sessions the phone can drive live,
- * then everything else (offline on the host, read-only, closed). The order within each band is kept.
+ * Stable reorder of the list: pinned sessions always on top, then sessions awaiting approval, then sessions the
+ * phone can drive live, then everything else (offline on the host, read-only, closed). Order within a band is kept.
  */
 internal fun orderLiveSessionsFirst(
     sessions: List<SessionSummary>,
     onlineHostIds: Set<String>,
     hostActiveSessionUris: Map<String, Set<String>>,
-    attention: Map<String, SessionAttention>
+    attention: Map<String, SessionAttention>,
+    isPinned: (SessionSummary) -> Boolean = { false }
 ): List<SessionSummary> = sessions.sortedBy { s ->
     val envId = s.environmentId
     val live = envId != null && envId in onlineHostIds && s.isLiveCapable &&
         (s.state == "in_progress" || s.state == "idle") &&
         hostActiveSessionUris[envId]?.let { s.ahpResourceUri != null && s.ahpResourceUri in it } != false
     when {
-        attention[s.id] == SessionAttention.NEEDS_ATTENTION -> 0
-        live -> 1
-        else -> 2
+        isPinned(s) -> 0
+        attention[s.id] == SessionAttention.NEEDS_ATTENTION -> 1
+        live -> 2
+        else -> 3
     }
 }
 

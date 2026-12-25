@@ -316,16 +316,17 @@ class ContextTierAndSessionFilterTest {
             id = id, state = state, environmentId = env, ahpResourceUri = "ahp-session:/$id"
         )
         val ordered = io.github.rinceyuan.pilot.ui.orderLiveSessionsFirst(
-            sessions = listOf(s("dormant", "h1"), s("off", "h2"), s("live", "h1"), s("done", "h1", "completed"), s("ask", "h2"), s("unknown", "h3")),
+            sessions = listOf(s("dormant", "h1"), s("off", "h2"), s("live", "h1"), s("done", "h1", "completed"), s("ask", "h2"), s("unknown", "h3"), s("pinOff", "h2")),
             onlineHostIds = setOf("h1", "h3"),
             hostActiveSessionUris = mapOf("h1" to setOf("ahp-session:/live")),
-            attention = mapOf("ask" to SessionAttention.NEEDS_ATTENTION)
+            attention = mapOf("ask" to SessionAttention.NEEDS_ATTENTION),
+            isPinned = { it.id == "pinOff" }
         )
-        assertEquals(listOf("ask", "live", "unknown", "dormant", "off", "done"), ordered.map { it.id })
+        assertEquals(listOf("pinOff", "ask", "live", "unknown", "dormant", "off", "done"), ordered.map { it.id })
     }
 
     @Test
-    fun attentionSessionsSortBeforePinned() {
+    fun pinnedSessionsSortBeforeAttention() {
         val sessions = listOf("p", "x", "done", "todo").map { SessionSummary(id = it) }
         val state = MainUiState(
             sessions = sessions,
@@ -333,7 +334,7 @@ class ContextTierAndSessionFilterTest {
             localPinnedSessionIds = setOf("p"),
             attentionSessions = mapOf("done" to SessionAttention.COMPLETED, "todo" to SessionAttention.NEEDS_ATTENTION)
         )
-        assertEquals(listOf("todo", "done", "p", "x"), state.filteredSessions.map { it.id })
+        assertEquals(listOf("p", "todo", "done", "x"), state.filteredSessions.map { it.id })
     }
 
     @Test
