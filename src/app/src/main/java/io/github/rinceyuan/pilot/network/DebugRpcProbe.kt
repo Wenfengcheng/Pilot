@@ -20,6 +20,9 @@ import kotlinx.serialization.json.jsonObject
  *
  * `--es method pilot/dropSocket` cancels the WebSocket locally to simulate a network drop.
  *
+ * `--es out name.json` also writes the full result to `<external files>/probe/name.json` (logcat splits
+ * and interleaves large results).
+ *
  * `$SESSION` / `$CHAT` expand to the current subscription. Results and errors go to logcat tag
  * `PilotProbe` (and therefore to the persistent debug log). Senders must hold `android.permission.DUMP`
  * (granted to the adb shell only), so other apps cannot reach the host through this receiver.
@@ -37,7 +40,9 @@ internal object DebugRpcProbe {
                 val raw = intent.getStringExtra("params") ?: "{}"
                 val notify = intent.getBooleanExtra("notify", false)
                 val timeoutMs = intent.getLongExtra("timeout", 15_000L)
-                scope.launch { run(client, method, raw, notify, timeoutMs) }
+                val outFile = intent.getStringExtra("out")?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) }
+                    ?.let { java.io.File(ctx.getExternalFilesDir("probe"), it) }
+                scope.launch { run(client, method, raw, notify, timeoutMs, outFile) }
             }
         }
         // Only the adb shell (which holds DUMP) may drive the probe; other apps on the device cannot.
@@ -52,7 +57,14 @@ internal object DebugRpcProbe {
         Log.i(TAG, "debug RPC probe registered")
     }
 
-    private suspend fun run(client: AhpSessionClient, method: String, raw: String, notify: Boolean, timeoutMs: Long) {
+    private suspend fun run(
+        client: AhpSessionClient,
+        method: String,
+        raw: String,
+        notify: Boolean,
+        timeoutMs: Long,
+        outFile: java.io.File?
+    ) {
         if (method == "pilot/dropSocket") {
             // Simulates a network drop (socket failure) to exercise the reconnect paths.
             Log.i(TAG, "<< $method cancelled=${client.webSocket?.let { it.cancel(); true } ?: false}")
@@ -71,7 +83,15 @@ internal object DebugRpcProbe {
             return
         }
         val result = runCatching { client.rpcCall(method, params, timeoutMs = timeoutMs) }
-        result.onSuccess { logChunked("<< $method OK ", it.toString()) }
+        result.onSuccess { res ->
+            val body = res.toString()
+            outFile?.let { f ->
+                runCatching { f.parentFile?.mkdirs(); f.writeText(body) }
+                    .onSuccess { Log.i(TAG, "<< $method saved ${body.length} chars to ${f.absolutePath}") }
+                    .onFailure { Log.w(TAG, "<< $method save failed: ${it.message}") }
+            }
+            logChunked("<< $method OK ", body)
+        }
             .onFailure { Log.w(TAG, "<< $method ERROR ${it.javaClass.simpleName}: ${it.message}") }
     }
 
