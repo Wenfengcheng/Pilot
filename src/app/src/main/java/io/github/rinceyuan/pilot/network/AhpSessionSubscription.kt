@@ -1934,6 +1934,9 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         // `reconnect` ALWAYS bumps the host connection generation and clears the previous generation's
         // auth token — even when it returns `full_resync` or `missing` channels. Re-authenticate BEFORE
         // returning `false` so the caller's fallback `subscribe(sessionUri)` does not hit RPC -32007.
+        // It also issues a fresh challenge; a token sealed with the previous one is rejected (-32011
+        // "binds a challenge this connection did not issue", probed on CLI 1.0.129), so authenticate
+        // cannot be pipelined behind reconnect and must wait for its result.
         val hpkeKey = env.findAuthHpkeKey()
         val reAuthChallenge = ((result["_meta"] as? JsonObject)
             ?.get("copilot.authChallenge") as? JsonObject)
