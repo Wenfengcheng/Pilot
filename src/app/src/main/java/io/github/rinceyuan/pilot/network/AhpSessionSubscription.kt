@@ -195,8 +195,18 @@ suspend fun AhpSessionClient.ensureConnected(
     subscribeRoot: Boolean = true
 ) = connectMutex.withLock {
     if (!forceReconnect && webSocket != null && connectedEnvId == env.id) return@withLock
+    if (!forceReconnect && restoreParkedConnection(env.id)) {
+        val stillAttaching = keepConnectingPhase
+        _state.update {
+            val attaching = stillAttaching || (it.phase == ConnectionPhase.CONNECTING && !it.sessionUri.isNullOrBlank())
+            if (attaching) it else it.copy(phase = ConnectionPhase.CONNECTED, connectionProgress = ConnectionProgress(), errorMessage = null)
+        }
+        return@withLock
+    }
 
     lastSubscription = null
+    // Keep the previous host's authenticated socket for a quick switch back instead of closing it.
+    if (!forceReconnect && connectedEnvId != null && connectedEnvId != env.id) parkCurrentSocket()
     closeSocketInternal()
     lastSeenServerSeq.set(0L)
     if (!preserveProgressStep) {
@@ -1161,7 +1171,10 @@ suspend fun AhpSessionClient.attachToSession(
         else -> null
     }
     val hasMatchingResumeTarget = lastReconnectEnvId == env.id && !resumeChatUri.isNullOrBlank()
-    if (shouldAttemptFastResume(
+    // A parked socket for this host is restored further down; a fast resume here would open a second
+    // connection with the same client id while the parked one is still alive.
+    val hasParkedForHost = parked?.env?.id == env.id && connectedEnvId != env.id
+    if (!hasParkedForHost && shouldAttemptFastResume(
             forceReconnect = forceReconnect,
             hasLiveSocket = webSocket != null,
             reloadFullHistory = reloadFullHistory,
@@ -1205,6 +1218,10 @@ suspend fun AhpSessionClient.attachToSession(
     }
 
     unsubscribeCurrent()
+    // Switching back to the host we just left: reuse its parked socket so the hot paths below apply.
+    if (!forceReconnect && connectedEnvId != env.id && parked?.env?.id == env.id) {
+        connectMutex.withLock { restoreParkedConnection(env.id) }
+    }
     val canHotSwitch = !forceReconnect && webSocket != null && connectedEnvId == env.id
     val cachedTarget = loadCachedSessionSnapshot(sessionUri)
     val canTryHotIncremental = canHotSwitch && !reloadFullHistory && cachedTarget?.canIncrementalReplayFor(env.id) == true

@@ -1943,6 +1943,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         diagnosticsLog.record("Lifecycle", "app backgrounded phase=${liveState.value.phase}")
         isAppInForeground = false
         lastBackgroundedAtMs = System.currentTimeMillis()
+        // The parked socket only speeds up host switches while the app is open; do not keep it alive in background.
+        ahpClient.closeParkedConnection("background")
         if (!checkScreenInteractive() && !ahpSuspendedForScreenOff && screenOffSuspendJob?.isActive != true) {
             onScreenTurnedOff()
         }

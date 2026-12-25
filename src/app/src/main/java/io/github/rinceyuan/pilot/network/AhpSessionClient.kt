@@ -484,6 +484,8 @@ class AhpSessionClient(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (this@AhpSessionClient.webSocket === webSocket) {
                     handleIncomingFrame(webSocket, text)
+                } else if (parked?.ws === webSocket) {
+                    ackParkedFrame(webSocket, text)
                 }
             }
 
@@ -493,6 +495,7 @@ class AhpSessionClient(
                 Log.w("AhpClient", msg)
                 onDiagEvent?.invoke("WsDiag", msg)
                 if (!opened.isCompleted) opened.completeExceptionally(t)
+                if (parked?.ws === webSocket) dropParkedConnection(webSocket, "failure")
                 if (this@AhpSessionClient.webSocket === webSocket) {
                     stopAhpKeepAliveTimer()
                     failAllPending(t)
@@ -514,6 +517,7 @@ class AhpSessionClient(
                 val msg = "ws closed (current=$isCurrent): code=$code reason=$reason"
                 Log.w("AhpClient", msg)
                 onDiagEvent?.invoke("WsDiag", msg)
+                if (parked?.ws === webSocket) dropParkedConnection(webSocket, "closed $code")
                 if (this@AhpSessionClient.webSocket === webSocket) {
                     stopAhpKeepAliveTimer()
                     if (code == 1008 || code in 4000..4999) {
@@ -628,6 +632,8 @@ class AhpSessionClient(
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (this@AhpSessionClient.webSocket === webSocket) {
                         handleIncomingFrame(webSocket, text)
+                    } else if (parked?.ws === webSocket) {
+                        ackParkedFrame(webSocket, text)
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -636,6 +642,7 @@ class AhpSessionClient(
                     Log.w("AhpClient", msg)
                     onDiagEvent?.invoke("WsDiag", msg)
                     if (!opened.isCompleted) opened.completeExceptionally(t)
+                    if (parked?.ws === webSocket) dropParkedConnection(webSocket, "failure")
                     if (this@AhpSessionClient.webSocket === webSocket) {
                         stopAhpKeepAliveTimer()
                         failAllPending(t)
@@ -656,6 +663,7 @@ class AhpSessionClient(
                     val msg = "ws closed (current=$isCurrent): code=$code reason=$reason"
                     Log.w("AhpClient", msg)
                     onDiagEvent?.invoke("WsDiag", msg)
+                    if (parked?.ws === webSocket) dropParkedConnection(webSocket, "closed $code")
                     if (this@AhpSessionClient.webSocket === webSocket) {
                         stopAhpKeepAliveTimer()
                         if (code == 1008 || code in 4000..4999) {
@@ -883,6 +891,7 @@ class AhpSessionClient(
 
     /** [clearDiskCache] = false keeps the encrypted snapshots for the next app start (only logout wipes them). */
     fun disconnect(clearDiskCache: Boolean = true) {
+        closeParkedConnection("disconnect")
         unsubscribeCurrent()
         clearSessionSnapshotCache(clearDisk = clearDiskCache)
         closeSocketInternal()
@@ -906,6 +915,7 @@ class AhpSessionClient(
      * for fast delta replay when the user returns to the app.
      */
     fun suspendForScreenOff() {
+        closeParkedConnection("screen off")
         cacheCurrentSessionSnapshot()
         stopAhpKeepAliveTimer()
         cancelHistoryBackfill(clearBackfilled = false)
@@ -978,6 +988,192 @@ class AhpSessionClient(
         } else {
             runCatching { ws?.close(1000, "client reset") }
         }
+    }
+
+    /**
+     * Authenticated socket of the previously used host. Switching hosts used to close it, so switching back cost
+     * connect + WebSocket + HPKE again (device logs: ~2.4 s); it is now parked with its own keepalive and restored
+     * when that host is opened again. At most one is kept, only while the app is in the foreground.
+     */
+    internal class ParkedConnection(
+        val ws: WebSocket,
+        val env: EnvironmentInfo,
+        val clientId: String?,
+        val toHostGroup: String,
+        val isPassive: Boolean,
+        val reconnectClientId: String?,
+        val authChallenge: String?,
+        val awpsConnectionId: String?,
+        val awpsReconnectionToken: String?,
+        val wsBaseUrl: String?,
+        val wsSubprotocol: String?,
+        val keepAliveTimeoutMs: Long,
+        val lastSeenServerSeq: Long,
+        val availableModels: List<io.github.rinceyuan.pilot.data.ModelOption>,
+        val defaultDirectory: String,
+        val parkedAtMs: Long,
+        val pingTimer: java.util.Timer
+    )
+
+    @Volatile
+    internal var parked: ParkedConnection? = null
+
+    /** Detaches the current authenticated socket into [parked] instead of closing it. */
+    internal fun parkCurrentSocket(): Boolean {
+        val ws = webSocket ?: return false
+        val envId = connectedEnvId ?: return false
+        val group = toHostGroup ?: return false
+        val env = lastAuthEnv?.takeIf { it.id == envId } ?: return false
+        if (authGap.value) return false
+        if (currentSessionUri != null) unsubscribeCurrent()
+        closeParkedConnection("replaced")
+        discardReplayGate()
+        stopAhpKeepAliveTimer()
+        val intervalMs = (lastKeepAliveTimeoutMs / 3L).coerceIn(15_000L, AHP_KEEPALIVE_MAX_INTERVAL_MS)
+        val timer = java.util.Timer("ahp-parked-keepalive", true)
+        val s = _state.value
+        val conn = ParkedConnection(
+            ws = ws,
+            env = env,
+            clientId = currentClientId,
+            toHostGroup = group,
+            isPassive = isPassiveConnection,
+            reconnectClientId = lastReconnectClientId,
+            authChallenge = lastAuthChallenge,
+            awpsConnectionId = awpsConnectionId,
+            awpsReconnectionToken = awpsReconnectionToken,
+            wsBaseUrl = lastWsBaseUrl,
+            wsSubprotocol = lastWsSubprotocol,
+            keepAliveTimeoutMs = lastKeepAliveTimeoutMs,
+            lastSeenServerSeq = lastSeenServerSeq.get(),
+            availableModels = s.availableModels,
+            defaultDirectory = s.defaultDirectory,
+            parkedAtMs = System.currentTimeMillis(),
+            pingTimer = timer
+        )
+        parked = conn
+        timer.schedule(object : java.util.TimerTask() {
+            override fun run() {
+                if (parked !== conn) {
+                    cancel()
+                    return
+                }
+                if (System.currentTimeMillis() - conn.parkedAtMs > PARKED_CONNECTION_MAX_MS) {
+                    closeParkedConnection("idle")
+                    return
+                }
+                val ping = buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("method", "ping")
+                    put("params", buildJsonObject { put("channel", "ahp-root://") })
+                }
+                sendRpcEnvelopes(conn.ws, conn.toHostGroup, ping, trackAcks = false)
+            }
+        }, intervalMs, intervalMs)
+
+        webSocket = null
+        connectedEnvId = null
+        currentClientId = null
+        toHostGroup = null
+        currentSessionUri = null
+        currentChatUri = null
+        currentChangesetUri = null
+        sessionChangesetDescriptors = emptyList()
+        chatChangesetDescriptors = emptyList()
+        isPassiveConnection = false
+        awpsConnectionId = null
+        awpsReconnectionToken = null
+        dispatchedSeqs.clear()
+        reassembler.clear()
+        failAllPending(IllegalStateException("连接已切换到其他宿主机"))
+        onDiagEvent?.invoke("AhpPerf", "parked socket env=$envId")
+        return true
+    }
+
+    /**
+     * Makes the parked socket for [envId] current again (parking the current one in its place). Verified with a
+     * ping first; a dead or stale parked socket is closed and false is returned so the caller connects afresh.
+     */
+    internal suspend fun restoreParkedConnection(envId: String): Boolean {
+        val p = parked?.takeIf { it.env.id == envId } ?: return false
+        parked = null
+        runCatching { p.pingTimer.cancel() }
+        val idleMs = System.currentTimeMillis() - p.parkedAtMs
+        if (idleMs > PARKED_CONNECTION_MAX_MS) {
+            runCatching { p.ws.close(1000, "parked socket expired") }
+            return false
+        }
+        if (webSocket != null && !parkCurrentSocket()) closeSocketInternal()
+        webSocket = p.ws
+        connectedEnvId = p.env.id
+        currentClientId = p.clientId
+        toHostGroup = p.toHostGroup
+        isPassiveConnection = p.isPassive
+        lastReconnectEnvId = p.env.id
+        lastReconnectClientId = p.reconnectClientId
+        lastAuthChallenge = p.authChallenge
+        lastAuthEnv = p.env
+        awpsConnectionId = p.awpsConnectionId
+        awpsReconnectionToken = p.awpsReconnectionToken
+        lastWsBaseUrl = p.wsBaseUrl
+        lastWsSubprotocol = p.wsSubprotocol
+        lastToHostGroup = p.toHostGroup
+        lastSeenServerSeq.set(p.lastSeenServerSeq)
+        lastSubscription = null
+        val startedAt = System.currentTimeMillis()
+        val alive = try {
+            runCatchingActive {
+                rpcCall("ping", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 4_000)
+            }.isSuccess
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            // Never leave an unverified socket current without its keepalive.
+            closeSocketInternal()
+            throw ce
+        }
+        if (!alive) {
+            onDiagEvent?.invoke("AhpPerf", "parked socket env=$envId failed ping after idleMs=$idleMs; reconnecting")
+            closeSocketInternal()
+            return false
+        }
+        startAhpKeepAliveTimer(p.keepAliveTimeoutMs)
+        _state.update {
+            it.copy(
+                availableModels = p.availableModels.ifEmpty { it.availableModels },
+                defaultDirectory = p.defaultDirectory.ifBlank { it.defaultDirectory },
+                localClientId = p.reconnectClientId ?: p.clientId ?: it.localClientId
+            )
+        }
+        onDiagEvent?.invoke(
+            "AhpPerf",
+            "restored parked socket env=$envId idleMs=$idleMs pingMs=${System.currentTimeMillis() - startedAt}"
+        )
+        return true
+    }
+
+    fun closeParkedConnection(reason: String) {
+        val p = parked ?: return
+        parked = null
+        runCatching { p.pingTimer.cancel() }
+        runCatching { p.ws.close(1000, "parked socket $reason") }
+        onDiagEvent?.invoke("AhpPerf", "closed parked socket env=${p.env.id} reason=$reason")
+    }
+
+    private fun dropParkedConnection(ws: WebSocket, reason: String) {
+        val p = parked?.takeIf { it.ws === ws } ?: return
+        parked = null
+        runCatching { p.pingTimer.cancel() }
+        onDiagEvent?.invoke("AhpPerf", "parked socket env=${p.env.id} lost ($reason)")
+    }
+
+    /** Parked sockets only acknowledge reliable-protocol sequence ids; their messages are not processed. */
+    private fun ackParkedFrame(ws: WebSocket, raw: String) {
+        val seqId = runCatching {
+            json.parseToJsonElement(raw).jsonObject["sequenceId"]?.jsonPrimitive?.longOrNull
+        }.getOrNull() ?: return
+        ws.send(buildJsonObject {
+            put("type", "sequenceAck")
+            put("sequenceId", seqId)
+        }.toString())
     }
 
     internal fun failAllPending(t: Throwable) {
@@ -2015,6 +2211,7 @@ class AhpSessionClient(
 
     companion object {
         internal const val MAX_CACHED_SESSION_SNAPSHOTS = 8
+        internal const val PARKED_CONNECTION_MAX_MS = 10 * 60_000L
         internal const val MAX_CACHED_TURNS_PER_SESSION = 80
         internal const val MAX_CACHED_SNAPSHOT_TOTAL_BYTES = 8L * 1024 * 1024
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
