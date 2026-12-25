@@ -1943,13 +1943,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         diagnosticsLog.record("Lifecycle", "app backgrounded phase=${liveState.value.phase}")
         isAppInForeground = false
         lastBackgroundedAtMs = System.currentTimeMillis()
-        // The parked socket only speeds up host switches while the app is open. Brief trips to the background
-        // (notification shade, system dialogs) are common, so close it only if the app stays away.
-        parkedCloseJob?.cancel()
-        parkedCloseJob = viewModelScope.launch {
-            delay(PARKED_BACKGROUND_GRACE_MS)
-            if (!isAppInForeground) ahpClient.closeParkedConnection("background")
-        }
         if (!checkScreenInteractive() && !ahpSuspendedForScreenOff && screenOffSuspendJob?.isActive != true) {
             onScreenTurnedOff()
         }
@@ -1968,7 +1961,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isAppInForeground = true
         isScreenInteractive = checkScreenInteractive()
         screenOffSuspendJob?.cancel()
-        parkedCloseJob?.cancel()
         val wasAhpSuspended = ahpSuspendedForScreenOff
         ahpSuspendedForScreenOff = false
         refreshBatteryOptimizationStatus()
@@ -3078,10 +3070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.disconnect(clearDiskCache = false)
     }
 
-    private var parkedCloseJob: Job? = null
-
     companion object {
-        private const val PARKED_BACKGROUND_GRACE_MS = 60_000L
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L

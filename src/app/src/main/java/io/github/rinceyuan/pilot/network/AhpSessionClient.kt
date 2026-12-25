@@ -993,7 +993,8 @@ class AhpSessionClient(
     /**
      * Authenticated socket of the previously used host. Switching hosts used to close it, so switching back cost
      * connect + WebSocket + HPKE again (device logs: ~2.4 s); it is now parked with its own keepalive and restored
-     * when that host is opened again. At most one is kept, only while the app is in the foreground.
+     * when that host is opened again. At most one is kept, for at most 10 min (it follows the main socket's
+     * lifetime otherwise: closed on screen-off sleep and disconnect).
      */
     internal class ParkedConnection(
         val ws: WebSocket,
