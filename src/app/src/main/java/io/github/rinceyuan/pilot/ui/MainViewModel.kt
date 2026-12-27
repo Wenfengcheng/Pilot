@@ -652,7 +652,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             screenReceiverRegistered = true
         }
-        runCatching { io.github.rinceyuan.pilot.network.DebugRpcProbe.register(application, viewModelScope, ahpClient) }
+        runCatching { io.github.rinceyuan.pilot.network.DebugRpcProbe.register(application, viewModelScope, ahpClient) { tokenStore.token } }
         runCatching {
             connectivityManager?.registerDefaultNetworkCallback(defaultNetworkCallback)
             networkCallbackRegistered = true

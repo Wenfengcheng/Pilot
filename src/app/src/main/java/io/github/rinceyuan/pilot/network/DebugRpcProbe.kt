@@ -21,7 +21,9 @@ import kotlinx.serialization.json.jsonObject
  * `--es method pilot/dropSocket` cancels the WebSocket locally to simulate a network drop.
  *
  * `--es method pilot/hostRpc --es params '{"envId":"<host env id>","method":"listSessions","params":{...}}'` runs
- * one RPC on a throwaway connection to any online host (not just the attached one).
+ * one RPC on a throwaway connection to any online host (not just the attached one). Instead of `method`/`params`,
+ * `"calls":[{"method":..,"params":{..},"notify":true,"waitMs":3000}, ...]` runs a sequence on that connection
+ * (e.g. subscribe a session, dispatch an action, wait, read back).
  *
  * `--es out name.json` also writes the full result to `<external files>/probe/name.json` (logcat splits
  * and interleaves large results).
@@ -35,8 +37,12 @@ internal object DebugRpcProbe {
     private const val TAG = "PilotProbe"
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun register(context: Context, scope: CoroutineScope, client: AhpSessionClient) {
+    /** Saved sign-in token, for host probes before the main client has connected anywhere. */
+    private var savedToken: () -> String? = { null }
+
+    fun register(context: Context, scope: CoroutineScope, client: AhpSessionClient, token: () -> String? = { null }) {
         if (!BuildConfig.DEBUG) return
+        savedToken = token
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val method = intent.getStringExtra("method")?.takeIf { it.isNotBlank() } ?: return
@@ -114,11 +120,29 @@ internal object DebugRpcProbe {
         val rpcMethod = req["method"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: "listSessions"
         val rpcParams = (req["params"] as? kotlinx.serialization.json.JsonObject)
             ?: kotlinx.serialization.json.buildJsonObject { put("channel", kotlinx.serialization.json.JsonPrimitive("ahp-root://")) }
-        val token = main.lastAuthToken ?: error("not signed in to a host yet")
+        val token = main.lastAuthToken ?: savedToken() ?: error("not signed in")
         val env = main.api.listEnvironments(token).firstOrNull { it.id == envId } ?: error("host $envId not found")
         val probe = AhpSessionClient(main.wsHttp, main.api, main.json)
         try {
             probe.ensureConnected(token, env, subscribeRoot = false)
+            val calls = (req["calls"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+            if (calls != null) {
+                calls.forEachIndexed { i, call ->
+                    val m = (call["method"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@forEachIndexed
+                    val p = (call["params"] as? kotlinx.serialization.json.JsonObject) ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                    Log.i(TAG, ">> hostRpc[$i] $m $p")
+                    if ((call["notify"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true") {
+                        Log.i(TAG, "<< hostRpc[$i] $m notify sent=${probe.rpcNotify(m, p)}")
+                    } else {
+                        runCatching { probe.rpcCall(m, p, timeoutMs = timeoutMs).toString() }
+                            .onSuccess { logChunked("<< hostRpc[$i] $m OK ", it) }
+                            .onFailure { Log.w(TAG, "<< hostRpc[$i] $m ERROR ${it.message}") }
+                    }
+                    (call["waitMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                        ?.let { kotlinx.coroutines.delay(it) }
+                }
+                return
+            }
             Log.i(TAG, ">> hostRpc ${env.shortHostName} $rpcMethod $rpcParams")
             val body = probe.rpcCall(rpcMethod, rpcParams, timeoutMs = timeoutMs).toString()
             outFile?.let { f -> runCatching { f.parentFile?.mkdirs(); f.writeText(body) } }
