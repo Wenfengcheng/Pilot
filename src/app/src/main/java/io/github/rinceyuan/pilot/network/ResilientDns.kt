@@ -35,6 +35,7 @@ class ResilientDns internal constructor(
     )
 
     private val lock = Any()
+    private val diskLock = Any()
     private var lastPersistedAtMs: Long = 0L
     private val cache = object : LinkedHashMap<String, CacheEntry>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
@@ -148,19 +149,21 @@ class ResilientDns internal constructor(
 
     private fun persistToDisk() {
         val file = cacheFile ?: return
-        val snapshot = synchronized(lock) {
-            cache.entries.map { (host, entry) ->
-                val ips = entry.addresses.mapNotNull { it.hostAddress }.joinToString(",")
-                "$host\t${entry.resolvedAtMs}\t$ips"
+        synchronized(diskLock) {
+            val snapshot = synchronized(lock) {
+                cache.entries.map { (host, entry) ->
+                    val ips = entry.addresses.mapNotNull { it.hostAddress }.joinToString(",")
+                    "$host\t${entry.resolvedAtMs}\t$ips"
+                }
             }
-        }
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
-                tmp.delete()
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
+                    tmp.delete()
+                }
             }
         }
     }

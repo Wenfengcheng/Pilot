@@ -598,7 +598,7 @@ object AhpParser {
 
     /** Milliseconds since [turn] started, or null when its start time is unknown. */
     fun turnAgeMs(turn: ChatTurn, nowMs: Long = System.currentTimeMillis()): Long? =
-        turn.startedAt?.let { runCatching { nowMs - java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+        parseIsoInstantOrNull(turn.startedAt)?.let { nowMs - it.toEpochMilli() }
 
     /**
      * A turn with no content at all long after it started: the CLI never ran it (seen on a Mac host: a turn the
@@ -902,7 +902,8 @@ object AhpParser {
         val unescaped = if (trimmed.startsWith("file://", ignoreCase = true)) {
             val withoutScheme = trimmed.substring("file://".length)
             val decoded = runCatching {
-                java.net.URLDecoder.decode(withoutScheme, "UTF-8")
+                // URLDecoder turns '+' into space (form encoding); preserve literal '+' in directory paths.
+                java.net.URLDecoder.decode(withoutScheme.replace("+", "%2B"), "UTF-8")
             }.getOrDefault(withoutScheme)
             // On Windows, file:///C:/foo decodes to /C:/foo -> strip leading slash
             if (decoded.length >= 3 && decoded[0] == '/' && decoded[2] == ':' && decoded[1].isLetter()) {

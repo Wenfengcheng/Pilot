@@ -2078,6 +2078,7 @@ fun ChatScreen(
                                 isLandscape = isLandscape,
                                 isCompacting = turn.isActive && liveState.compaction.isCompacting,
                                 isLiveConnected = isLiveConnected,
+                                isSyncingHistory = liveState.isLoadingOlderTurns,
                                 canResumeTurn = canResume,
                                 onResumeTurn = { onResumeTurn(turn.id) },
                                 isStuck = turn.isActive && turn.id == liveState.stuckTurnId,

@@ -1090,7 +1090,7 @@ private fun OfflineHostChip(host: EnvironmentInfo, modifier: Modifier = Modifier
 
 /** "21:23" today, "12/23 21:23" otherwise, in the device time zone. */
 internal fun formatLastSeen(iso: String?, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String? {
-    val instant = iso?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() } ?: return null
+    val instant = io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(iso) ?: return null
     val at = instant.atZone(zone)
     val today = java.time.LocalDate.now(zone)
     val pattern = if (at.toLocalDate() == today) "HH:mm" else "M/d HH:mm"
@@ -1393,9 +1393,8 @@ private fun HostRunningBadge(count: Int, modifier: Modifier = Modifier) {
 }
 
 private fun formatRelativeTime(iso: String?): String {
-    if (iso.isNullOrBlank()) return ""
+    val instant = io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(iso) ?: return ""
     return runCatching {
-        val instant = Instant.parse(iso)
         val mins = Duration.between(instant, Instant.now()).toMinutes()
         when {
             mins < 1 -> "刚刚"

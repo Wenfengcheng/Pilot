@@ -299,7 +299,7 @@ internal fun InputRequestCard(
                         }
                     } else {
                         val parsed = raw.toDoubleOrNull()
-                        if (parsed == null) {
+                        if (parsed == null || !parsed.isFinite()) {
                             validationError = "「${q.title.ifBlank { q.id }}」需要有效数字"
                             return
                         }

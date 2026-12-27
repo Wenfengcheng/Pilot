@@ -128,7 +128,8 @@ fun AhpParser.parseChangesetFile(obj: JsonObject): ChangesetFileDiff? {
     val cleanPath = rawUri
         .removePrefix("file:///")
         .removePrefix("file://")
-        .let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        // URLDecoder treats '+' as space (application/x-www-form-urlencoded); preserve literal '+' in file paths.
+        .let { runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }
     val diffObj = edit?.get("diff") as? JsonObject
     val added = diffObj?.get("added")?.primOrNull?.intOrNull ?: 0
     val removed = diffObj?.get("removed")?.primOrNull?.intOrNull ?: 0

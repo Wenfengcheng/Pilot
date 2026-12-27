@@ -365,19 +365,31 @@ class CmcApiClient(
             .build()
         val job = coroutineContext[kotlinx.coroutines.Job]
 
-        val ahpTurns = runCatchingActive {
-            val ahpReq = Request.Builder()
-                .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/events")
-                .githubHeaders(token, accept = "application/vnd.github.ahp+json")
-                .get()
-                .build()
-            streamHttp.newCall(ahpReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList<ChatTurn>()
-                val body = HistoryProgressInputStream(resp.body.byteStream(), job, onProgress)
-                val reader = JsonReader(BufferedReader(InputStreamReader(body, Charsets.UTF_8), 64 * 1024))
-                reader.use { jr -> parseAhpHistoryEvents(jr, maxTurns = 80) }
+        val ahpReq = Request.Builder()
+            .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/events")
+            .githubHeaders(token, accept = "application/vnd.github.ahp+json")
+            .get()
+            .build()
+        val ahpTurns = streamHttp.newCall(ahpReq).execute().use { resp ->
+            when {
+                resp.isSuccessful -> {
+                    val body = HistoryProgressInputStream(resp.body.byteStream(), job, onProgress)
+                    val reader = JsonReader(BufferedReader(InputStreamReader(body, Charsets.UTF_8), 64 * 1024))
+                    reader.use { jr -> parseAhpHistoryEvents(jr, maxTurns = 80) }
+                }
+                resp.code == 401 || resp.code == 403 -> {
+                    val err = resp.body.string().take(200)
+                    throw CmcAuthException(resp.code, "加载历史会话失败 (HTTP ${resp.code}): $err")
+                }
+                resp.code == 404 -> {
+                    val err = resp.body.string().take(200)
+                    throw IllegalStateException("加载历史会话失败 (HTTP 404): $err")
+                }
+                // Only fall back to legacy JSONL when the server does not accept the AHP media type
+                // or returned a non-auth error that the legacy endpoint might still serve.
+                else -> emptyList()
             }
-        }.getOrDefault(emptyList())
+        }
 
         if (ahpTurns.isNotEmpty()) {
             return@withContext ahpTurns
@@ -392,6 +404,9 @@ class CmcApiClient(
         streamHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val err = resp.body.string().take(200)
+                if (resp.code == 401 || resp.code == 403) {
+                    throw CmcAuthException(resp.code, "加载历史会话失败 (HTTP ${resp.code}): $err")
+                }
                 throw IllegalStateException("加载历史会话失败 (HTTP ${resp.code}): $err")
             }
             val body = HistoryProgressInputStream(resp.body.byteStream(), job, onProgress)

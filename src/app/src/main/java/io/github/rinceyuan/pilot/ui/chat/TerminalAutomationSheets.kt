@@ -685,7 +685,7 @@ private fun runStatusLabel(status: String) = when (status) {
 }
 
 private fun formatIsoShort(iso: String): String = runCatching {
-    val instant = java.time.Instant.parse(iso)
+    val instant = io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(iso) ?: return iso
     java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")
         .withZone(java.time.ZoneId.systemDefault())
         .format(instant)

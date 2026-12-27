@@ -169,6 +169,7 @@ internal fun TurnItem(
     isLandscape: Boolean = false,
     isCompacting: Boolean = false,
     isLiveConnected: Boolean = false,
+    isSyncingHistory: Boolean = false,
     canResumeTurn: Boolean = false,
     onResumeTurn: () -> Unit = {},
     isStuck: Boolean = false,
@@ -293,28 +294,30 @@ internal fun TurnItem(
             }
         }
 
+        // Never flash stuck hints while still connecting / replaying cached snapshots or backfilling history.
+        val canShowStuckHint = isLiveConnected && !isSyncingHistory
         // Done (task_complete succeeded) yet still running: wait generously before showing the hint so normal
         // post-task_complete wrap-up / streaming never flashes buttons right above the composer.
         val finishedButHeld = turn.isActive && remember(turn.parts) { AhpParser.endsWithCompletedTaskComplete(turn) }
-        var heldLongAfterFinish by remember(turn.id, turn.parts) { mutableStateOf(false) }
-        if (finishedButHeld) {
-            LaunchedEffect(turn.id, turn.parts) {
+        var heldLongAfterFinish by remember(turn.id, turn.parts, canShowStuckHint) { mutableStateOf(false) }
+        if (canShowStuckHint && finishedButHeld) {
+            LaunchedEffect(turn.id, turn.parts, canShowStuckHint) {
                 kotlinx.coroutines.delay(45_000L)
                 heldLongAfterFinish = true
             }
         }
         // An empty turn long after it started never ran in the CLI (the host started it, then nothing happened).
-        val emptyTurnAgeMs = if (turn.isActive && turn.parts.isEmpty()) AhpParser.turnAgeMs(turn) else null
-        var emptyLongAfterStart by remember(turn.id, turn.parts.size) {
-            mutableStateOf(emptyTurnAgeMs != null && emptyTurnAgeMs >= AhpParser.EMPTY_TURN_ABANDONED_MS)
-        }
+        // Always wait at least 10 s after live sync settles so cached/replaying snapshots never flash on open.
+        val emptyTurnAgeMs = if (canShowStuckHint && turn.isActive && turn.parts.isEmpty()) AhpParser.turnAgeMs(turn) else null
+        var emptyLongAfterStart by remember(turn.id, turn.parts.size, canShowStuckHint) { mutableStateOf(false) }
         if (emptyTurnAgeMs != null && !emptyLongAfterStart) {
-            LaunchedEffect(turn.id, turn.parts.size) {
-                kotlinx.coroutines.delay(AhpParser.EMPTY_TURN_ABANDONED_MS - emptyTurnAgeMs)
+            LaunchedEffect(turn.id, turn.parts.size, canShowStuckHint) {
+                val waitMs = maxOf(10_000L, AhpParser.EMPTY_TURN_ABANDONED_MS - emptyTurnAgeMs)
+                kotlinx.coroutines.delay(waitMs)
                 emptyLongAfterStart = true
             }
         }
-        val showStuck = isUnrecoverableStuck || isStuck || (finishedButHeld && heldLongAfterFinish) || emptyLongAfterStart
+        val showStuck = canShowStuckHint && (isUnrecoverableStuck || isStuck || (finishedButHeld && heldLongAfterFinish) || emptyLongAfterStart)
         if (turn.isActive) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

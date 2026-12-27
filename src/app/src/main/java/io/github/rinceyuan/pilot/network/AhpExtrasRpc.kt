@@ -4,6 +4,8 @@ import android.util.Log
 import io.github.rinceyuan.pilot.data.AutoTierOption
 import io.github.rinceyuan.pilot.data.AutoTiersInfo
 import io.github.rinceyuan.pilot.data.SessionCreditsUsage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -39,20 +41,29 @@ internal suspend fun AhpSessionClient.copilotSessionOperation(
 )
 
 /** Refreshes AI-credit usage and the `auto` tier catalogue for the live session (session sheet open). */
-suspend fun AhpSessionClient.refreshCreditsAndAutoTiers() {
-    val sessionUri = currentSessionUri ?: return
-    val usage = runCatchingActive { copilotSessionOperation(sessionUri, "getSessionUsage") }
-        .onFailure { Log.w("AhpClient", "getSessionUsage unavailable: ${it.message}") }
-        .getOrNull()?.let(AhpExtrasParser::parseSessionCredits)
-    val tiers = runCatchingActive { copilotSessionOperation(sessionUri, "getAutoTiers") }
-        .onFailure { Log.w("AhpClient", "getAutoTiers unavailable: ${it.message}") }
-        .getOrNull()?.let(AhpExtrasParser::parseAutoTiers)
-    val quota = runCatchingActive { copilotSessionOperation(sessionUri, "getSessionQuota") }
-        .onFailure { Log.w("AhpClient", "getSessionQuota unavailable: ${it.message}") }
-        .getOrNull()
-        ?.also { if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) Log.d("AhpClient", "getSessionQuota keys=${(it as? JsonObject)?.keys}") }
-        ?.let(AhpExtrasParser::parseSessionQuota)
-    if (currentSessionUri != sessionUri) return
+suspend fun AhpSessionClient.refreshCreditsAndAutoTiers() = coroutineScope {
+    val sessionUri = currentSessionUri ?: return@coroutineScope
+    val usageJob = async {
+        runCatchingActive { copilotSessionOperation(sessionUri, "getSessionUsage") }
+            .onFailure { Log.w("AhpClient", "getSessionUsage unavailable: ${it.message}") }
+            .getOrNull()?.let(AhpExtrasParser::parseSessionCredits)
+    }
+    val tiersJob = async {
+        runCatchingActive { copilotSessionOperation(sessionUri, "getAutoTiers") }
+            .onFailure { Log.w("AhpClient", "getAutoTiers unavailable: ${it.message}") }
+            .getOrNull()?.let(AhpExtrasParser::parseAutoTiers)
+    }
+    val quotaJob = async {
+        runCatchingActive { copilotSessionOperation(sessionUri, "getSessionQuota") }
+            .onFailure { Log.w("AhpClient", "getSessionQuota unavailable: ${it.message}") }
+            .getOrNull()
+            ?.also { if (io.github.rinceyuan.pilot.BuildConfig.DEBUG) Log.d("AhpClient", "getSessionQuota keys=${(it as? JsonObject)?.keys}") }
+            ?.let(AhpExtrasParser::parseSessionQuota)
+    }
+    val usage = usageJob.await()
+    val tiers = tiersJob.await()
+    val quota = quotaJob.await()
+    if (currentSessionUri != sessionUri) return@coroutineScope
     _state.update { s ->
         if (s.sessionUri != sessionUri) s
         else s.copy(

@@ -150,7 +150,7 @@ data class MainUiState(
         internal fun recentlyOfflineHosts(environments: List<EnvironmentInfo>, nowMs: Long): List<EnvironmentInfo> =
             environments.filter { env ->
                 env.kind == "user-local" && env.status != "online" &&
-                    env.lastHeartbeatAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+                    parseIsoInstantOrNull(env.lastHeartbeatAt)?.toEpochMilli()
                         ?.let { nowMs - it in 0..OFFLINE_HOST_VISIBLE_MS } == true
             }
     }
