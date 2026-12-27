@@ -151,7 +151,6 @@ class CopilotIslandService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        startRequested = false
         stopRequested = false
         ensureChannel(this)
     }
@@ -209,6 +208,8 @@ class CopilotIslandService : Service() {
         val nowMs = System.currentTimeMillis()
         val rendered = renderIslandVisualState(displaySnap, isScreenInteractive(this))
         val notification = buildNotification(this, rendered, whenMs = nowMs)
+        // The pending startForegroundService() is answered here (or failed); stop() may stop us again.
+        startRequested = false
         val startedForeground = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -411,18 +412,18 @@ class CopilotIslandService : Service() {
             if (!hadServiceOrSnapshot) return
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(NOTIFICATION_ID) }
-            // Created but not yet in the foreground: stopping now would break the startForegroundService()
-            // contract (crash); onStartCommand sees latestSnapshot == null and stops right after startForeground.
-            if (isRunning && inForeground) {
-                startRequested = false
+            // A startForegroundService() still waiting for its onStartCommand must not be stopped: that breaks its
+            // startForeground() contract and the system kills the app (device log: stop -> update -> stop within
+            // 7 ms, the second stop saw the destroyed instance's stale flags and brought the new one down). Its
+            // onStartCommand sees latestSnapshot == null and stops right after startForeground.
+            if (!startRequested && isRunning && inForeground) {
                 stopRequested = true
+                // The instance's onDestroy runs later; a stop() before then must not call stopService again.
+                inForeground = false
                 runCatching {
                     appCtx.stopService(Intent(appCtx, CopilotIslandService::class.java))
                 }
             }
-            // If startForegroundService() was just queued (startRequested && !isRunning),
-            // let its pending onStartCommand() fulfill startForeground() and immediately stopSelf()
-            // via `latestSnapshot == null` so Android 12+ / HyperOS never throws FGS-timeout.
         }
 
         fun notifyAttentionNeeded(
