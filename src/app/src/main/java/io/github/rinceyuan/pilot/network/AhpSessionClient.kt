@@ -1340,6 +1340,18 @@ class AhpSessionClient(
         }
     }
 
+    /**
+     * Forgets everything kept for [sessionUri] (memory and disk snapshot, the transcript on screen, the cloud
+     * history download) so the next attach rebuilds it from the host and cloud.
+     */
+    fun forgetSessionTranscript(sessionUri: String) {
+        cancelCloudHistoryDownload()
+        evictSessionSnapshot(sessionUri)
+        backfilledHistoryChatUri = null
+        // Kept turns would survive the re-attach (same session) and be merged back into the reloaded history.
+        _state.update { s -> if (s.sessionUri != sessionUri) s else s.copy(turns = emptyList(), turnsNextCursor = null) }
+    }
+
     fun clearSessionSnapshotCache(clearDisk: Boolean = true) {
         synchronized(sessionSnapshotCacheLock) {
             snapshotCacheGeneration.incrementAndGet()

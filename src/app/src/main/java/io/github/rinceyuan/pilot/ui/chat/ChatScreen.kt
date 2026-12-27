@@ -233,6 +233,7 @@ fun ChatScreen(
     terminalAutomationActions: TerminalAutomationActions = TerminalAutomationActions(),
     onSelectAutoTier: (String?) -> Unit = {},
     onDisposeSession: () -> Unit,
+    onClearSessionCache: () -> Unit = {},
     onCreateNewSessionOnSameHost: () -> Unit = {},
     onHandoffStuckSession: () -> Unit = {},
     hostRestartStatus: String? = null,
@@ -462,6 +463,10 @@ fun ChatScreen(
             onRequestRestartHost = {
                 showSessionSheet = false
                 showRestartHostConfirm = true
+            },
+            onClearSessionCache = {
+                showSessionSheet = false
+                onClearSessionCache()
             },
             onRequestDispose = {
                 showSessionSheet = false

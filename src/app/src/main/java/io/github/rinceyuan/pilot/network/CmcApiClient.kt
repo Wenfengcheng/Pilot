@@ -419,7 +419,9 @@ class CmcApiClient(
 
     /**
      * Streams `Accept: application/vnd.github.ahp+json` events (`events[].payload.data.action`)
-     * and replays chat actions directly through [AhpParser.reduceAction].
+     * and replays chat actions directly through [AhpParser.reduceAction]. Actions the host refused
+     * (`payload.data.rejectionReason`) are skipped: the cloud keeps them, and a refused `chat/turnStarted`
+     * otherwise showed as a user message with no reply (276 of them in one chat).
      */
     internal fun parseAhpHistoryEvents(jr: JsonReader, maxTurns: Int = 80): List<ChatTurn> {
         var turns = emptyList<ChatTurn>()
@@ -436,6 +438,7 @@ class CmcApiClient(
                     var rootChatUri: String? = null
                     var channel: String? = null
                     var actionObj: JsonObject? = null
+                    var rejected = false
                     jr.beginObject()
                     while (jr.hasNext()) {
                         when (jr.nextName()) {
@@ -452,6 +455,7 @@ class CmcApiClient(
                                                     "action" -> {
                                                         actionObj = readJsonElement(jr, maxStringLen = 20_000) as? JsonObject
                                                     }
+                                                    "rejectionReason" -> rejected = !nextStringOrNull(jr).isNullOrBlank()
                                                     else -> jr.skipValue()
                                                 }
                                             }
@@ -470,7 +474,7 @@ class CmcApiClient(
                     }
                     jr.endObject()
 
-                    turns = reduceAhpHistoryRecord(turns, rootChatUri, channel, actionObj, maxTurns)
+                    if (!rejected) turns = reduceAhpHistoryRecord(turns, rootChatUri, channel, actionObj, maxTurns)
                 }
                 jr.endArray()
             } else {
@@ -523,6 +527,8 @@ class CmcApiClient(
                 val data = (obj["payload"] as? JsonObject)?.get("data") as? JsonObject
                 val channel = data?.get("channel")?.jsonPrimitive?.contentOrNull
                 val actionObj = data?.get("action") as? JsonObject
+                // The host refused this action (e.g. a message sent while another turn ran): it never happened.
+                if (!data?.get("rejectionReason")?.jsonPrimitive?.contentOrNull.isNullOrBlank()) continue
                 turns = reduceAhpHistoryRecord(turns, rootChatUri, channel, actionObj, maxTurns)
             }
             return turns.map { t -> if (t.isActive) t.copy(isActive = false) else t }

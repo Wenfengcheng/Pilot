@@ -379,4 +379,21 @@ class HostExtrasParsingTest {
         val stopped = runCatching { stream.read(buf, 0, buf.size) }.exceptionOrNull()
         assertTrue(stopped is java.io.InterruptedIOException)
     }
+
+    @Test
+    fun cloudHistory_skipsTurnsTheHostRefused() {
+        val raw = """
+            {"events": [
+              {"root_chat_uri": "ahp-chat:/c", "payload": {"data": {"channel": "ahp-chat:/c",
+                "action": {"type": "chat/turnStarted", "turnId": "t1", "message": {"text": "first", "origin": {"kind": "user"}}}}}},
+              {"root_chat_uri": "ahp-chat:/c", "payload": {"data": {"channel": "ahp-chat:/c",
+                "action": {"type": "chat/turnStarted", "turnId": "t2", "message": {"text": "refused", "origin": {"kind": "user"}}},
+                "rejectionReason": "chat/turnStarted rejected: turn 't1' is already active"}}}
+            ]}
+        """.trimIndent()
+
+        val turns = io.github.rinceyuan.pilot.network.CmcApiClient.parseAhpHistoryEnvelope(raw)
+
+        assertEquals(listOf("t1"), turns.map { it.id })
+    }
 }

@@ -2641,6 +2641,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** Drops this chat's cached transcript (e.g. wrong bubbles kept from an older version) and loads it again. */
+    fun clearSessionCacheAndReload() {
+        val session = _uiState.value.activeSessionSummary ?: return
+        val sessionUri = liveState.value.sessionUri ?: return
+        val heavy = isCurrentChatHeavy()
+        ahpClient.forgetSessionTranscript(sessionUri)
+        diagnosticsLog.record("ChatPerf", "cleared cached transcript session=$sessionUri heavy=$heavy")
+        _uiState.update { it.copy(toastMessage = "已清除本会话缓存，正在重新拉取记录…") }
+        openSession(session, forceReconnect = true, reloadFullHistory = !heavy)
+    }
+
     fun loadCloudHistory() {
         val token = tokenStore.token ?: return
         ahpClient.retryCloudHistoryBackfill(token, _uiState.value.activeSessionSummary?.taskId)

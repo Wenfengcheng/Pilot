@@ -364,6 +364,7 @@ internal fun SessionControlBottomSheet(
     onOpenAutomations: () -> Unit = {},
     onOpenChangeset: () -> Unit,
     onRequestRestartHost: () -> Unit = {},
+    onClearSessionCache: () -> Unit = {},
     onRequestDispose: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -950,6 +951,18 @@ internal fun SessionControlBottomSheet(
             }
 
             HorizontalDivider(color = GhColors.Border)
+
+            // Rebuilds this chat's transcript when the cached one is wrong (e.g. bubbles an older version kept).
+            OutlinedButton(
+                onClick = onClearSessionCache,
+                border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = GhColors.Primary),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("清除本会话缓存并重拉记录")
+            }
 
             // Host Recovery: Restart AHP host process in place to unstick zombie turns while preserving original session
             val canRestartHost = liveState.phase == io.github.rinceyuan.pilot.data.ConnectionPhase.CONNECTED

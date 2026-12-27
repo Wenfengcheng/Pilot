@@ -286,6 +286,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onDisposeSession = vm::disposeCurrentSession,
+                            onClearSessionCache = vm::clearSessionCacheAndReload,
                             onCreateNewSessionOnSameHost = vm::createNewSessionOnActiveHost,
                             onHandoffStuckSession = vm::handoffStuckSessionToNewSession,
                             hostRestartStatus = uiState.hostRestartStatus,
