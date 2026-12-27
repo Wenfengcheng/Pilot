@@ -781,6 +781,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (_uiState.value.screen == AppScreen.CHAT && sinceLast < CHAT_FEED_REFRESH_MIN_INTERVAL_MS) {
                         return@launch
                     }
+                    // The list too: a busy host sends an event every few seconds and each refresh is 4 requests
+                    // (device: a refresh every 2-9 s). Wait out the interval instead of dropping the refresh, so
+                    // the last event of a burst is still followed by one (a new event restarts this job).
+                    if (sinceLast < LIST_FEED_REFRESH_MIN_INTERVAL_MS) delay(LIST_FEED_REFRESH_MIN_INTERVAL_MS - sinceLast)
+                    if (!checkScreenInteractive()) return@launch
                     refreshDashboard()
                 }
             }
@@ -2645,11 +2650,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSessionCacheAndReload() {
         val session = _uiState.value.activeSessionSummary ?: return
         val sessionUri = liveState.value.sessionUri ?: return
-        val heavy = isCurrentChatHeavy()
-        ahpClient.forgetSessionTranscript(sessionUri)
-        diagnosticsLog.record("ChatPerf", "cleared cached transcript session=$sessionUri heavy=$heavy")
-        _uiState.update { it.copy(toastMessage = "已清除本会话缓存，正在重新拉取记录…") }
-        openSession(session, forceReconnect = true, reloadFullHistory = !heavy)
+        viewModelScope.launch {
+            ahpClient.forgetSessionTranscript(sessionUri)
+            diagnosticsLog.record("ChatPerf", "cleared cached transcript session=$sessionUri")
+            _uiState.update { it.copy(toastMessage = "已清除本会话缓存，正在重新拉取记录…") }
+            // A plain re-attach: with no cache it takes the full snapshot, or live-only plus cloud history for a
+            // large chat. A forced reconnect would take the fast resume, which keeps the (now empty) transcript
+            // and only reloads cloud history for chats this process already knows are large.
+            openSession(session)
+        }
     }
 
     fun loadCloudHistory() {
@@ -4327,6 +4336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // A local-only session never gets a cloud record (one created later reaches the list via listSessions).
         private const val CLOUD_HYDRATE_MISS_BACKOFF_MS = 6 * 60 * 60_000L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
+        private const val LIST_FEED_REFRESH_MIN_INTERVAL_MS = 10_000L
     }
 }
 

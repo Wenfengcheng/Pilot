@@ -1344,9 +1344,14 @@ class AhpSessionClient(
      * Forgets everything kept for [sessionUri] (memory and disk snapshot, the transcript on screen, the cloud
      * history download) so the next attach rebuilds it from the host and cloud.
      */
-    fun forgetSessionTranscript(sessionUri: String) {
+    suspend fun forgetSessionTranscript(sessionUri: String) {
         cancelCloudHistoryDownload()
         evictSessionSnapshot(sessionUri)
+        // evictSessionSnapshot deletes the disk copy in the background; the re-open restores from disk first,
+        // so wait for the deletion or the old transcript comes back.
+        snapshotDiskCache?.let { disk ->
+            kotlinx.coroutines.withContext(Dispatchers.IO) { disk.evict(sessionUri) }
+        }
         backfilledHistoryChatUri = null
         // Kept turns would survive the re-attach (same session) and be merged back into the reloaded history.
         _state.update { s -> if (s.sessionUri != sessionUri) s else s.copy(turns = emptyList(), turnsNextCursor = null) }
