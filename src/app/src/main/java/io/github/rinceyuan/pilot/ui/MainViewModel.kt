@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -1901,15 +1902,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 if (canAttachLive) {
-                    ahpClient.attachToSession(
-                        token = token,
-                        env = matchingEnv,
-                        sessionUri = session.ahpResourceUri!!,
-                        fallbackTitle = session.displayTitle,
-                        forceReconnect = forceReconnect,
-                        historyTaskId = session.taskId,
-                        reloadFullHistory = reloadFullHistory
-                    )
+                    withAttachStallWatchdog {
+                        ahpClient.attachToSession(
+                            token = token,
+                            env = matchingEnv,
+                            sessionUri = session.ahpResourceUri!!,
+                            fallbackTitle = session.displayTitle,
+                            forceReconnect = forceReconnect,
+                            historyTaskId = session.taskId,
+                            reloadFullHistory = reloadFullHistory
+                        )
+                    }
                 } else if (!session.taskId.isNullOrBlank() && !fromAutoReconnect) {
                     ahpClient.loadHistoricalSession(
                         token = token,
@@ -1986,6 +1989,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(toastMessage = "连接失败: ${e.message}") }
                 }
             }
+        }
+    }
+
+    /**
+     * Fails [attach] when its connection progress stops changing for [ATTACH_STALL_MS] (device log: an attach sat
+     * on "完成端到端加密认证" for a minute with no answer, timeout or error), so the usual retry path takes over.
+     */
+    private suspend fun withAttachStallWatchdog(attach: suspend () -> Unit) = coroutineScope {
+        val watchdog = launch {
+            liveState.map { it.phase to it.connectionProgress }.distinctUntilChanged().collectLatest { (phase, _) ->
+                if (phase != ConnectionPhase.CONNECTING) return@collectLatest
+                delay(ATTACH_STALL_MS)
+                diagnosticsLog.record("PilotConn", "attach stalled ${ATTACH_STALL_MS / 1000}s without progress; retrying")
+                throw java.io.IOException("连接宿主机无进展超时")
+            }
+        }
+        try {
+            attach()
+        } finally {
+            watchdog.cancel()
         }
     }
 
@@ -2792,7 +2815,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         autoReconnectAttempts = 0
         val phase = liveState.value.phase
         when (phase) {
-            ConnectionPhase.DISCONNECTED, ConnectionPhase.ERROR -> {
+            // CONNECTING with no attach running: the attach died without settling the phase (device log: stuck on
+            // "完成端到端加密认证" until the user backed out), so nothing would ever move it on.
+            ConnectionPhase.DISCONNECTED, ConnectionPhase.ERROR, ConnectionPhase.CONNECTING -> {
                 autoReconnectJob?.cancel()
                 openSession(session, forceReconnect = true)
             }
@@ -4329,6 +4354,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L
         /** A stop the host neither confirms nor refuses within this long means the turn was not running there. */
         private const val UNANSWERED_CANCEL_MS = 6_000L
+        /** A connecting attach whose progress has not changed this long is treated as hung (host `initialize` can take ~45 s). */
+        private const val ATTACH_STALL_MS = 75_000L
         /** Time for the host to process the cancel of a turn it failed to end before the message is resent. */
         private const val FINISHED_TURN_RESEND_DELAY_MS = 1_500L
         private const val STABLE_CONNECTION_MS = 30_000L

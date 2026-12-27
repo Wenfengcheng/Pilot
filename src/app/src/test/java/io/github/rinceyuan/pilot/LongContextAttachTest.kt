@@ -23,6 +23,33 @@ import org.junit.Test
 class LongContextAttachTest {
 
     @Test
+    fun unansweredStop_keepsBusyTurnRunning_butClearsOneLongQuiet() {
+        val http = OkHttpClient()
+        val client = AhpSessionClient(http, CmcApiClient(http))
+        val chatUri = "ahp-chat:/c"
+        val now = System.currentTimeMillis()
+        fun iso(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString()
+        client._state.value = io.github.rinceyuan.pilot.network.LiveSessionState(
+            chatUri = chatUri,
+            turns = listOf(
+                io.github.rinceyuan.pilot.data.ChatTurn(id = "fresh", startedAt = iso(now - 6_000), isActive = true),
+                io.github.rinceyuan.pilot.data.ChatTurn(id = "stale", startedAt = iso(now - 10 * 60_000), isActive = true)
+            )
+        )
+        // Device log: a turn 6 s old (host still starting MCP servers) was cleared as "already ended".
+        assertNull(client.settleUnansweredCancel(chatUri, "fresh"))
+        assertTrue(client._state.value.turns.first { it.id == "fresh" }.isActive)
+
+        client.lastTurnActionId = "stale"
+        client.lastTurnActionAtMs = now - 5_000
+        assertNull(client.settleUnansweredCancel(chatUri, "stale"))
+
+        client.lastTurnActionAtMs = now - 5 * 60_000
+        assertTrue(client.settleUnansweredCancel(chatUri, "stale") != null)
+        assertFalse(client._state.value.turns.first { it.id == "stale" }.isActive)
+    }
+
+    @Test
     fun classifySubscribeFailure_distinguishesRelayDropTimeoutAndOther() {
         assertEquals(
             SubscribeFailureKind.RELAY_DROP,

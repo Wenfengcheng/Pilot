@@ -106,6 +106,8 @@ internal const val STUCK_TURN_QUIET_MS = 20_000L
  * Seen: steering sent into a turn that had ended 5 minutes earlier was held by the host and never read.
  */
 internal const val STALE_RUNNING_PROBE_MS = 15_000L
+/** An unanswered stop of a turn younger or more recently active than this means the host is busy, not done. */
+internal const val CANCEL_SETTLE_QUIET_MS = 90_000L
 /**
  * After an incremental `reconnect` for a session failed (device log: 18 failures, all on large sessions, 12-30 s
  * without a byte or the host closing the socket, while the plain subscribe fallback then took 2-8 s), attaching
@@ -769,12 +771,19 @@ class AhpSessionClient(
      * ended on the host stayed "running" on the phone; 16 stop taps did nothing). Drops its local running flag;
      * its state stays unset, so any real action of that turn marks it running again. Returns the steering messages
      * the host still holds (with no turn running they are never read), or null when nothing was cleared.
+     *
+     * A turn that started or showed activity recently is left alone: the CLI only stops after the current tool
+     * call (or MCP startup) returns, so silence there means "busy", not "ended" (device log: a turn 6 s old was
+     * cleared as finished, then ran on for 20 s on the host).
      */
     fun settleUnansweredCancel(chatUri: String, turnId: String): List<io.github.rinceyuan.pilot.data.PendingChatMessage>? {
         var held: List<io.github.rinceyuan.pilot.data.PendingChatMessage>? = null
+        val now = System.currentTimeMillis()
+        val recentlyActive = lastTurnActionId == turnId && now - lastTurnActionAtMs < CANCEL_SETTLE_QUIET_MS
         _state.update { s ->
             val turn = s.turns.firstOrNull { it.id == turnId }
-            if (s.chatUri != chatUri || turn == null || !turn.isActive || turn.state != null) {
+            val young = turn != null && (AhpParser.turnAgeMs(turn, now)?.let { it < CANCEL_SETTLE_QUIET_MS } ?: false)
+            if (s.chatUri != chatUri || turn == null || !turn.isActive || turn.state != null || recentlyActive || young) {
                 s
             } else {
                 held = s.pendingMessages.filter { it.kind == "steering" }
@@ -2228,7 +2237,7 @@ class AhpSessionClient(
                     _state.update { s ->
                         s.copy(
                             connectionProgress = s.connectionProgress.updateActiveDetail(
-                                "接收快照分片 ${seq + 1}/$total"
+                                "接收数据分片 ${seq + 1}/$total"
                             )
                         )
                     }
