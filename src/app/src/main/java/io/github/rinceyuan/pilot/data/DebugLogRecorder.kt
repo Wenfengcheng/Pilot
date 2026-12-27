@@ -38,25 +38,32 @@ object DebugLogRecorder {
             val proc = ProcessBuilder("logcat", "-v", "threadtime", "--pid=$pid", "-T", "1")
                 .redirectErrorStream(true)
                 .start()
-            proc.inputStream.bufferedReader().use { reader ->
-                var out = java.io.FileOutputStream(current, true).bufferedWriter()
-                var written = current.length()
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (isNoise(line)) continue
-                    out.write(line)
-                    out.newLine()
-                    written += line.length + 1
-                    // Flush whenever logcat has nothing more queued so the latest lines are always on disk
-                    if (!reader.ready()) out.flush()
-                    if (written >= MAX_FILE_BYTES) {
-                        out.close()
-                        rotate(dir)
-                        out = java.io.FileOutputStream(current, true).bufferedWriter()
-                        written = 0L
+            var out: java.io.BufferedWriter? = null
+            try {
+                proc.inputStream.bufferedReader().use { reader ->
+                    out = java.io.FileOutputStream(current, true).bufferedWriter()
+                    var written = current.length()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (isNoise(line)) continue
+                        val writer = out ?: break
+                        writer.write(line)
+                        writer.newLine()
+                        written += line.toByteArray(Charsets.UTF_8).size + 1
+                        // Flush whenever logcat has nothing more queued so the latest lines are always on disk
+                        if (!reader.ready()) writer.flush()
+                        if (written >= MAX_FILE_BYTES) {
+                            writer.close()
+                            out = null
+                            rotate(dir)
+                            out = java.io.FileOutputStream(current, true).bufferedWriter()
+                            written = 0L
+                        }
                     }
                 }
-                out.close()
+            } finally {
+                runCatching { out?.close() }
+                runCatching { proc.destroy() }
             }
         } catch (t: Throwable) {
             Log.w("DebugLogRecorder", "log recorder stopped: ${t.message}")

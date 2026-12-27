@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.OpenableColumns
@@ -45,6 +46,9 @@ import io.github.rinceyuan.pilot.data.resolveBestSessionTitle
 import io.github.rinceyuan.pilot.network.*
 import io.github.rinceyuan.pilot.service.CopilotIslandService
 import io.github.rinceyuan.pilot.service.IslandStatusSnapshot
+import io.github.rinceyuan.pilot.service.PinnedSessionRefreshScheduler
+import io.github.rinceyuan.pilot.service.PinnedSessionRefreshWorker
+import io.github.rinceyuan.pilot.service.selectPinnedSessions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -93,6 +97,11 @@ data class MainUiState(
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
+    val pinnedBgRefreshEnabled: Boolean = TokenStore.DEFAULT_PINNED_BG_REFRESH_ENABLED,
+    val pinnedBgRefreshIntervalMinutes: Int = TokenStore.DEFAULT_PINNED_BG_REFRESH_INTERVAL_MINUTES,
+    val pinnedPrewarmEnabled: Boolean = TokenStore.DEFAULT_PINNED_PREWARM_ENABLED,
+    val pinnedPrewarmWifiOnly: Boolean = TokenStore.DEFAULT_PINNED_PREWARM_WIFI_ONLY,
+    val lastPinnedBgRefreshAtMs: Long = 0L,
     /** A message sent while Copilot is running steers the turn instead of queueing (toggle per message in chat). */
     val steerByDefault: Boolean = true,
     /** Remembered mode selection for the "New remote session" dialog (`interactive`, `plan`, `autopilot`). */
@@ -212,6 +221,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = CmcApiClient(restHttp, onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) })
     private val ahpClient = AhpSessionClient(wsHttp, api)
     private val taskFeedClient = TaskFeedClient(wsHttp, api)
+
+    private val pinnedPrewarmer = PinnedSessionPrewarmer(
+        scope = viewModelScope,
+        isEnabled = { _uiState.value.pinnedPrewarmEnabled && !ahpSuspendedForScreenOff },
+        isNetworkAllowed = {
+            !_uiState.value.isNetworkOffline &&
+                (!_uiState.value.pinnedPrewarmWifiOnly || isUnmeteredNetwork())
+        },
+        isUserAttachBusy = { attachJob?.isActive == true || creatingRemoteSession },
+        activeChatSessionId = {
+            val st = _uiState.value
+            if (st.screen == AppScreen.CHAT) st.activeSessionSummary?.id else null
+        },
+        resolveToken = { tokenStore.token },
+        resolveHost = { envId -> _uiState.value.environments.firstOrNull { it.id == envId && it.status == "online" } },
+        isPinned = { session -> _uiState.value.isPinned(session) },
+        loadCachedSnapshot = { uri -> ahpClient.loadCachedSessionSnapshot(uri) },
+        runPrewarm = { token, env, uri -> ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) },
+        onPrewarmed = { sessionId, snapshot ->
+            val cleanTitle = snapshot.sessionTitle.trim()
+            if (!isPlaceholderSessionTitle(cleanTitle) && liveTitleCache[sessionId] != cleanTitle) {
+                liveTitleCache[sessionId] = cleanTitle
+                _uiState.update { st ->
+                    st.copy(
+                        sessions = st.sessions.map { s ->
+                            if (s.id == sessionId && s.name != cleanTitle) s.copy(name = cleanTitle) else s
+                        }
+                    )
+                }
+            }
+        }
+    )
+
+    private fun isUnmeteredNetwork(): Boolean {
+        val cm = connectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    @Volatile
+    private var lastSyncedBgRefreshAtMs: Long = 0L
+
+    private fun syncPinnedBackgroundSchedule(force: Boolean = false) {
+        val st = _uiState.value
+        // Option A checks Mission Control REST, which only tracks cloud tasks; host-only local pins
+        // have no cloud record and are handled by Option B AHP prewarm instead.
+        val hasCloudPinned = st.pinnedTaskIds.isNotEmpty()
+        PinnedSessionRefreshScheduler.syncSchedule(
+            context = getApplication(),
+            enabled = st.pinnedBgRefreshEnabled,
+            intervalMinutes = st.pinnedBgRefreshIntervalMinutes,
+            hasToken = !tokenStore.token.isNullOrBlank(),
+            hasPinnedSessions = hasCloudPinned,
+            force = force
+        )
+    }
+
+    private fun persistPinnedBaselineAndAttention(
+        sessions: List<SessionSummary>,
+        attention: Map<String, SessionAttention>
+    ) {
+        val st = _uiState.value
+        if (st.pinnedTaskIds.isEmpty() && st.localPinnedSessionIds.isEmpty()) {
+            tokenStore.savePinnedObservedStates(emptyMap())
+            tokenStore.savePendingPinnedAttention(emptyMap())
+            return
+        }
+        if (sessions.isEmpty()) return
+        val pinned = selectPinnedSessions(sessions, st.pinnedTaskIds, st.localPinnedSessionIds)
+        val observed = LinkedHashMap<String, String>(pinned.size)
+        val pinnedIds = HashSet<String>(pinned.size)
+        for (s in pinned) {
+            observed[s.id] = s.state
+            pinnedIds += s.id
+        }
+        tokenStore.savePinnedObservedStates(observed)
+        tokenStore.savePendingPinnedAttention(attention.filterKeys { it in pinnedIds })
+    }
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -391,6 +479,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (nextAttention != currentAttention) {
             _uiState.update { it.copy(attentionSessions = nextAttention) }
         }
+        persistPinnedBaselineAndAttention(updatedSessions, nextAttention)
 
         val appCtx = getApplication<Application>()
         for (prevId in cancelIds) {
@@ -525,11 +614,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(toastMessage = "宿主机卡死在上一轮且无法取消，请点「重启宿主机」或「新会话接力」") }
             }
         }
+        val savedLastBgAt = tokenStore.getLastPinnedBgRefreshAtMs()
+        lastSyncedBgRefreshAtMs = savedLastBgAt
+        PinnedSessionRefreshWorker.isForegroundAppActive = true
         _uiState.update {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
                 parkedConnectionLimit = tokenStore.getParkedConnectionLimit(),
                 parkedConnectionMinutes = tokenStore.getParkedConnectionMinutes(),
+                pinnedBgRefreshEnabled = tokenStore.isPinnedBgRefreshEnabled(),
+                pinnedBgRefreshIntervalMinutes = tokenStore.getPinnedBgRefreshIntervalMinutes(),
+                pinnedPrewarmEnabled = tokenStore.isPinnedPrewarmEnabled(),
+                pinnedPrewarmWifiOnly = tokenStore.isPinnedPrewarmWifiOnly(),
+                lastPinnedBgRefreshAtMs = savedLastBgAt,
                 steerByDefault = tokenStore.isSteerByDefault(),
                 lastCreateSessionMode = tokenStore.getLastCreateSessionMode(),
                 localPinnedSessionIds = tokenStore.getLocalPinnedSessionIds(),
@@ -590,6 +687,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                val pendingPinnedAttention = tokenStore.getPendingPinnedAttention()
                 _uiState.update {
                     it.copy(
                         screen = AppScreen.SESSIONS,
@@ -597,9 +695,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         environments = cachedSnapshot?.environments.orEmpty(),
                         // Older snapshots may contain the same session twice.
                         sessions = cachedSnapshot?.sessions.orEmpty().distinctBy { it.id },
-                        pinnedTaskIds = cachedSnapshot?.pinnedTaskIds.orEmpty()
+                        pinnedTaskIds = cachedSnapshot?.pinnedTaskIds.orEmpty(),
+                        attentionSessions = pendingPinnedAttention
                     )
                 }
+                syncPinnedBackgroundSchedule()
                 refreshDashboard()
                 taskFeedClient.start(viewModelScope, savedToken)
             } else {
@@ -624,6 +724,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             taskFeedClient.isConnected.collect { connected ->
+                PinnedSessionRefreshWorker.isTaskFeedLive = connected
                 _uiState.update { it.copy(taskFeedConnected = connected) }
             }
         }
@@ -660,6 +761,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 reconcileSessionAttention(latestSessions, latestEnvs)
                 // Screen off: still post attention notifications above, but skip REST dashboard refreshes
                 if (!isScreenInteractive || !checkScreenInteractive()) return@collect
+                if (ev.archivedAt.isNullOrBlank()) {
+                    val affectedPinned = latestSessions.filter { s ->
+                        s.taskId == ev.taskId &&
+                            (targetId == null || s.id == targetId) &&
+                            _uiState.value.isPinned(s)
+                    }
+                    if (affectedPinned.isNotEmpty()) {
+                        pinnedPrewarmer.enqueue(affectedPinned, requireNewerThanCache = false)
+                    }
+                }
                 feedDebounceJob?.cancel()
                 feedDebounceJob = viewModelScope.launch {
                     delay(900L)
@@ -1205,6 +1316,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearLocalCache() {
+        pinnedPrewarmer.cancelAll(clearCooldowns = true)
+        lastSyncedBgRefreshAtMs = 0L
         tokenStore.clearCacheOnly()
         resilientDns.clearCache()
         diagnosticsLog.clear()
@@ -1214,11 +1327,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hydratedCloudSessionCache.clear()
         hydratedCloudLookupAtMs.clear()
         lastHostDiscoveryAtMs.clear()
-        _uiState.update { it.copy(toastMessage = "已清理本地缓存，正在重新同步...") }
+        _uiState.update {
+            it.copy(
+                lastPinnedBgRefreshAtMs = 0L,
+                toastMessage = "已清理本地缓存，正在重新同步..."
+            )
+        }
         refreshDashboard(forceHostDiscovery = true)
     }
 
     fun logout() {
+        pinnedPrewarmer.cancelAll(clearCooldowns = true)
+        lastSyncedBgRefreshAtMs = 0L
+        PinnedSessionRefreshScheduler.cancel(getApplication())
+        PinnedSessionRefreshWorker.isTaskFeedLive = false
         authJob?.cancel()
         refreshJob?.cancel()
         feedDebounceJob?.cancel()
@@ -1301,10 +1423,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .groupBy { it.id }
             .values
             .map { copies -> copies.maxByOrNull { it.lastUpdatedAt.orEmpty() } ?: copies.first() }
-        if (cachedHostList.isEmpty()) return cloudSessions.distinctBy { it.id }
-        val existingById = cloudSessions.associateBy { it.id }
+        val uniqueCloud = cloudSessions.distinctBy { it.id }
+        if (cachedHostList.isEmpty()) return uniqueCloud
+        val existingById = uniqueCloud.associateBy { it.id }
         val missingFromCloud = cachedHostList.filter { it.id !in existingById }
-        val merged = missingFromCloud + cloudSessions.map { cur ->
+        val merged = missingFromCloud + uniqueCloud.map { cur ->
             val live = cachedHostList.firstOrNull { it.id == cur.id }
             if (live != null) {
                 val nextState = if (cur.state != "in_progress" && cur.state != "idle") live.state else cur.state
@@ -1467,6 +1590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         environments = envs,
                         sessions = mergedInitial,
                         pinnedTaskIds = pins,
+                        lastPinnedBgRefreshAtMs = tokenStore.getLastPinnedBgRefreshAtMs(),
                         activeSessionSummary = updatedActive,
                         selectedHostFilterId = validHostFilter,
                         isLoadingSessions = false,
@@ -1474,6 +1598,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 reconcileSessionAttention(mergedInitial, envs)
+                syncPinnedBackgroundSchedule()
+                if (isAppInForeground && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
+                    val pinnedToCheck = selectPinnedSessions(
+                        mergedInitial,
+                        pins,
+                        _uiState.value.localPinnedSessionIds
+                    )
+                    if (pinnedToCheck.isNotEmpty()) {
+                        pinnedPrewarmer.enqueue(
+                            pinnedToCheck,
+                            requireNewerThanCache = true,
+                            debounceMs = 2_000L
+                        )
+                    }
+                }
                 // The REST calls just accepted this token, so a feed stopped by an earlier 401 may run again.
                 taskFeedClient.onTokenValidated(viewModelScope, token)
                 // The host of a read-only chat may be back without a host_online broadcast (e.g. missed while asleep).
@@ -1629,6 +1768,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun openSessionById(sessionId: String) {
         if (sessionId.isBlank()) return
+        tokenStore.clearPendingPinnedAttentionFor(sessionId)
         CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), sessionId, force = true)
         if (tokenStore.token.isNullOrBlank()) return
         val st = _uiState.value
@@ -1669,6 +1809,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingDeepLinkSessionId = null
         ahpSuspendedForScreenOff = false
         readOnlyAwaitingHostId = null
+        pinnedPrewarmer.cancelForSession(session.id)
+        tokenStore.clearPendingPinnedAttentionFor(session.id)
         // The create dialog's model only applies to retries of that new session, not to later opens of others.
         if (pendingNewSessionModel?.sessionUri != session.ahpResourceUri) pendingNewSessionModel = null
         CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), session.id, force = true)
@@ -2030,6 +2172,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val savedMinutes = tokenStore.getParkedConnectionMinutes()
         ahpClient.configureParking(savedLimit, savedMinutes)
         _uiState.update { it.copy(parkedConnectionLimit = savedLimit, parkedConnectionMinutes = savedMinutes) }
+    }
+
+    fun setPinnedAutoRefreshConfig(
+        bgRefreshEnabled: Boolean,
+        intervalMinutes: Int,
+        prewarmEnabled: Boolean,
+        prewarmWifiOnly: Boolean
+    ) {
+        tokenStore.setPinnedAutoRefreshConfig(
+            bgRefreshEnabled = bgRefreshEnabled,
+            intervalMinutes = intervalMinutes,
+            prewarmEnabled = prewarmEnabled,
+            prewarmWifiOnly = prewarmWifiOnly
+        )
+        val savedBgEnabled = tokenStore.isPinnedBgRefreshEnabled()
+        val savedInterval = tokenStore.getPinnedBgRefreshIntervalMinutes()
+        val savedPrewarmEnabled = tokenStore.isPinnedPrewarmEnabled()
+        val savedWifiOnly = tokenStore.isPinnedPrewarmWifiOnly()
+        _uiState.update {
+            it.copy(
+                pinnedBgRefreshEnabled = savedBgEnabled,
+                pinnedBgRefreshIntervalMinutes = savedInterval,
+                pinnedPrewarmEnabled = savedPrewarmEnabled,
+                pinnedPrewarmWifiOnly = savedWifiOnly
+            )
+        }
+        if (!savedPrewarmEnabled) {
+            pinnedPrewarmer.cancelAll()
+        }
+        syncPinnedBackgroundSchedule(force = true)
     }
 
     fun setSteerByDefault(enabled: Boolean) {
@@ -2513,6 +2685,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Log.i(CONN_LOG_TAG, "app backgrounded")
         diagnosticsLog.record("Lifecycle", "app backgrounded phase=${liveState.value.phase}")
         isAppInForeground = false
+        PinnedSessionRefreshWorker.isForegroundAppActive = false
         lastBackgroundedAtMs = System.currentTimeMillis()
         // The snapshot reached disk only on leaving the chat or screen-off. An app update or a background kill
         // right after switching apps lost it, and a long chat then reopened empty behind a 10+ MB history download.
@@ -2538,11 +2711,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Log.i(CONN_LOG_TAG, resumeMsg)
         diagnosticsLog.record("Lifecycle", resumeMsg)
         isAppInForeground = true
+        PinnedSessionRefreshWorker.isForegroundAppActive = true
         isScreenInteractive = checkScreenInteractive()
         screenOffSuspendJob?.cancel()
         val wasAhpSuspended = ahpSuspendedForScreenOff
         ahpSuspendedForScreenOff = false
         refreshBatteryOptimizationStatus()
+        // Merge any unread pinned-session badges and state baselines detected by WorkManager while away.
+        val lastBgAt = tokenStore.getLastPinnedBgRefreshAtMs()
+        val bgWorkerRanWhileAway = lastBgAt > lastSyncedBgRefreshAtMs
+        if (bgWorkerRanWhileAway) {
+            lastSyncedBgRefreshAtMs = lastBgAt
+            val bgObserved = tokenStore.getPinnedObservedStates()
+            if (bgObserved.isNotEmpty()) {
+                synchronized(attentionLock) {
+                    lastObservedSessionStates.putAll(bgObserved)
+                }
+            }
+        }
+        val bgAttention = if (bgWorkerRanWhileAway) tokenStore.getPendingPinnedAttention() else emptyMap()
+        val activeChatId = if (_uiState.value.screen == AppScreen.CHAT) _uiState.value.activeSessionSummary?.id else null
+        if (bgAttention.isNotEmpty() || lastBgAt != _uiState.value.lastPinnedBgRefreshAtMs) {
+            _uiState.update { cur ->
+                val merged = LinkedHashMap(cur.attentionSessions)
+                for ((sid, level) in bgAttention) {
+                    if (sid == activeChatId) continue
+                    val prev = merged[sid]
+                    if (prev == null || (prev == SessionAttention.COMPLETED && level == SessionAttention.NEEDS_ATTENTION)) {
+                        merged[sid] = level
+                    }
+                }
+                cur.copy(attentionSessions = merged, lastPinnedBgRefreshAtMs = lastBgAt)
+            }
+        }
         val st = _uiState.value
         val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
         val savedToken = tokenStore.token
@@ -2558,6 +2759,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (st.screen != AppScreen.CHAT) return
         val session = st.activeSessionSummary ?: return
+        tokenStore.clearPendingPinnedAttentionFor(session.id)
         CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), session.id, force = true)
         if (session.id in st.attentionSessions) {
             _uiState.update { it.copy(attentionSessions = it.attentionSessions - session.id) }
@@ -2953,30 +3155,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) error("图片格式不受支持")
                 var sampleSize = 1
-                if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-                    while (boundsOpts.outWidth / (sampleSize * 2) >= maxSide &&
-                        boundsOpts.outHeight / (sampleSize * 2) >= maxSide
-                    ) {
-                        sampleSize *= 2
-                    }
+                while (boundsOpts.outWidth / (sampleSize * 2) >= maxSide ||
+                    boundsOpts.outHeight / (sampleSize * 2) >= maxSide
+                ) {
+                    sampleSize *= 2
                 }
                 val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
                 val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
                     ?: error("图片格式不受支持")
-                val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
-                    val ratio = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
-                    decoded.scale(
-                        (decoded.width * ratio).toInt().coerceAtLeast(1),
-                        (decoded.height * ratio).toInt().coerceAtLeast(1),
-                        filter = true
-                    ).also { if (it !== decoded) decoded.recycle() }
-                } else {
-                    decoded
+                var scaled: Bitmap? = null
+                val jpegBytes = try {
+                    scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
+                        val ratio = minOf(maxSide.toFloat() / decoded.width, maxSide.toFloat() / decoded.height)
+                        decoded.scale(
+                            (decoded.width * ratio).toInt().coerceAtLeast(1),
+                            (decoded.height * ratio).toInt().coerceAtLeast(1),
+                            filter = true
+                        )
+                    } else {
+                        decoded
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    out.toByteArray()
+                } finally {
+                    if (scaled != null && scaled !== decoded && !scaled.isRecycled) scaled.recycle()
+                    if (!decoded.isRecycled) decoded.recycle()
                 }
-                val out = java.io.ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                scaled.recycle()
-                val jpegBytes = out.toByteArray()
                 val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
                 PendingImageAttachment(
                     id = java.util.UUID.randomUUID().toString(),
@@ -3023,7 +3228,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cleared.isEmpty()) return
         diagnosticsLog.record("Attention", "unread cleared by host read bit: ${cleared.joinToString { it.take(8) }}")
         _uiState.update { st -> st.copy(attentionSessions = st.attentionSessions - cleared) }
-        cleared.forEach { CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), it, force = true) }
+        cleared.forEach {
+            tokenStore.clearPendingPinnedAttentionFor(it)
+            CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), it, force = true)
+        }
     }
 
     fun setMcpServerRunning(serverId: String, start: Boolean) {
@@ -3304,6 +3512,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     toastMessage = if (wasLocalPinned) "已取消置顶" else "已本地置顶该会话"
                 )
             }
+            val cur = _uiState.value
+            persistPinnedBaselineAndAttention(cur.sessions, cur.attentionSessions)
+            syncPinnedBackgroundSchedule()
             return
         }
         val wasPinned = taskId in _uiState.value.pinnedTaskIds
@@ -3311,6 +3522,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val next = if (wasPinned) st.pinnedTaskIds - taskId else st.pinnedTaskIds + taskId
             st.copy(pinnedTaskIds = next)
         }
+        val updatedState = _uiState.value
+        persistPinnedBaselineAndAttention(updatedState.sessions, updatedState.attentionSessions)
+        syncPinnedBackgroundSchedule()
         val pinChange = PinChange(pinned = !wasPinned)
         pendingPinChanges[taskId] = pinChange
         viewModelScope.launch {
@@ -3329,6 +3543,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val rollback = if (wasPinned) st.pinnedTaskIds + taskId else st.pinnedTaskIds - taskId
                     st.copy(pinnedTaskIds = rollback, toastMessage = "置顶操作失败: ${e.message}")
                 }
+                val rolledBack = _uiState.value
+                persistPinnedBaselineAndAttention(rolledBack.sessions, rolledBack.attentionSessions)
+                syncPinnedBackgroundSchedule()
             }
         }
     }
@@ -3357,20 +3574,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (goneOnHost && taskId == null) tokenStore.markSessionDeleted(session.id, null)
                 else tokenStore.markSessionArchived(session.id, taskId)
                 dropSessionAttention(session.id)
+                pinnedPrewarmer.cancelForSession(session.id)
                 ahpClient.evictSessionSnapshot(session.ahpResourceUri)
                 fun SessionSummary.isTarget() = id == session.id || (taskId != null && this.taskId == taskId)
                 lastCloudSessions = lastCloudSessions.filterNot { it.isTarget() }
                 discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.isTarget() } }
                 val updatedSessions = _uiState.value.sessions.filterNot { it.isTarget() }
                 val updatedPins = if (taskId != null) _uiState.value.pinnedTaskIds - taskId else _uiState.value.pinnedTaskIds
+                val updatedLocalPins = tokenStore.removeLocalPinnedSession(session.id)
                 tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, updatedPins)
                 _uiState.update { st ->
                     st.copy(
                         sessions = updatedSessions,
                         pinnedTaskIds = updatedPins,
+                        localPinnedSessionIds = updatedLocalPins,
                         toastMessage = if (goneOnHost && taskId == null) "宿主机上已不存在该会话，已从列表移除" else "已归档会话"
                     )
                 }
+                val afterArchive = _uiState.value
+                persistPinnedBaselineAndAttention(afterArchive.sessions, afterArchive.attentionSessions)
+                syncPinnedBackgroundSchedule()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3405,17 +3628,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             tokenStore.markSessionDeleted(session.id, null)
             dropSessionAttention(session.id)
+            pinnedPrewarmer.cancelForSession(session.id)
             ahpClient.evictSessionSnapshot(session.ahpResourceUri)
             lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id }
             discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id } }
             val updatedSessions = _uiState.value.sessions.filterNot { it.id == session.id }
+            val updatedLocalPins = tokenStore.removeLocalPinnedSession(session.id)
             tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, _uiState.value.pinnedTaskIds)
-            _uiState.update { it.copy(sessions = updatedSessions, toastMessage = message) }
+            _uiState.update {
+                it.copy(
+                    sessions = updatedSessions,
+                    localPinnedSessionIds = updatedLocalPins,
+                    toastMessage = message
+                )
+            }
+            val afterRemove = _uiState.value
+            persistPinnedBaselineAndAttention(afterRemove.sessions, afterRemove.attentionSessions)
+            syncPinnedBackgroundSchedule()
         }
     }
 
     /** A removed session's unread/to-do badge and its notification would otherwise outlive it. */
     private fun dropSessionAttention(sessionId: String) {
+        tokenStore.clearPendingPinnedAttentionFor(sessionId)
         if (sessionId !in _uiState.value.attentionSessions) return
         _uiState.update { it.copy(attentionSessions = it.attentionSessions - sessionId) }
         CopilotIslandService.cancelCrossHostSessionAlert(getApplication(), sessionId, force = true)
@@ -3436,19 +3671,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 api.deleteTask(token, taskId)
                 tokenStore.markSessionDeleted(session.id, taskId)
                 dropSessionAttention(session.id)
+                pinnedPrewarmer.cancelForSession(session.id)
                 ahpClient.evictSessionSnapshot(session.ahpResourceUri)
                 lastCloudSessions = lastCloudSessions.filterNot { it.id == session.id || it.taskId == taskId }
                 discoveredHostSessions.replaceAll { _, list -> list.filterNot { it.id == session.id || it.taskId == taskId } }
                 val updatedSessions = _uiState.value.sessions.filterNot { it.id == session.id || it.taskId == taskId }
                 val updatedPins = _uiState.value.pinnedTaskIds - taskId
+                val updatedLocalPins = tokenStore.removeLocalPinnedSession(session.id)
                 tokenStore.saveDashboardSnapshot(_uiState.value.environments, updatedSessions, updatedPins)
                 _uiState.update { st ->
                     st.copy(
                         sessions = updatedSessions,
                         pinnedTaskIds = updatedPins,
+                        localPinnedSessionIds = updatedLocalPins,
                         toastMessage = "已永久删除会话"
                     )
                 }
+                val afterDelete = _uiState.value
+                persistPinnedBaselineAndAttention(afterDelete.sessions, afterDelete.attentionSessions)
+                syncPinnedBackgroundSchedule()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3926,6 +4167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         ahpSuspendedForScreenOff = true
+        pinnedPrewarmer.cancelAll()
         autoReconnectJob?.cancel()
         probeJob?.cancel()
         feedDebounceJob?.cancel()
@@ -3997,6 +4239,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        PinnedSessionRefreshWorker.isForegroundAppActive = false
+        PinnedSessionRefreshWorker.isTaskFeedLive = false
+        pinnedPrewarmer.cancelAll()
         if (screenReceiverRegistered) {
             runCatching { getApplication<Application>().unregisterReceiver(screenStateReceiver) }
             screenReceiverRegistered = false

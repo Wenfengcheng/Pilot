@@ -109,6 +109,7 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.google.crypto.tink:tink-android:1.24.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")

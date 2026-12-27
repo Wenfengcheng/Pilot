@@ -151,6 +151,7 @@ fun SessionListScreen(
     onClearDirectory: () -> Unit = {},
     onClearLocalCache: () -> Unit = {},
     onSetParkedConnectionConfig: (Int, Int) -> Unit = { _, _ -> },
+    onSetPinnedAutoRefreshConfig: (Boolean, Int, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onExportDiagnosticLogs: () -> Unit = {},
     onSendDiagnosticLogsToHost: () -> Unit = {},
     onToggleSteerByDefault: () -> Unit = {},
@@ -175,6 +176,7 @@ fun SessionListScreen(
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showQuickPhrasesDialog by remember { mutableStateOf(false) }
     var showParkingDialog by remember { mutableStateOf(false) }
+    var showPinnedRefreshDialog by remember { mutableStateOf(false) }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
 
     if (showAutomationSheet) {
@@ -287,6 +289,10 @@ fun SessionListScreen(
                 showAccountSheet = false
                 showParkingDialog = true
             },
+            onOpenPinnedRefreshSettings = {
+                showAccountSheet = false
+                showPinnedRefreshDialog = true
+            },
             onClearLocalCache = {
                 showAccountSheet = false
                 onClearLocalCache()
@@ -321,6 +327,23 @@ fun SessionListScreen(
                 onSetParkedConnectionConfig(limit, minutes)
             },
             onDismiss = { showParkingDialog = false }
+        )
+    }
+
+    if (showPinnedRefreshDialog) {
+        val pinnedCount = state.sessions.count { state.isPinned(it) }
+        PinnedAutoRefreshSettingsDialog(
+            bgRefreshEnabled = state.pinnedBgRefreshEnabled,
+            intervalMinutes = state.pinnedBgRefreshIntervalMinutes,
+            prewarmEnabled = state.pinnedPrewarmEnabled,
+            prewarmWifiOnly = state.pinnedPrewarmWifiOnly,
+            pinnedCount = pinnedCount,
+            lastBgRefreshAtMs = state.lastPinnedBgRefreshAtMs,
+            onSave = { bgEnabled, interval, prewarmEnabled, wifiOnly ->
+                showPinnedRefreshDialog = false
+                onSetPinnedAutoRefreshConfig(bgEnabled, interval, prewarmEnabled, wifiOnly)
+            },
+            onDismiss = { showPinnedRefreshDialog = false }
         )
     }
 
@@ -1610,11 +1633,15 @@ private fun CreateSessionDialog(
                             } else {
                                 showBrowser = true
                                 val hostDefault = if (selectedHostId == initialHostId) initialDir else ""
+                                val selectedHost = onlineHosts.firstOrNull { it.id == selectedHostId }
+                                val isPosixHost = selectedHost?.platform?.lowercase()?.let {
+                                    it.contains("linux") || it.contains("darwin") || it.contains("mac")
+                                } == true
                                 val target = dir.ifBlank {
                                     hostDefault.ifBlank {
                                         hostRecentDirs.firstOrNull()
                                             ?: remoteProjects.firstOrNull()?.path
-                                            ?: "C:\\"
+                                            ?: if (isPosixHost) "/" else "C:\\"
                                     }
                                 }
                                 dir = target
@@ -1627,14 +1654,12 @@ private fun CreateSessionDialog(
                         Spacer(Modifier.width(4.dp))
                         Text(if (showBrowser) "收起目录浏览" else "浏览宿主机目录", color = GhColors.Primary, fontSize = 12.sp)
                     }
-                    if (showBrowser && dir.length > 3) {
+                    val parentDir = if (showBrowser) computeParentDirectory(dir) else dir
+                    if (showBrowser && parentDir != dir) {
                         TextButton(
                             onClick = {
-                                val parent = computeParentDirectory(dir)
-                                if (parent != dir) {
-                                    dir = parent
-                                    onBrowseDirectory(selectedHostId, parent)
-                                }
+                                dir = parentDir
+                                onBrowseDirectory(selectedHostId, parentDir)
                             },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                         ) {
@@ -2095,12 +2120,142 @@ private fun ParkedConnectionSettingsDialog(
     )
 }
 
+@Composable
+private fun PinnedAutoRefreshSettingsDialog(
+    bgRefreshEnabled: Boolean,
+    intervalMinutes: Int,
+    prewarmEnabled: Boolean,
+    prewarmWifiOnly: Boolean,
+    pinnedCount: Int,
+    lastBgRefreshAtMs: Long,
+    onSave: (Boolean, Int, Boolean, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selBgEnabled by remember { mutableStateOf(bgRefreshEnabled) }
+    var selInterval by remember { mutableStateOf(intervalMinutes) }
+    var selPrewarmEnabled by remember { mutableStateOf(prewarmEnabled) }
+    var selWifiOnly by remember { mutableStateOf(prewarmWifiOnly) }
+    val intervalOptions = (listOf(15, 30, 60) + intervalMinutes).distinct().sorted()
+    val lastRefreshText = remember(lastBgRefreshAtMs) {
+        if (lastBgRefreshAtMs <= 0L) {
+            "尚未触发后台巡检"
+        } else {
+            val mins = ((System.currentTimeMillis() - lastBgRefreshAtMs).coerceAtLeast(0L) / 60_000L)
+            when {
+                mins < 1L -> "上次后台巡检：刚刚"
+                mins < 60L -> "上次后台巡检：$mins 分钟前"
+                mins < 24 * 60L -> "上次后台巡检：${mins / 60L} 小时前"
+                else -> "上次后台巡检：${mins / (24 * 60L)} 天前"
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text("置顶会话自动刷新", color = GhColors.TextPrimary) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("后台状态巡检", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                        Text(
+                            "退后台或进程被杀后定期检查置顶会话状态，完成/待审批时推系统通知（仅拉轻量列表，电量非低时运行）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhColors.TextSecondary
+                        )
+                    }
+                    Switch(checked = selBgEnabled, onCheckedChange = { selBgEnabled = it })
+                }
+                Text("巡检周期", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    intervalOptions.forEach { m ->
+                        FilterChip(
+                            selected = selInterval == m,
+                            enabled = selBgEnabled,
+                            onClick = { selInterval = m },
+                            label = { Text("$m 分") }
+                        )
+                    }
+                }
+                HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("置顶内容静默预热", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                        Text(
+                            "收到置顶会话更新时，后台仅做增量同步并更新本地加密缓存，点开会话秒看最新回复。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhColors.TextSecondary
+                        )
+                    }
+                    Switch(checked = selPrewarmEnabled, onCheckedChange = { selPrewarmEnabled = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("仅 Wi-Fi 预热内容", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                        Text(
+                            "避免移动网络下同步置顶会话增量快照。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = selWifiOnly,
+                        enabled = selPrewarmEnabled,
+                        onCheckedChange = { selWifiOnly = it }
+                    )
+                }
+                Text(
+                    text = if (pinnedCount == 0) {
+                        "当前暂无置顶会话（置顶任意会话后自动启用）· $lastRefreshText"
+                    } else {
+                        "当前已置顶 $pinnedCount 个会话（最多跟踪 ${io.github.rinceyuan.pilot.data.TokenStore.MAX_PINNED_BG_SESSIONS} 个）· $lastRefreshText"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GhColors.TextSecondary
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(selBgEnabled, selInterval, selPrewarmEnabled, selWifiOnly) }) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    selBgEnabled = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PINNED_BG_REFRESH_ENABLED
+                    selInterval = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PINNED_BG_REFRESH_INTERVAL_MINUTES
+                    selPrewarmEnabled = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PINNED_PREWARM_ENABLED
+                    selWifiOnly = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PINNED_PREWARM_WIFI_ONLY
+                }) { Text("恢复默认", color = GhColors.TextSecondary) }
+                TextButton(onClick = onDismiss) { Text("取消", color = GhColors.TextSecondary) }
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountMenuBottomSheet(
     state: MainUiState,
     onOpenQuickPhrases: () -> Unit,
     onOpenParkingSettings: () -> Unit,
+    onOpenPinnedRefreshSettings: () -> Unit,
     onClearLocalCache: () -> Unit,
     onExportDiagnosticLogs: () -> Unit,
     onSendDiagnosticLogsToHost: () -> Unit,
@@ -2300,6 +2455,30 @@ private fun AccountMenuBottomSheet(
                             "暂存 ${state.parkedConnectionLimit} 条 · 最长 ${state.parkedConnectionMinutes} 分钟，切回宿主机免重连"
                         },
                         onClick = onOpenParkingSettings
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.PushPin,
+                        iconTint = GhColors.Primary,
+                        title = "置顶会话自动刷新",
+                        subtitle = buildString {
+                            append(
+                                if (state.pinnedBgRefreshEnabled) {
+                                    "后台巡检每 ${state.pinnedBgRefreshIntervalMinutes} 分"
+                                } else {
+                                    "后台巡检已关"
+                                }
+                            )
+                            append(" · ")
+                            append(
+                                when {
+                                    !state.pinnedPrewarmEnabled -> "内容预热已关"
+                                    state.pinnedPrewarmWifiOnly -> "仅 Wi-Fi 增量预热"
+                                    else -> "全网络增量预热"
+                                }
+                            )
+                        },
+                        onClick = onOpenPinnedRefreshSettings
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
                     AccountMenuRow(

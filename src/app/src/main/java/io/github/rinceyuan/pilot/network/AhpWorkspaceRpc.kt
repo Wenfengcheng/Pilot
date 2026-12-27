@@ -63,13 +63,11 @@ suspend fun AhpSessionClient.writeHostTextFile(
     onGrantRequired: suspend (ResourceGrant) -> Boolean
 ): String {
     ensureConnected(token, env)
-    val base = AhpParser.normalizeRemoteDirectoryPath(baseDirectory?.takeIf { it.isNotBlank() } ?: _state.value.defaultDirectory)
-        .orEmpty().trim().trimEnd('\\', '/')
-        .let { if (WINDOWS_DRIVE.containsMatchIn(it)) it.replace('/', '\\') else it }
-    require(base.isNotEmpty()) { "电脑未提供可写目录" }
-    val sep = if (base.contains('\\')) "\\" else "/"
-    val dir = base + sep + subdirectory
-    val path = dir + sep + fileName
+    val (dir, path) = resolveHostWritePaths(
+        baseDirectory = baseDirectory?.takeIf { it.isNotBlank() } ?: _state.value.defaultDirectory,
+        subdirectory = subdirectory,
+        fileName = fileName
+    )
     val bytes = text.toByteArray(Charsets.UTF_8)
     suspend fun write() {
         rpcCall("resourceMkdir", buildJsonObject { put("channel", "ahp-root://"); put("uri", toFileUri(dir)) }, timeoutMs = 15_000)
@@ -105,6 +103,25 @@ suspend fun AhpSessionClient.writeHostTextFile(
 
 internal const val HOST_WRITE_CHUNK_BYTES = 192 * 1024
 private val WINDOWS_DRIVE = Regex("^[A-Za-z]:")
+
+internal fun resolveHostWritePaths(
+    baseDirectory: String?,
+    subdirectory: String,
+    fileName: String
+): Pair<String, String> {
+    val normalized = AhpParser.normalizeRemoteDirectoryPath(baseDirectory).orEmpty().trim()
+    require(normalized.isNotEmpty()) { "电脑未提供可写目录" }
+    val isWin = WINDOWS_DRIVE.containsMatchIn(normalized) || normalized.startsWith("\\\\")
+    val base = if (normalized == "/") {
+        "/"
+    } else {
+        normalized.trimEnd('\\', '/').let { if (isWin) it.replace('/', '\\') else it }
+    }
+    require(base.isNotEmpty()) { "电脑未提供可写目录" }
+    val sep = if (isWin) "\\" else "/"
+    val dir = if (base == "/") "/$subdirectory" else base + sep + subdirectory
+    return dir to (dir + sep + fileName)
+}
 
 /** Branch candidates for `createSession` config `checkoutBranch` in [workingDirectory]. */
 suspend fun AhpSessionClient.fetchCheckoutBranches(

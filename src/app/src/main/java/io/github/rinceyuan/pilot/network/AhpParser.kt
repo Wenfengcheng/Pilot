@@ -111,7 +111,7 @@ object AhpParser {
                 reasoningEfforts = efforts,
                 contextTiers = tiers
             )
-        }
+        }.distinctBy { it.id }
     }
 
     fun parseSessionMeta(sessionState: JsonObject): ParsedSessionMeta {
@@ -425,17 +425,25 @@ object AhpParser {
 
     fun parseChatSnapshot(state: JsonObject): List<ChatTurn> {
         val result = mutableListOf<ChatTurn>()
+        val indexById = HashMap<String, Int>()
+        fun upsert(turn: ChatTurn) {
+            val existingIdx = indexById[turn.id]
+            if (existingIdx != null) {
+                result[existingIdx] = turn
+            } else {
+                indexById[turn.id] = result.size
+                result.add(turn)
+            }
+        }
         val turnsArr = state["turns"] as? JsonArray
         if (turnsArr != null) {
             for (t in turnsArr) {
-                (t as? JsonObject)?.let { result.add(parseTurn(it, isActive = false)) }
+                (t as? JsonObject)?.let { upsert(parseTurn(it, isActive = false)) }
             }
         }
         val activeObj = state["activeTurn"] as? JsonObject
         if (activeObj != null) {
-            val active = parseTurn(activeObj, isActive = true)
-            val idx = result.indexOfFirst { it.id == active.id }
-            if (idx >= 0) result[idx] = active else result.add(active)
+            upsert(parseTurn(activeObj, isActive = true))
         }
         return result
     }

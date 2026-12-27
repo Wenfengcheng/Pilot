@@ -18,7 +18,8 @@ class ConnectionDiagnosticsLogTest {
         val raw = "auth=Bearer eyJhbGciOiJIUzI1NiJ9.abc " +
             "gh=gho_1234567890abcdef pat=github_pat_abcdef123456 " +
             "sealed=copilot-sealed.v1.key1.ABCDEF12345 " +
-            "url=wss://host?access_token=secret123&reconnectionToken=rec456"
+            "url=wss://host?access_token=secret123&reconnectionToken=rec456 " +
+            """body={"access_token":"jsonSecret789","authorization":"tok999"}"""
         val redacted = ConnectionDiagnosticsLog.redactSensitive(raw)
 
         assertFalse(redacted.contains("eyJhbGci"))
@@ -27,11 +28,15 @@ class ConnectionDiagnosticsLogTest {
         assertFalse(redacted.contains("ABCDEF12345"))
         assertFalse(redacted.contains("secret123"))
         assertFalse(redacted.contains("rec456"))
+        assertFalse(redacted.contains("jsonSecret789"))
+        assertFalse(redacted.contains("tok999"))
         assertTrue(redacted.contains("[REDACTED_TOKEN]"))
         assertTrue(redacted.contains("Bearer [REDACTED]"))
         assertTrue(redacted.contains("copilot-sealed.v1.[REDACTED]"))
         assertTrue(redacted.contains("access_token=[REDACTED]"))
         assertTrue(redacted.contains("reconnectionToken=[REDACTED]"))
+        assertTrue(redacted.contains(""""access_token":"[REDACTED]""""))
+        assertTrue(redacted.contains(""""authorization":"[REDACTED]""""))
     }
 
     @Test

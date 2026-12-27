@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
                             onClearDirectory = vm::clearDirectoryEntries,
                             onClearLocalCache = vm::clearLocalCache,
                             onSetParkedConnectionConfig = vm::setParkedConnectionConfig,
+                            onSetPinnedAutoRefreshConfig = vm::setPinnedAutoRefreshConfig,
                             onExportDiagnosticLogs = {
                                 val stamp = java.time.format.DateTimeFormatter
                                     .ofPattern("yyyyMMdd-HHmmss")

@@ -1015,8 +1015,11 @@ fun ChatScreen(
                                 } else {
                                     val displayIdx = displayTurns.indexOfFirst { it.id == approvalTurnId }
                                     if (displayIdx >= 0) {
-                                        visibleCount = (totalTurns - displayIdx).coerceAtLeast(visibleCount)
-                                        pendingAnchorIndex = if (hasOlderHeader) 1 else 0
+                                        val nextVisible = (totalTurns - displayIdx).coerceAtLeast(visibleCount)
+                                        val nextHidden = (totalTurns - nextVisible).coerceAtLeast(0)
+                                        val nextHasOlderHeader = nextHidden > 0 || hasRemoteOlder || liveState.historyBackfillMissing
+                                        visibleCount = nextVisible
+                                        pendingAnchorIndex = if (nextHasOlderHeader) 1 else 0
                                     } else {
                                         val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                         uiScope.launch { listState.animateScrollToItem(target) }

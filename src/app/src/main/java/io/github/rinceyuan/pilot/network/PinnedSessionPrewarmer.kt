@@ -1,0 +1,431 @@
+package io.github.rinceyuan.pilot.network
+
+import android.util.Log
+import io.github.rinceyuan.pilot.data.ConnectionPhase
+import io.github.rinceyuan.pilot.data.EnvironmentInfo
+import io.github.rinceyuan.pilot.data.SessionSummary
+import io.github.rinceyuan.pilot.data.TRIMMED_HISTORY_CURSOR
+import io.github.rinceyuan.pilot.data.TokenStore
+import io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+internal const val PINNED_PREWARM_COOLDOWN_MS = 30_000L
+internal const val PINNED_PREWARM_FAILURE_COOLDOWN_MS = 120_000L
+private const val PINNED_PREWARM_DEBOUNCE_MS = 1_200L
+private const val PINNED_PREWARM_RPC_TIMEOUT_MS = 12_000L
+private const val PINNED_PREWARM_STREAMING_CAP_MS = 30_000L
+
+/**
+ * States where a turn has settled (finished or paused for user input), making a single incremental
+ * `fromSeq` prewarm high-value instead of chasing an actively streaming turn.
+ */
+internal fun isSettledStateForPrewarm(state: String?): Boolean {
+    val s = state?.trim()?.lowercase().orEmpty()
+    if (s.isEmpty()) return false
+    if (s == "in_progress" || s == "queued" || s == "disposed" || s == "unknown") return false
+    return s == "idle" ||
+        s == "completed" ||
+        s == "failed" ||
+        s == "cancelled" ||
+        s == "canceled" ||
+        s.contains("wait") ||
+        s.contains("attention") ||
+        s.contains("approval") ||
+        s.contains("input")
+}
+
+internal fun shouldPrewarmPinnedSession(
+    session: SessionSummary,
+    isPinned: Boolean,
+    activeChatSessionId: String?,
+    cached: CachedSessionSnapshot?,
+    hostEnv: EnvironmentInfo?,
+    lastAttemptAtMs: Long,
+    lastFailureAtMs: Long,
+    nowMs: Long,
+    requireNewerThanCache: Boolean
+): Boolean {
+    if (!isPinned || !session.isLiveCapable) return false
+    if (session.id == activeChatSessionId) return false
+    if (!isSettledStateForPrewarm(session.state)) return false
+    val env = hostEnv ?: return false
+    if (env.status != "online" || env.findAuthHpkeKey() == null) return false
+    val snap = cached ?: return false
+    if (!snap.canIncrementalReplayFor(env.id)) return false
+    if (lastFailureAtMs > 0L && nowMs - lastFailureAtMs < PINNED_PREWARM_FAILURE_COOLDOWN_MS) return false
+    if (lastAttemptAtMs > 0L && nowMs - lastAttemptAtMs < PINNED_PREWARM_COOLDOWN_MS) return false
+    if (requireNewerThanCache) {
+        val updatedInstant = parseIsoInstantOrNull(session.lastUpdatedAt) ?: return false
+        if (updatedInstant.toEpochMilli() <= snap.cachedAtMs) return false
+    }
+    return true
+}
+
+/**
+ * Option B: runs a strictly isolated, short-lived AHP incremental `reconnect(lastSeenServerSeq)`
+ * probe to advance [sessionUri]'s cached snapshot (`turns` + `lastServerSeq`) without touching the
+ * main client's active socket, `_state`, `parkedPool`, or active-client presence.
+ *
+ * Guarantees:
+ * - Never falls back to a full multi-MB `chat/subscribe`.
+ * - Closes the probe WebSocket BEFORE reducing `result["actions"]`, making `(turns, lastServerSeq)`
+ *   100% atomic with zero OkHttp-thread race.
+ * - Commits strictly monotonically (`newSeq >= existing.lastServerSeq`) and aborts if the user
+ *   opened [sessionUri], cleared caches, or evicted the snapshot while the probe was in flight.
+ */
+internal suspend fun AhpSessionClient.prewarmPinnedSessionSnapshot(
+    token: String,
+    env: EnvironmentInfo,
+    sessionUri: String
+): CachedSessionSnapshot? {
+    if (currentSessionUri == sessionUri) return null
+    val cached = loadCachedSessionSnapshot(sessionUri) ?: return null
+    if (!cached.canIncrementalReplayFor(env.id)) return null
+    val chatUri = cached.chatUri ?: return null
+
+    val startMemGen = snapshotCacheGeneration.get()
+    val startDiskGen = snapshotDiskCache?.writeGeneration(sessionUri)
+
+    val probe = AhpSessionClient(wsHttp, api, json)
+    return try {
+        probe.ensureConnected(token, env, subscribeRoot = false)
+        val activeClientId = probe.lastReconnectClientId?.takeIf { it.isNotBlank() } ?: return null
+
+        probe._state.value = LiveSessionState().withRestoredSnapshot(
+            cached = cached,
+            phase = ConnectionPhase.CONNECTING,
+            environmentName = cached.environmentName.ifBlank { env.shortHostName }
+        )
+
+        val gateToken = probe.openReplayGate(setOf(cached.sessionUri, chatUri))
+        val reconnectParams = buildJsonObject {
+            put("channel", "ahp-root://")
+            put("clientId", activeClientId)
+            put("lastSeenServerSeq", cached.lastServerSeq)
+            put("subscriptions", buildJsonArray {
+                add(JsonPrimitive("ahp-root://"))
+                add(JsonPrimitive(cached.sessionUri))
+                add(JsonPrimitive(chatUri))
+            })
+        }
+
+        val result = probe.rpcCall(
+            "reconnect",
+            reconnectParams,
+            timeoutMs = PINNED_PREWARM_RPC_TIMEOUT_MS,
+            maxWhileStreamingMs = PINNED_PREWARM_STREAMING_CAP_MS
+        ).jsonObject
+
+        val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val missing = (result["missing"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        val hostRestarted = probe.adoptHostSeqAfterReconnect(result, cached.lastServerSeq, env.id)
+        if (hostRestarted) {
+            // Invalidate pre-restart seqs on the main client's cache too (preserving preview turns) so
+            // later prewarms and attaches do not keep trying dead sequence numbers from the old host PID.
+            synchronized(sessionSnapshotCacheLock) {
+                for (entry in sessionSnapshotCache.entries) {
+                    if (entry.value.envId == env.id) {
+                        entry.setValue(entry.value.copy(lastServerSeq = 0L))
+                    }
+                }
+            }
+        }
+        if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing || hostRestarted) {
+            probe.discardReplayGate(gateToken)
+            Log.d(
+                "PinnedPrewarm",
+                "Skipped $sessionUri: type=$resultType missing=${missing.size} hostRestarted=$hostRestarted"
+            )
+            return null
+        }
+
+        val actions = (result["actions"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            .orEmpty()
+        val replayServerSeq = result["serverSeq"]?.jsonPrimitive?.longOrNull
+
+        // Stop the probe socket BEFORE reducing `actions` so no concurrent OkHttp callback can race
+        // with `_state` or `lastSeenServerSeq` while we assemble the cached snapshot.
+        probe.closeSocketInternal()
+
+        probe.connectedEnvId = env.id
+        probe.currentSessionUri = cached.sessionUri
+        probe.currentChatUri = chatUri
+        probe.lastSeenServerSeq.set(cached.lastServerSeq)
+        for (actionParams in actions) {
+            probe.handleActionParams(actionParams, bypassReplayGate = true)
+        }
+        probe.updateServerSeq(replayServerSeq)
+
+        val finalState = probe._state.value
+        val finalTurns = finalState.turns.takeLast(AhpSessionClient.MAX_CACHED_TURNS_PER_SESSION)
+        if (finalTurns.isEmpty()) return null
+        val finalSeq = maxOf(probe.lastSeenServerSeq.get(), replayServerSeq ?: 0L, cached.lastServerSeq)
+
+        val resolvedTitle = when {
+            !isPlaceholderSessionTitle(finalState.sessionTitle) -> finalState.sessionTitle
+            else -> cached.sessionTitle
+        }
+        val now = System.currentTimeMillis()
+        val unchangedRecently = actions.isEmpty() &&
+            finalSeq == cached.lastServerSeq &&
+            (now - cached.cachedAtMs) < 5 * 60_000L
+        val prewarmed = CachedSessionSnapshot(
+            sessionUri = cached.sessionUri,
+            chatUri = chatUri,
+            envId = env.id,
+            environmentName = finalState.environmentName.ifBlank { cached.environmentName },
+            sessionTitle = resolvedTitle,
+            workingDirectory = finalState.workingDirectory.ifBlank { cached.workingDirectory },
+            turns = finalTurns,
+            turnsNextCursor = if (finalState.turns.size > AhpSessionClient.MAX_CACHED_TURNS_PER_SESSION) {
+                TRIMMED_HISTORY_CURSOR
+            } else finalState.turnsNextCursor,
+            pendingMessages = finalState.pendingMessages,
+            selectedModelId = finalState.selectedModelId,
+            selectedReasoningEffort = finalState.selectedReasoningEffort,
+            selectedContextTier = finalState.selectedContextTier,
+            selectedProviderId = finalState.selectedProviderId,
+            sessionMode = finalState.sessionMode.ifBlank { cached.sessionMode },
+            approvalMode = finalState.approvalMode.ifBlank { cached.approvalMode },
+            effectiveApprovalMode = finalState.effectiveApprovalMode.ifBlank { cached.effectiveApprovalMode },
+            usageInfo = finalState.usageInfo,
+            autoModeResolution = finalState.autoModeResolution,
+            checkpoints = finalState.checkpoints,
+            githubReferences = finalState.githubReferences,
+            changes = finalState.changes,
+            changesets = finalState.changesets,
+            mcpServers = finalState.mcpServers,
+            isOversizedWithoutHistory = false,
+            lastServerSeq = finalSeq,
+            cachedAtMs = now
+        )
+
+        if (!commitPrewarmedSnapshot(prewarmed, startMemGen, startDiskGen, writeDisk = !unchangedRecently)) return null
+        onDiagEvent?.invoke(
+            "PinnedPrewarm",
+            "prewarmed $sessionUri actions=${actions.size} seq=${cached.lastServerSeq}->$finalSeq turns=${finalTurns.size}"
+        )
+        prewarmed
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Log.d("PinnedPrewarm", "Prewarm skipped for $sessionUri: ${t.message}")
+        null
+    } finally {
+        runCatching { probe.disconnect(clearDiskCache = false) }
+    }
+}
+
+internal fun AhpSessionClient.commitPrewarmedSnapshot(
+    snapshot: CachedSessionSnapshot,
+    expectedMemGen: Long,
+    diskGeneration: Pair<Long, Long>?,
+    writeDisk: Boolean = true
+): Boolean {
+    if (currentSessionUri == snapshot.sessionUri) return false
+    val committed = synchronized(sessionSnapshotCacheLock) {
+        if (currentSessionUri == snapshot.sessionUri) return@synchronized false
+        if (snapshotCacheGeneration.get() != expectedMemGen) return@synchronized false
+        val existing = sessionSnapshotCache[snapshot.sessionUri]
+        if (existing != null && existing.lastServerSeq > snapshot.lastServerSeq) return@synchronized false
+        sessionSnapshotCache[snapshot.sessionUri] = snapshot
+        enforceSnapshotCacheByteBudget(sessionSnapshotCache, AhpSessionClient.MAX_CACHED_SNAPSHOT_TOTAL_BYTES)
+        true
+    }
+    if (!committed) return false
+    val disk = snapshotDiskCache
+    if (writeDisk && disk != null && snapshot.turns.isNotEmpty()) {
+        val gen = diskGeneration ?: disk.writeGeneration(snapshot.sessionUri)
+        backfillScope.launch {
+            disk.save(snapshot, gen)
+        }
+    }
+    return true
+}
+
+/**
+ * Serialized, debounced coordinator for Option B pinned-session snapshot prewarming.
+ * Runs at most one background probe at a time, enforces per-session cooldowns, and yields
+ * immediately whenever the user opens a session or the device enters screen-off sleep.
+ */
+internal class PinnedSessionPrewarmer(
+    private val scope: CoroutineScope,
+    private val isEnabled: () -> Boolean,
+    private val isNetworkAllowed: () -> Boolean,
+    private val isUserAttachBusy: () -> Boolean,
+    private val activeChatSessionId: () -> String?,
+    private val resolveToken: () -> String?,
+    private val resolveHost: (String) -> EnvironmentInfo?,
+    private val isPinned: (SessionSummary) -> Boolean,
+    private val loadCachedSnapshot: suspend (String) -> CachedSessionSnapshot?,
+    private val runPrewarm: suspend (token: String, env: EnvironmentInfo, sessionUri: String) -> CachedSessionSnapshot?,
+    private val onPrewarmed: (sessionId: String, snapshot: CachedSessionSnapshot) -> Unit = { _, _ -> },
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private data class QueuedTarget(
+        val session: SessionSummary,
+        val requireNewerThanCache: Boolean
+    )
+
+    private val lock = Any()
+    private val queue = LinkedHashMap<String, QueuedTarget>()
+    private val lastAttemptAtMs = HashMap<String, Long>()
+    private val lastFailureAtMs = HashMap<String, Long>()
+    private var workerJob: Job? = null
+    @Volatile
+    private var activeSessionId: String? = null
+
+    fun enqueue(
+        sessions: List<SessionSummary>,
+        requireNewerThanCache: Boolean,
+        debounceMs: Long = PINNED_PREWARM_DEBOUNCE_MS
+    ) {
+        if (!isEnabled() || sessions.isEmpty()) return
+        synchronized(lock) {
+            for (session in sessions) {
+                if (!session.isLiveCapable || !isPinned(session)) continue
+                if (session.id == activeChatSessionId()) continue
+                if (!isSettledStateForPrewarm(session.state)) continue
+                val existing = queue[session.id]
+                // Event-triggered requests (requireNewerThanCache=false) upgrade a dashboard check.
+                val nextRequireNewer = if (existing != null) {
+                    existing.requireNewerThanCache && requireNewerThanCache
+                } else requireNewerThanCache
+                queue[session.id] = QueuedTarget(session, nextRequireNewer)
+                while (queue.size > TokenStore.MAX_PINNED_BG_SESSIONS) {
+                    val oldestKey = queue.keys.firstOrNull() ?: break
+                    queue.remove(oldestKey)
+                }
+            }
+            if (queue.isNotEmpty() && workerJob?.isActive != true) {
+                workerJob = scope.launch { drainLoop(debounceMs) }
+            }
+        }
+    }
+
+    /** Immediately drops or aborts prewarming for [sessionId] when the user opens it. */
+    fun cancelForSession(sessionId: String) {
+        synchronized(lock) {
+            queue.remove(sessionId)
+            if (activeSessionId == sessionId) {
+                workerJob?.cancel()
+                workerJob = null
+                activeSessionId = null
+                if (queue.isNotEmpty()) {
+                    workerJob = scope.launch { drainLoop(PINNED_PREWARM_DEBOUNCE_MS) }
+                }
+            }
+        }
+    }
+
+    fun cancelAll(clearCooldowns: Boolean = false) {
+        synchronized(lock) {
+            queue.clear()
+            workerJob?.cancel()
+            workerJob = null
+            activeSessionId = null
+            if (clearCooldowns) {
+                lastAttemptAtMs.clear()
+                lastFailureAtMs.clear()
+            }
+        }
+    }
+
+    private suspend fun drainLoop(initialDelayMs: Long) {
+        val myJob = currentCoroutineContext()[Job]
+        if (initialDelayMs > 0L) delay(initialDelayMs)
+        while (true) {
+            if (!isEnabled() || !isNetworkAllowed()) {
+                synchronized(lock) {
+                    queue.clear()
+                    if (workerJob === myJob) activeSessionId = null
+                }
+                return
+            }
+            // Yield to any foreground user attach so we never compete for bandwidth or host CPU.
+            var waited = 0L
+            while (isUserAttachBusy() && waited < 10_000L) {
+                delay(500L)
+                waited += 500L
+            }
+            if (isUserAttachBusy()) {
+                synchronized(lock) {
+                    queue.clear()
+                    if (workerJob === myJob) activeSessionId = null
+                }
+                return
+            }
+
+            val next: QueuedTarget = synchronized(lock) {
+                val it = queue.entries.iterator()
+                if (!it.hasNext()) {
+                    if (workerJob === myJob) activeSessionId = null
+                    return
+                }
+                val entry = it.next()
+                it.remove()
+                activeSessionId = entry.key
+                entry.value
+            }
+
+            try {
+                val token = resolveToken()?.takeIf { it.isNotBlank() } ?: run {
+                    synchronized(lock) { queue.clear() }
+                    return
+                }
+                val session = next.session
+                val sessionUri = session.ahpResourceUri?.takeIf { it.isNotBlank() } ?: continue
+                val envId = session.environmentId?.takeIf { it.isNotBlank() } ?: continue
+                val hostEnv = resolveHost(envId)
+                val cached = loadCachedSnapshot(sessionUri)
+                val now = nowMs()
+                val (prevAttempt, prevFail) = synchronized(lock) {
+                    (lastAttemptAtMs[session.id] ?: 0L) to (lastFailureAtMs[session.id] ?: 0L)
+                }
+                val eligible = shouldPrewarmPinnedSession(
+                    session = session,
+                    isPinned = isPinned(session),
+                    activeChatSessionId = activeChatSessionId(),
+                    cached = cached,
+                    hostEnv = hostEnv,
+                    lastAttemptAtMs = prevAttempt,
+                    lastFailureAtMs = prevFail,
+                    nowMs = now,
+                    requireNewerThanCache = next.requireNewerThanCache
+                )
+                if (!eligible || hostEnv == null) continue
+
+                synchronized(lock) { lastAttemptAtMs[session.id] = now }
+                val updated = runPrewarm(token, hostEnv, sessionUri)
+                if (updated != null) {
+                    synchronized(lock) { lastFailureAtMs.remove(session.id) }
+                    onPrewarmed(session.id, updated)
+                } else if (activeChatSessionId() != session.id) {
+                    synchronized(lock) { lastFailureAtMs[session.id] = nowMs() }
+                }
+            } finally {
+                synchronized(lock) {
+                    if (workerJob === myJob && activeSessionId == next.session.id) activeSessionId = null
+                }
+            }
+        }
+    }
+}

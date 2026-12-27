@@ -152,6 +152,7 @@ class CopilotIslandService : Service() {
         super.onCreate()
         isRunning = true
         startRequested = false
+        stopRequested = false
         ensureChannel(this)
     }
 
@@ -235,9 +236,12 @@ class CopilotIslandService : Service() {
 
         if (shouldStop) {
             inForeground = false
+            stopRequested = true
             lastRenderedVisualState = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        } else {
+            stopRequested = false
         }
         return START_NOT_STICKY
     }
@@ -245,6 +249,7 @@ class CopilotIslandService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15+ enforces a 6-hour rolling window for dataSync FGS; stop cleanly to avoid crash
         inForeground = false
+        stopRequested = true
         lastRenderedVisualState = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -253,7 +258,8 @@ class CopilotIslandService : Service() {
     override fun onDestroy() {
         isRunning = false
         inForeground = false
-        startRequested = false
+        stopRequested = false
+        if (latestSnapshot == null) startRequested = false
         lastRenderedVisualState = null
         super.onDestroy()
     }
@@ -292,6 +298,9 @@ class CopilotIslandService : Service() {
 
         @Volatile
         private var startRequested = false
+
+        @Volatile
+        private var stopRequested = false
 
         @Volatile
         private var latestSnapshot: IslandStatusSnapshot? = null
@@ -350,7 +359,7 @@ class CopilotIslandService : Service() {
             val appCtx = context.applicationContext
             val nowMs = System.currentTimeMillis()
             val rendered = renderIslandVisualState(snapshot, isScreenInteractive(appCtx))
-            if (isRunning || startRequested) {
+            if ((isRunning || startRequested) && !stopRequested) {
                 latestSnapshot = snapshot
                 if (isRunning) {
                     val prev = lastRenderedVisualState
@@ -377,6 +386,7 @@ class CopilotIslandService : Service() {
 
             latestSnapshot = snapshot
             ensureChannel(appCtx)
+            stopRequested = false
             startRequested = true
             val intent = Intent(appCtx, CopilotIslandService::class.java).apply {
                 action = ACTION_UPDATE
@@ -405,6 +415,7 @@ class CopilotIslandService : Service() {
             // contract (crash); onStartCommand sees latestSnapshot == null and stops right after startForeground.
             if (isRunning && inForeground) {
                 startRequested = false
+                stopRequested = true
                 runCatching {
                     appCtx.stopService(Intent(appCtx, CopilotIslandService::class.java))
                 }
@@ -643,10 +654,17 @@ class CopilotIslandService : Service() {
         fun cancelAllCrossHostAlerts(context: Context) {
             val ids = activeCrossHostAlerts.keys.toList()
             activeCrossHostAlerts.clear()
-            if (ids.isEmpty()) return
-            val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+            val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
             for (sid in ids) {
                 runCatching { nm.cancel(crossHostNotificationTag(sid), CROSS_HOST_ALERT_BASE_ID) }
+            }
+            // Also clear alerts posted by a prior process or WorkManager before this process started.
+            runCatching {
+                nm.activeNotifications.orEmpty().forEach { sbn ->
+                    if (sbn.id == CROSS_HOST_ALERT_BASE_ID && sbn.tag?.startsWith("xhost:") == true) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
             }
         }
 

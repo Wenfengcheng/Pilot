@@ -27,11 +27,12 @@ class ConnectionDiagnosticsLog internal constructor(
         if (cleanMsg.isEmpty()) return
         val ts = TIME_FMT.format(clock())
         val line = "$ts [$tag] $cleanMsg\n"
+        val lineByteSize = line.toByteArray(Charsets.UTF_8).size
         synchronized(lock) {
             runCatching {
                 if (!logDir.exists()) logDir.mkdirs()
                 val current = File(logDir, CURRENT_FILE)
-                if (current.exists() && current.length() + line.length > maxFileBytes) {
+                if (current.exists() && current.length() + lineByteSize > maxFileBytes) {
                     rotateLocked()
                 }
                 current.appendText(line, Charsets.UTF_8)
@@ -85,7 +86,10 @@ class ConnectionDiagnosticsLog internal constructor(
         val archived = File(logDir, ARCHIVED_FILE)
         val current = File(logDir, CURRENT_FILE)
         if (archived.exists()) archived.delete()
-        if (current.exists()) current.renameTo(archived)
+        if (current.exists() && !current.renameTo(archived)) {
+            runCatching { current.copyTo(archived, overwrite = true) }
+            runCatching { current.delete() }
+        }
     }
 
     companion object {
@@ -99,6 +103,7 @@ class ConnectionDiagnosticsLog internal constructor(
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}""")
         private val HPKE_SEALED_REGEX = Regex("""copilot-sealed\.v1\.[^\s,"'}]+""")
         private val QUERY_SECRET_REGEX = Regex("""(?i)(access_token|reconnectionToken|token)=[^&\s,"'}]+""")
+        private val JSON_SECRET_REGEX = Regex("""(?i)"(access_token|reconnectionToken|token|authorization)"\s*:\s*"[^"]+"""")
 
         fun create(context: Context): ConnectionDiagnosticsLog {
             val appCtx = context.applicationContext
@@ -110,6 +115,7 @@ class ConnectionDiagnosticsLog internal constructor(
             out = BEARER_REGEX.replace(out, "Bearer [REDACTED]")
             out = HPKE_SEALED_REGEX.replace(out, "copilot-sealed.v1.[REDACTED]")
             out = QUERY_SECRET_REGEX.replace(out) { m -> "${m.groupValues[1]}=[REDACTED]" }
+            out = JSON_SECRET_REGEX.replace(out) { m -> "\"${m.groupValues[1]}\":\"[REDACTED]\"" }
             return out
         }
     }

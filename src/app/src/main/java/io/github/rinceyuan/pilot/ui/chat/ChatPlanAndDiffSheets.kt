@@ -170,6 +170,7 @@ internal fun PlanBottomSheet(
     // The user changed the draft and it is not on the host yet (still typing, or the save failed).
     var draftDirty by remember { mutableStateOf(false) }
     var savePending by remember { mutableStateOf(false) }
+    var saveAttempt by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
     // A fetch landing while the user types must not replace the text; a save that landed matches the draft.
     LaunchedEffect(planState.content) {
@@ -179,12 +180,13 @@ internal fun PlanBottomSheet(
         }
     }
     // When a save finishes: success puts the draft on the host; a failure keeps the text and reopens the editor.
-    LaunchedEffect(planState.isLoading) {
+    LaunchedEffect(saveAttempt, savePending, planState.isLoading, planState.errorMessage) {
         if (!savePending || planState.isLoading) return@LaunchedEffect
-        savePending = false
         if (planState.errorMessage?.startsWith("保存计划失败") == true) {
+            savePending = false
             editing = true
-        } else {
+        } else if (planState.content == draftContent) {
+            savePending = false
             draftContent = planState.content
             draftDirty = false
         }
@@ -304,6 +306,7 @@ internal fun PlanBottomSheet(
                     onClick = {
                         editing = false
                         savePending = true
+                        saveAttempt++
                         onUpdatePlan(draftContent)
                     },
                     enabled = !planState.isLoading,

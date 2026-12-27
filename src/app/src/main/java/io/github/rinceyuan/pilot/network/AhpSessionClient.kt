@@ -406,6 +406,7 @@ class AhpSessionClient(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSessionSnapshot>?): Boolean =
             size > MAX_CACHED_SESSION_SNAPSHOTS
     }
+    internal val snapshotCacheGeneration = AtomicLong(0L)
     internal val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /*
@@ -1328,6 +1329,7 @@ class AhpSessionClient(
     fun evictSessionSnapshot(sessionUri: String?) {
         if (sessionUri.isNullOrBlank()) return
         synchronized(sessionSnapshotCacheLock) {
+            snapshotCacheGeneration.incrementAndGet()
             sessionSnapshotCache.remove(sessionUri)
         }
         val disk = snapshotDiskCache
@@ -1340,6 +1342,7 @@ class AhpSessionClient(
 
     fun clearSessionSnapshotCache(clearDisk: Boolean = true) {
         synchronized(sessionSnapshotCacheLock) {
+            snapshotCacheGeneration.incrementAndGet()
             sessionSnapshotCache.clear()
         }
         if (clearDisk) {

@@ -37,3 +37,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# WorkManager workers instantiated via reflection
+-keep class io.github.rinceyuan.pilot.service.PinnedSessionRefreshWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}

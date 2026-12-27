@@ -219,6 +219,7 @@ private fun TerminalView(
         with(density) { ((TERMINAL_MAX_HEIGHT - 16.dp).toPx() / 14.sp.toPx()).toInt() }.coerceIn(10, 120)
     }
     LaunchedEffect(view.uri, fittedCols, inputEnabled) {
+        if (!inputEnabled) return@LaunchedEffect
         val cols = fittedCols ?: return@LaunchedEffect
         kotlinx.coroutines.delay(250)
         onResize(cols, fittedRows)
@@ -375,7 +376,7 @@ internal fun AutomationBottomSheet(
     val state = liveState.automations
     var showCreate by remember { mutableStateOf(false) }
     var pendingRemove by remember { mutableStateOf<AutomationInfo?>(null) }
-    var expanded by remember { mutableStateOf<String?>(null) }
+    var expanded by remember(selectedHostId) { mutableStateOf<String?>(null) }
 
     pendingRemove?.let { target ->
         AlertDialog(
@@ -447,6 +448,7 @@ internal fun AutomationBottomSheet(
             }
             if (showCreate) {
                 AutomationCreateForm(
+                    hostKey = selectedHostId,
                     defaultDirectory = liveState.workingDirectory.ifBlank { liveState.defaultDirectory },
                     recentDirectories = recentDirectories,
                     onSubmit = { t, p, c, tz, d ->
@@ -587,6 +589,7 @@ private fun AutomationRow(
 
 @Composable
 private fun AutomationCreateForm(
+    hostKey: String?,
     defaultDirectory: String,
     recentDirectories: List<String>,
     onSubmit: (String, String, String, String, String) -> Unit
@@ -595,7 +598,10 @@ private fun AutomationCreateForm(
     var prompt by remember { mutableStateOf("") }
     var cron by remember { mutableStateOf("0 9 * * 1-5") }
     var timeZone by remember { mutableStateOf(TimeZone.getDefault().id) }
-    var dir by remember { mutableStateOf(defaultDirectory) }
+    var dir by remember(hostKey) { mutableStateOf(defaultDirectory) }
+    LaunchedEffect(hostKey, defaultDirectory) {
+        if (dir.isBlank() && defaultDirectory.isNotBlank()) dir = defaultDirectory
+    }
     val cronValid = isValidFiveFieldCron(cron)
     Surface(
         color = GhColors.Bg,

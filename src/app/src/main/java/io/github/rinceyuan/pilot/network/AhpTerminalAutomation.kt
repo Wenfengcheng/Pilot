@@ -80,8 +80,11 @@ private fun AhpSessionClient.applyTerminalAction(channel: String, action: JsonOb
     }
     if (type == "terminal/titleChanged" && view.uri == channel && view.pendingCmdCwd != null) {
         val title = action["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (view.canInput && title.endsWith("cmd.exe", ignoreCase = true)) {
-            dispatchClientAction(channel, "terminal/input") { put("data", "cd /d \"${view.pendingCmdCwd}\"\r") }
+        val safeCwd = view.pendingCmdCwd.takeIf { cwd ->
+            cwd.isNotBlank() && cwd.none { it == '"' || it == '\r' || it == '\n' || it < ' ' }
+        }
+        if (view.canInput && safeCwd != null && title.endsWith("cmd.exe", ignoreCase = true)) {
+            dispatchClientAction(channel, "terminal/input") { put("data", "cd /d \"$safeCwd\"\r") }
         }
         _state.update { s ->
             if (s.terminalView.uri == channel) s.copy(terminalView = s.terminalView.copy(pendingCmdCwd = null)) else s
@@ -146,8 +149,13 @@ suspend fun AhpSessionClient.openTerminal(uri: String, title: String = "", pendi
     _state.update { it.copy(terminalView = TerminalViewState(uri = uri, title = title, selfClientId = selfId, pendingCmdCwd = pendingCmdCwd)) }
     val buffer = mutableListOf<Pair<Long?, JsonObject>>()
     pendingExtraActions[uri] = buffer
-    val res = runCatchingKeepCancel {
-        rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
+    val res = try {
+        runCatchingKeepCancel {
+            rpcCall("subscribe", buildJsonObject { put("channel", uri) }, timeoutMs = 15_000).jsonObject
+        }
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        pendingExtraActions.remove(uri, buffer)
+        throw ce
     }
     if (_state.value.terminalView.uri != uri) {
         pendingExtraActions.remove(uri, buffer)
@@ -307,8 +315,13 @@ suspend fun AhpSessionClient.openAutomations(expectedGeneration: Long? = null) {
     _state.update { it.copy(automations = it.automations.copy(loading = true, error = null)) }
     val buffer = mutableListOf<Pair<Long?, JsonObject>>()
     pendingExtraActions[AUTOMATIONS_CHANNEL] = buffer
-    val res = runCatchingKeepCancel {
-        rpcCall("subscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }, timeoutMs = 15_000).jsonObject
+    val res = try {
+        runCatchingKeepCancel {
+            rpcCall("subscribe", buildJsonObject { put("channel", AUTOMATIONS_CHANNEL) }, timeoutMs = 15_000).jsonObject
+        }
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        pendingExtraActions.remove(AUTOMATIONS_CHANNEL, buffer)
+        throw ce
     }
     if (!automationsWanted) {
         pendingExtraActions.remove(AUTOMATIONS_CHANNEL, buffer)

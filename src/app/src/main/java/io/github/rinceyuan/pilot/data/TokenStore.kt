@@ -205,6 +205,15 @@ class TokenStore internal constructor(
         return next
     }
 
+    fun removeLocalPinnedSession(sessionId: String): Set<String> {
+        if (sessionId.isBlank()) return getLocalPinnedSessionIds()
+        val current = getLocalPinnedSessionIds()
+        if (sessionId !in current) return current
+        val next = current - sessionId
+        prefs.edit { putStringSet("local_pinned_sessions", next) }
+        return next
+    }
+
     /** How many authenticated host sockets are kept for quick switching back (0 disables it). */
     fun getParkedConnectionLimit(): Int =
         prefs.getInt(KEY_PARKED_CONNECTION_LIMIT, DEFAULT_PARKED_CONNECTION_LIMIT).coerceIn(0, MAX_PARKED_CONNECTION_LIMIT)
@@ -218,6 +227,113 @@ class TokenStore internal constructor(
             putInt(KEY_PARKED_CONNECTION_LIMIT, limit.coerceIn(0, MAX_PARKED_CONNECTION_LIMIT))
             putInt(KEY_PARKED_CONNECTION_MINUTES, minutes.coerceIn(1, MAX_PARKED_CONNECTION_MINUTES))
         }
+    }
+
+    /** Option A: whether WorkManager periodically checks pinned sessions in the background. */
+    fun isPinnedBgRefreshEnabled(): Boolean =
+        prefs.getBoolean(KEY_PINNED_BG_REFRESH_ENABLED, DEFAULT_PINNED_BG_REFRESH_ENABLED)
+
+    /** Option A: WorkManager periodic interval in minutes (minimum 15 per Android WorkManager). */
+    fun getPinnedBgRefreshIntervalMinutes(): Int =
+        prefs.getInt(KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES, DEFAULT_PINNED_BG_REFRESH_INTERVAL_MINUTES)
+            .coerceIn(MIN_PINNED_BG_REFRESH_INTERVAL_MINUTES, MAX_PINNED_BG_REFRESH_INTERVAL_MINUTES)
+
+    /** Option B: whether TaskFeed/dashboard changes trigger silent incremental snapshot prewarm for pinned sessions. */
+    fun isPinnedPrewarmEnabled(): Boolean =
+        prefs.getBoolean(KEY_PINNED_PREWARM_ENABLED, DEFAULT_PINNED_PREWARM_ENABLED)
+
+    /** Option B: restrict silent pinned snapshot prewarm to unmetered (Wi-Fi/Ethernet) networks. */
+    fun isPinnedPrewarmWifiOnly(): Boolean =
+        prefs.getBoolean(KEY_PINNED_PREWARM_WIFI_ONLY, DEFAULT_PINNED_PREWARM_WIFI_ONLY)
+
+    fun setPinnedAutoRefreshConfig(
+        bgRefreshEnabled: Boolean,
+        intervalMinutes: Int,
+        prewarmEnabled: Boolean,
+        prewarmWifiOnly: Boolean
+    ) {
+        prefs.edit {
+            putBoolean(KEY_PINNED_BG_REFRESH_ENABLED, bgRefreshEnabled)
+            putInt(
+                KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES,
+                intervalMinutes.coerceIn(MIN_PINNED_BG_REFRESH_INTERVAL_MINUTES, MAX_PINNED_BG_REFRESH_INTERVAL_MINUTES)
+            )
+            putBoolean(KEY_PINNED_PREWARM_ENABLED, prewarmEnabled)
+            putBoolean(KEY_PINNED_PREWARM_WIFI_ONLY, prewarmWifiOnly)
+        }
+    }
+
+    fun getLastPinnedBgRefreshAtMs(): Long = prefs.getLong(KEY_LAST_PINNED_BG_REFRESH_AT_MS, 0L)
+
+    fun setLastPinnedBgRefreshAtMs(epochMs: Long) {
+        prefs.edit { putLong(KEY_LAST_PINNED_BG_REFRESH_AT_MS, epochMs) }
+    }
+
+    /**
+     * Last observed `sessionId -> state` for pinned sessions, shared across foreground [MainViewModel]
+     * and background [PinnedSessionRefreshWorker] so transitions are detected across process kills
+     * without duplicate OS notifications.
+     */
+    fun getPinnedObservedStates(): Map<String, String> {
+        val raw = prefs.getString(KEY_PINNED_OBSERVED_STATES, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (line in raw.lineSequence()) {
+            val tab = line.indexOf('\t')
+            if (tab > 0 && tab < line.length - 1) {
+                result[line.substring(0, tab)] = line.substring(tab + 1)
+            }
+        }
+        return result
+    }
+
+    fun savePinnedObservedStates(states: Map<String, String>) {
+        val serialized = states.entries
+            .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+            .take(MAX_PINNED_OBSERVED_STATES)
+            .joinToString("\n") { (id, state) ->
+                "${id.replace('\t', ' ').replace('\n', ' ')}\t${state.replace('\t', ' ').replace('\n', ' ')}"
+            }
+        prefs.edit {
+            if (serialized.isBlank()) remove(KEY_PINNED_OBSERVED_STATES)
+            else putString(KEY_PINNED_OBSERVED_STATES, serialized)
+        }
+    }
+
+    /** Unread attention badges detected by background refresh for pinned sessions, merged when the app opens. */
+    fun getPendingPinnedAttention(): Map<String, SessionAttention> {
+        val raw = prefs.getString(KEY_PENDING_PINNED_ATTENTION, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        val result = LinkedHashMap<String, SessionAttention>()
+        for (line in raw.lineSequence()) {
+            val tab = line.indexOf('\t')
+            if (tab > 0 && tab < line.length - 1) {
+                val id = line.substring(0, tab)
+                val level = runCatching { SessionAttention.valueOf(line.substring(tab + 1)) }.getOrNull()
+                if (id.isNotBlank() && level != null) result[id] = level
+            }
+        }
+        return result
+    }
+
+    fun savePendingPinnedAttention(attention: Map<String, SessionAttention>) {
+        val serialized = attention.entries
+            .filter { it.key.isNotBlank() }
+            .take(MAX_PINNED_OBSERVED_STATES)
+            .joinToString("\n") { (id, level) ->
+                "${id.replace('\t', ' ').replace('\n', ' ')}\t${level.name}"
+            }
+        prefs.edit {
+            if (serialized.isBlank()) remove(KEY_PENDING_PINNED_ATTENTION)
+            else putString(KEY_PENDING_PINNED_ATTENTION, serialized)
+        }
+    }
+
+    fun clearPendingPinnedAttentionFor(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val current = getPendingPinnedAttention()
+        if (sessionId !in current) return
+        savePendingPinnedAttention(current - sessionId)
     }
 
     /** Whether a message sent while Copilot is running steers the current turn (default) or waits in the queue. */
@@ -357,6 +473,9 @@ class TokenStore internal constructor(
             remove(KEY_DEFINITIVE_OVERSIZED_CHAT_URIS)
             remove(KEY_CLOUD_LOOKUP_BACKOFF)
             remove("disposed_sessions")
+            remove(KEY_PINNED_OBSERVED_STATES)
+            remove(KEY_PENDING_PINNED_ATTENTION)
+            remove(KEY_LAST_PINNED_BG_REFRESH_AT_MS)
         }
     }
 
@@ -426,6 +545,21 @@ class TokenStore internal constructor(
         const val DEFAULT_PARKED_CONNECTION_MINUTES = 30
         const val MAX_PARKED_CONNECTION_LIMIT = 8
         const val MAX_PARKED_CONNECTION_MINUTES = 120
+        internal const val KEY_PINNED_BG_REFRESH_ENABLED = "pinned_bg_refresh_enabled_v1"
+        internal const val KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES = "pinned_bg_refresh_interval_minutes_v1"
+        internal const val KEY_PINNED_PREWARM_ENABLED = "pinned_prewarm_enabled_v1"
+        internal const val KEY_PINNED_PREWARM_WIFI_ONLY = "pinned_prewarm_wifi_only_v1"
+        internal const val KEY_LAST_PINNED_BG_REFRESH_AT_MS = "last_pinned_bg_refresh_at_ms_v1"
+        internal const val KEY_PINNED_OBSERVED_STATES = "pinned_observed_states_v1"
+        internal const val KEY_PENDING_PINNED_ATTENTION = "pending_pinned_attention_v1"
+        const val DEFAULT_PINNED_BG_REFRESH_ENABLED = true
+        const val DEFAULT_PINNED_BG_REFRESH_INTERVAL_MINUTES = 15
+        const val MIN_PINNED_BG_REFRESH_INTERVAL_MINUTES = 15
+        const val MAX_PINNED_BG_REFRESH_INTERVAL_MINUTES = 120
+        const val DEFAULT_PINNED_PREWARM_ENABLED = true
+        const val DEFAULT_PINNED_PREWARM_WIFI_ONLY = true
+        const val MAX_PINNED_BG_SESSIONS = 8
+        private const val MAX_PINNED_OBSERVED_STATES = 32
         internal const val KEY_DELETED_SESSION_KEYS = "deleted_session_keys_v1"
         internal const val KEY_REMOVED_SESSION_ENTRIES = "removed_session_entries_v2"
         internal const val KEY_RECENT_DIRECTORIES = "recent_working_directories_v1"

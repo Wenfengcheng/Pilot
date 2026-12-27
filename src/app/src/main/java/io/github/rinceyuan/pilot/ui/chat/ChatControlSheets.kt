@@ -299,7 +299,7 @@ internal fun ModelPickerBottomSheet(
                         }
                     }
 
-                    items(liveState.availableModels, key = { it.id }) { model ->
+                    items(liveState.availableModels, key = { "model:${it.id}" }) { model ->
                         val isSelected = liveState.selectedModelId == model.id
                         Surface(
                             onClick = { onSelectModel(model.id) },

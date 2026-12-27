@@ -915,7 +915,17 @@ suspend fun AhpSessionClient.fetchSessionPlan(): SessionPlanState {
  * Updates the remote session's `plan.md` directly via `extensions/updatePlan`.
  */
 suspend fun AhpSessionClient.updateSessionPlan(content: String): Boolean {
-    val sessionUri = currentSessionUri ?: return false
+    val sessionUri = currentSessionUri ?: run {
+        _state.update { s ->
+            s.copy(
+                planState = s.planState.copy(
+                    isLoading = false,
+                    errorMessage = "保存计划失败: 连接已断开，请重连后再保存"
+                )
+            )
+        }
+        return false
+    }
     _state.update { s ->
         if (s.sessionUri != sessionUri) s
         else s.copy(planState = s.planState.copy(isLoading = true, errorMessage = null))
