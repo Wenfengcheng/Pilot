@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -2058,6 +2059,9 @@ private fun computeParentDirectory(path: String): String {
     return if (parent.length == 2 && parent[1] == ':') "$parent\\" else parent
 }
 
+private fun parkedDurationLabel(minutes: Int): String =
+    if (minutes >= 60 && minutes % 60 == 0) "${minutes / 60} 小时" else "$minutes 分钟"
+
 @Composable
 private fun ParkedConnectionSettingsDialog(
     limit: Int,
@@ -2067,8 +2071,8 @@ private fun ParkedConnectionSettingsDialog(
 ) {
     var selLimit by remember { mutableStateOf(limit) }
     var selMinutes by remember { mutableStateOf(minutes) }
-    val limitOptions = (listOf(0, 1, 2, 4, 8) + limit).distinct().sorted()
-    val minuteOptions = (listOf(10, 30, 60, 120) + minutes).distinct().sorted()
+    val limitOptions = (listOf(1, 2, 4, 8) + limit).distinct().sorted()
+    val minuteOptions = (listOf(5, 15, 30, 60) + minutes).distinct().sorted()
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = GhColors.Surface,
@@ -2087,7 +2091,7 @@ private fun ParkedConnectionSettingsDialog(
                         FilterChip(
                             selected = selLimit == n,
                             onClick = { selLimit = n },
-                            label = { Text(if (n == 0) "关闭" else "$n") }
+                            label = { Text("$n 条") }
                         )
                     }
                 }
@@ -2096,15 +2100,14 @@ private fun ParkedConnectionSettingsDialog(
                     minuteOptions.forEach { m ->
                         FilterChip(
                             selected = selMinutes == m,
-                            enabled = selLimit > 0,
                             onClick = { selMinutes = m },
-                            label = { Text("$m 分") }
+                            label = { Text(parkedDurationLabel(m)) }
                         )
                     }
                 }
                 Text(
                     text = "默认：${io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT} 条 · " +
-                        "${io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES} 分钟（按实际使用记录回放选出）。" +
+                        "${parkedDurationLabel(io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES)}（按实际使用记录回放选出）。" +
                         "每条暂存连接都会定时心跳，数量越多越耗电。",
                     style = MaterialTheme.typography.labelSmall,
                     color = GhColors.TextSecondary
@@ -2452,14 +2455,10 @@ private fun AccountMenuBottomSheet(
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
                     AccountMenuRow(
-                        icon = Icons.Default.SwapHoriz,
+                        icon = Icons.Default.Cable,
                         iconTint = GhColors.Primary,
                         title = "宿主机连接暂存",
-                        subtitle = if (state.parkedConnectionLimit == 0) {
-                            "已关闭 · 切换宿主机时每次重新建立连接"
-                        } else {
-                            "暂存 ${state.parkedConnectionLimit} 条 · 最长 ${state.parkedConnectionMinutes} 分钟，切回宿主机免重连"
-                        },
+                        subtitle = "暂存 ${state.parkedConnectionLimit} 条 · 最长 ${parkedDurationLabel(state.parkedConnectionMinutes)}，切回宿主机免重连",
                         onClick = onOpenParkingSettings
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))

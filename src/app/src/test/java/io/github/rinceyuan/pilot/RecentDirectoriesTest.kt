@@ -108,9 +108,12 @@ class RecentDirectoriesTest {
         assertEquals(2, store.getParkedConnectionLimit())
         assertEquals(30, store.getParkedConnectionMinutes())
 
+        // "Off" is gone: a 0 (also one saved by an older version) keeps one parked socket.
         store.setParkedConnectionConfig(limit = 0, minutes = 60)
-        assertEquals(0, store.getParkedConnectionLimit())
+        assertEquals(1, store.getParkedConnectionLimit())
         assertEquals(60, store.getParkedConnectionMinutes())
+        prefs.edit().putInt(TokenStore.KEY_PARKED_CONNECTION_LIMIT, 0).apply()
+        assertEquals(1, store.getParkedConnectionLimit())
 
         store.setParkedConnectionConfig(limit = 8, minutes = 60)
         assertEquals(8, store.getParkedConnectionLimit())

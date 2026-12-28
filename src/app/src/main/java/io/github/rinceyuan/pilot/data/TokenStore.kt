@@ -251,9 +251,9 @@ class TokenStore internal constructor(
         return next
     }
 
-    /** How many authenticated host sockets are kept for quick switching back (0 disables it). */
+    /** How many authenticated host sockets are kept for quick switching back (an old "off" reads as 1). */
     fun getParkedConnectionLimit(): Int =
-        prefs.getInt(KEY_PARKED_CONNECTION_LIMIT, DEFAULT_PARKED_CONNECTION_LIMIT).coerceIn(0, MAX_PARKED_CONNECTION_LIMIT)
+        prefs.getInt(KEY_PARKED_CONNECTION_LIMIT, DEFAULT_PARKED_CONNECTION_LIMIT).coerceIn(1, MAX_PARKED_CONNECTION_LIMIT)
 
     /** How long, in minutes, a parked host socket is kept before it is closed. */
     fun getParkedConnectionMinutes(): Int =
@@ -261,7 +261,7 @@ class TokenStore internal constructor(
 
     fun setParkedConnectionConfig(limit: Int, minutes: Int) {
         prefs.edit {
-            putInt(KEY_PARKED_CONNECTION_LIMIT, limit.coerceIn(0, MAX_PARKED_CONNECTION_LIMIT))
+            putInt(KEY_PARKED_CONNECTION_LIMIT, limit.coerceIn(1, MAX_PARKED_CONNECTION_LIMIT))
             putInt(KEY_PARKED_CONNECTION_MINUTES, minutes.coerceIn(1, MAX_PARKED_CONNECTION_MINUTES))
         }
     }
@@ -581,7 +581,7 @@ class TokenStore internal constructor(
         const val DEFAULT_PARKED_CONNECTION_LIMIT = 2
         const val DEFAULT_PARKED_CONNECTION_MINUTES = 30
         const val MAX_PARKED_CONNECTION_LIMIT = 8
-        const val MAX_PARKED_CONNECTION_MINUTES = 120
+        const val MAX_PARKED_CONNECTION_MINUTES = 60
         internal const val KEY_PINNED_BG_REFRESH_ENABLED = "pinned_bg_refresh_enabled_v1"
         internal const val KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES = "pinned_bg_refresh_interval_minutes_v1"
         internal const val KEY_PINNED_PREWARM_ENABLED = "pinned_prewarm_enabled_v1"
