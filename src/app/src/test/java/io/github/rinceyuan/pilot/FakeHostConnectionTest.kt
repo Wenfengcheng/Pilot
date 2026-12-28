@@ -969,6 +969,23 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun heavyChatLoadedFromHostSnapshot_switchingBackSkipsTheCloudHistory() {
+        host.historyEvents = { historyOk() }
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        attach()
+        awaitState("full host snapshot") { it.phase == ConnectionPhase.CONNECTED && it.turns.isNotEmpty() }
+        // Later measured as heavy (e.g. a slow subscribe), so returning to it would normally backfill from the cloud.
+        client.seedOversizedChatUris(listOf(host.chatUri))
+
+        attach(sessionUri = second.sessionUri)
+        awaitState("on session 2") { it.phase == ConnectionPhase.CONNECTED && text(it, "s2-m") == "second" }
+        attach()
+        awaitState("back on session 1") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
+        Thread.sleep(1_500)
+        assertEquals("the host transcript was already complete", 0, host.historyRequests.get())
+    }
+
+    @Test
     fun screenOff_doesNotAbortTheCloudHistoryDownload() {
         client.seedOversizedChatUris(listOf(host.chatUri), definitive = listOf(host.chatUri))
         host.historyEvents = { historyOk().setHeadersDelay(2_500, java.util.concurrent.TimeUnit.MILLISECONDS) }

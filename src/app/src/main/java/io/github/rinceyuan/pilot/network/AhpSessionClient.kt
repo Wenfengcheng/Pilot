@@ -572,6 +572,18 @@ class AhpSessionClient(
     @Volatile
     internal var backfilledHistoryChatUri: String? = null
 
+    /**
+     * Chats whose transcript this process already got complete: a full host snapshot or a finished cloud backfill.
+     * Switching back to them skipped nothing before, so every return re-downloaded the cloud history (device: 8 s
+     * and several MB per switch for an 80-turn chat) only to re-merge the same turns.
+     */
+    internal val historySettledChatUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    internal fun markHistorySettled(chatUri: String) {
+        backfilledHistoryChatUri = chatUri
+        historySettledChatUris += chatUri
+    }
+
     internal val historyBackfillGen = AtomicLong(0L)
 
     /** The cloud history download of the chat in view, shared by every attach of that chat. */
@@ -1396,6 +1408,7 @@ class AhpSessionClient(
             kotlinx.coroutines.withContext(Dispatchers.IO) { disk.evict(sessionUri) }
         }
         backfilledHistoryChatUri = null
+        _state.value.takeIf { it.sessionUri == sessionUri }?.chatUri?.let { historySettledChatUris -= it }
         // Kept turns would survive the re-attach (same session) and be merged back into the reloaded history.
         _state.update { s -> if (s.sessionUri != sessionUri) s else s.copy(turns = emptyList(), turnsNextCursor = null) }
     }

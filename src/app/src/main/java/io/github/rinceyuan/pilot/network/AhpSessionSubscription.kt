@@ -759,7 +759,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             return false
         }
         if (initialHistory.isNotEmpty()) {
-            backfilledHistoryChatUri = chatUri
+            markHistorySettled(chatUri)
         }
         lastSubscription = expectedSub
         _state.update { s ->
@@ -872,7 +872,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                         onCloudHistoryIncomplete?.invoke(chatUri)
                     }
                     if (historicalTurns.isNotEmpty()) {
-                        backfilledHistoryChatUri = chatUri
+                        markHistorySettled(chatUri)
                     }
                     _state.update { s ->
                         if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
@@ -1086,6 +1086,7 @@ internal fun AhpSessionClient.withdrawActiveClient(sessionUri: String) {
 
 internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: JsonObject) {
     val turns = AhpParser.parseChatSnapshot(chatState)
+    historySettledChatUris += chatUri
     noteHostSeenIds(turns.map { it.id } + AhpParser.parsePendingMessages(chatState).map { it.id })
     reconcileInteractionsWithSnapshot(turns)
     val chatChangesets = AhpParser.parseChangesetDescriptors(chatState["changesets"] as? JsonArray)
@@ -1256,6 +1257,14 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
         return
     }
     if (backfilledHistoryChatUri == chatUri && _state.value.turns.isNotEmpty()) return
+    // A disk copy keeps only the newest turns; there the backfill still restores the older ones.
+    val current = _state.value
+    val diskTrimmed = current.turnsNextCursor == io.github.rinceyuan.pilot.data.TRIMMED_HISTORY_CURSOR &&
+        current.turns.size <= io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache.MAX_DISK_TURNS_PER_SESSION
+    if (chatUri in historySettledChatUris && current.turns.isNotEmpty() && !diskTrimmed) {
+        backfilledHistoryChatUri = chatUri
+        return
+    }
 
     val taskId = historyTaskId?.takeIf { it.isNotBlank() }
         ?: sessionUri.removePrefix("ahp-session:/").trim()
@@ -1278,7 +1287,7 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
             val fetchFailed = download.failedOrCancelled
             if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
             if (historicalTurns.isNotEmpty()) {
-                backfilledHistoryChatUri = chatUri
+                markHistorySettled(chatUri)
             }
             val before = _state.value.turns
             _state.update { s ->
@@ -1787,6 +1796,7 @@ suspend fun AhpSessionClient.attachToSession(
             !io.github.rinceyuan.pilot.data.isPlaceholderSessionTitle(chatTitle)
         ) chatTitle else title
         val turns = AhpParser.parseChatSnapshot(chatState)
+        historySettledChatUris += chatUri
         noteHostSeenIds(turns.map { it.id } + AhpParser.parsePendingMessages(chatState).map { it.id })
         reconcileInteractionsWithSnapshot(turns)
         val chatChangesets = AhpParser.parseChangesetDescriptors(chatState["changesets"] as? JsonArray)
@@ -2356,7 +2366,7 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         val actions = if (appliedSnapshot) null else result["actions"] as? JsonArray
         releaseReplayGate(gateToken, actions?.mapNotNull { it as? JsonObject }.orEmpty())
         // The snapshot is the full transcript; a cloud backfill on top would only re-merge the same turns.
-        if (appliedSnapshot) backfilledHistoryChatUri = chatUri
+        if (appliedSnapshot) markHistorySettled(chatUri)
 
         lastSubscription = Subscription(env.id, cached.sessionUri, chatUri)
         _state.update {
