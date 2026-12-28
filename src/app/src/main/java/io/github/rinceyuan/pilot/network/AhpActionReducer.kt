@@ -214,6 +214,9 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                     this[existingIdx] = this[existingIdx].copy(
                         isActive = true,
                         state = null,
+                        // The host's clock replaces the phone's optimistic one, so turns the host starts on its own
+                        // (queued, steering) order consistently against it.
+                        startedAt = startedAt ?: this[existingIdx].startedAt,
                         userText = text.ifBlank { this[existingIdx].userText },
                         modelId = modelId ?: this[existingIdx].modelId,
                         modelReasoningEffort = modelReasoningEffort ?: this[existingIdx].modelReasoningEffort,

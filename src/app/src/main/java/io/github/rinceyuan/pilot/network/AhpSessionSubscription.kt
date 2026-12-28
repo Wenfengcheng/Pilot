@@ -2177,6 +2177,8 @@ internal const val REPEATED_TIMEOUT_PROMOTION_THRESHOLD = 2
  */
 internal fun cloudHistoryMissesHostTurns(history: List<ChatTurn>, hostChatModifiedAt: java.time.Instant?): Boolean {
     if (hostChatModifiedAt == null || history.isEmpty()) return false
+    // A host clock set ahead (seen: a PC at 2027) would flag every chat it touched.
+    if (hostChatModifiedAt.isAfter(java.time.Instant.now().plus(java.time.Duration.ofMinutes(10)))) return false
     val lastEnd = history.mapNotNull { t ->
         parseIsoInstantOrNull(t.startedAt)?.plusMillis(t.durationMs ?: 0L)
     }.maxOrNull() ?: return false
