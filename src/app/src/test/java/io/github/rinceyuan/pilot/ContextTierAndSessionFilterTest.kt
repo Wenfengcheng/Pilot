@@ -429,6 +429,23 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun deltaBypassMergeKeepsCachedTurnsTheCloudHistoryLacks() {
+        fun turn(id: String, at: String, reply: Boolean = true) = ChatTurn(
+            id = id, startedAt = at, userText = "q-$id",
+            parts = if (reply) listOf(ChatPart.Markdown(id = "$id-md", content = "a-$id")) else emptyList()
+        )
+        val cache = listOf(
+            turn("t1", "2026-12-28T01:00:00Z"),
+            turn("t2", "2026-12-28T03:19:10Z"),
+            turn("t3", "2026-12-28T07:17:40Z"),
+            turn("ghost", "2026-12-28T07:20:00Z", reply = false)
+        )
+        val history = listOf(turn("t1", "2026-12-28T01:00:00Z"), turn("t3", "2026-12-28T07:17:40Z"))
+        val merged = AhpParser.mergeDeltaBypassTurns(history, cache, preReconnectTurnIds = cache.mapTo(HashSet()) { it.id })
+        assertEquals(listOf("t1", "t2", "t3"), merged.map { it.id })
+    }
+
+    @Test
     fun replayedOlderTurnIsInsertedByStartTime() {
         fun started(id: String, at: String) = kotlinx.serialization.json.Json.parseToJsonElement(
             """{"type":"chat/turnStarted","turnId":"$id","startedAt":"$at","message":{"text":"$id"}}"""

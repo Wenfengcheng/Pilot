@@ -795,6 +795,18 @@ private fun richerPart(live: ChatPart, hist: ChatPart): ChatPart = when {
     else -> live
 }
 
+/** Inserts [extra] (ids not in [turns]) before the first turn that started after each of them. */
+private fun insertTurnsByStartTime(turns: List<ChatTurn>, extra: List<ChatTurn>): List<ChatTurn> {
+    val result = turns.toMutableList()
+    for (t in extra.sortedBy { parseTurnInstant(it.startedAt!!) }) {
+        if (result.any { it.id == t.id }) continue
+        val at = parseTurnInstant(t.startedAt!!) ?: continue
+        val idx = result.indexOfFirst { r -> r.startedAt?.let(::parseTurnInstant)?.isAfter(at) == true }
+        if (idx >= 0) result.add(idx, t) else result.add(t)
+    }
+    return result
+}
+
 /** Cache previews only ever shorten text, so the longer copy of a field is the complete one. */
 private fun longer(live: String, hist: String): String = if (hist.length > live.length) hist else live
 
@@ -827,12 +839,28 @@ fun AhpParser.mergeDeltaBypassTurns(
     val firstSharedIdx = currentStateTurns.indexOfFirst { it.id in historicalIds }
     val olderLive = ArrayList<ChatTurn>()
     val liveNewTurns = ArrayList<ChatTurn>()
+    // Pre-reconnect turns the history lacks were dropped as stale, but one that has a reply really ran on the host:
+    // the cloud export lags a just-finished turn, and a CLI-resumed session never exported some turns (device: two
+    // turns fetched from the host vanished again on the next cloud-path attach). Only reply-less ones (an optimistic
+    // send the host never took) are stale; the kept ones are placed by start time.
+    val keptPreReconnect = ArrayList<ChatTurn>()
     currentStateTurns.forEachIndexed { idx, turn ->
-        if (turn.id in preReconnectTurnIds || turn.id in historicalIds) return@forEachIndexed
+        if (turn.id in historicalIds) return@forEachIndexed
+        if (turn.id in preReconnectTurnIds) {
+            if (historicalTurns.isNotEmpty() && turn.parts.isNotEmpty() && turn.startedAt?.let(::parseTurnInstant) != null) {
+                keptPreReconnect += turn.copy(isActive = false)
+            }
+            return@forEachIndexed
+        }
         val started = turn.startedAt?.let(::parseTurnInstant)
         val isOlder = if (started != null && historyStart != null) started.isBefore(historyStart)
         else firstSharedIdx >= 0 && idx < firstSharedIdx
         if (isOlder) olderLive += turn else liveNewTurns += turn
+    }
+    if (keptPreReconnect.isNotEmpty()) {
+        return insertTurnsByStartTime(mergeDeltaBypassTurns(historicalTurns, currentStateTurns.filterNot { t ->
+            keptPreReconnect.any { it.id == t.id }
+        }, preReconnectTurnIds), keptPreReconnect)
     }
     if (liveNewTurns.isEmpty() || historicalTurns.isEmpty()) {
         return olderLive + historicalTurns + liveNewTurns
