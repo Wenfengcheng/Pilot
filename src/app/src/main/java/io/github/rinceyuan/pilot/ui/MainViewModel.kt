@@ -552,15 +552,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Zero-cost "not open on the PC" mark: a turn that failed with "Model M365/... is not available" proves the
         // host woke the session for the phone; a later turn served by a providers.json model proves it is open again.
         viewModelScope.launch {
-            liveState.map { s -> s.sessionUri to s.turns.lastOrNull()?.takeIf { !it.isActive } }
+            // Only a turn seen running on this connection can clear the mark: history replayed after a host restart
+            // may end with an old turn that a providers.json model served while the session was open on the PC.
+            var seenRunningTurnId: String? = null
+            liveState.map { s -> s.sessionUri to s.turns.lastOrNull() }
                 .distinctUntilChanged()
                 .collect { (uri, turn) ->
                     if (uri == null || turn == null) return@collect
+                    if (turn.isActive) {
+                        seenRunningTurnId = turn.id
+                        return@collect
+                    }
+                    val finishedLive = turn.id == seenRunningTurnId
                     val notOpen = when {
                         turn.parts.any { p ->
                             (p as? ChatPart.Markdown)?.content?.let(AhpExtrasParser::byokUnavailableModel) != null
                         } -> true
-                        turn.state != "error" && turn.modelId?.contains('/') == true -> false
+                        finishedLive && turn.state != "error" && turn.modelId?.contains('/') == true -> false
                         else -> return@collect
                     }
                     if (notOpen == (uri in _uiState.value.pcNotOpenSessionUris)) return@collect

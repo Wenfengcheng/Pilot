@@ -1236,13 +1236,13 @@ private fun SessionCard(
                 }
                 if (connectivityBadge != null) {
                     Surface(
-                        color = if (isStaleOnHost) GhColors.Yellow.copy(alpha = 0.16f) else GhColors.SurfaceVariant,
+                        color = if (isStaleOnHost || connectivityBadge == "电脑未打开") GhColors.Yellow.copy(alpha = 0.16f) else GhColors.SurfaceVariant,
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
                             text = connectivityBadge,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isStaleOnHost) GhColors.Yellow else GhColors.TextSecondary,
+                            color = if (isStaleOnHost || connectivityBadge == "电脑未打开") GhColors.Yellow else GhColors.TextSecondary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }

@@ -1065,12 +1065,19 @@ fun ChatScreen(
                     }
 
                     if (pcNotOpen && liveState.phase == ConnectionPhase.CONNECTED) {
-                        Text(
-                            text = "此会话在电脑上未打开（由手机唤醒），电脑上的自定义模型（M365/… 等）不可用，请选云端模型",
-                            fontSize = 11.5.sp,
-                            color = GhColors.TextSecondary,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            color = GhColors.Yellow.copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "⚠ 此会话在电脑上未打开（由手机唤醒），自定义模型（M365/… 等）不可用，请选云端模型",
+                                color = GhColors.Yellow,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .windowInsetsPadding(horizontalSafeInsets)
+                                    .padding(horizontal = 14.dp, vertical = if (isLandscape) 4.dp else 8.dp)
+                            )
+                        }
                     }
 
                     if (liveState.pendingMessages.isNotEmpty()) {
