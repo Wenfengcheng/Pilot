@@ -673,6 +673,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.onCredentialPinFailure = { send ->
             viewModelScope.launch { resendAfterCredentialPinFailure(send) }
         }
+        ahpClient.onCloudHistoryIncomplete = { chatUri ->
+            viewModelScope.launch {
+                if (liveState.value.chatUri != chatUri || _uiState.value.screen != AppScreen.CHAT) return@launch
+                val session = _uiState.value.activeSessionSummary ?: return@launch
+                diagnosticsLog.record("ChatPerf", "cloud history misses host turns chat=$chatUri -> chat/subscribe")
+                openSession(session, fromAutoReconnect = true, reloadFullHistory = true)
+            }
+        }
         ahpClient.onOptimisticActionRejected = {
             viewModelScope.launch {
                 val now = System.currentTimeMillis()
@@ -2795,10 +2803,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ahpClient.forgetSessionTranscript(sessionUri)
             diagnosticsLog.record("ChatPerf", "cleared cached transcript session=$sessionUri")
             _uiState.update { it.copy(toastMessage = "已清除本会话缓存，正在重新拉取记录…") }
-            // A plain re-attach: with no cache it takes the full snapshot, or live-only plus cloud history for a
-            // large chat. A forced reconnect would take the fast resume, which keeps the (now empty) transcript
-            // and only reloads cloud history for chats this process already knows are large.
-            openSession(session)
+            // Reload from the host itself (its latest turns): the cloud history a heavy chat attaches with can miss
+            // turns the host has (device: a NAS session resumed by the CLI lost two turns in the middle, and this
+            // reload kept showing the same gap). Only a chat the relay cannot carry keeps the cloud path. A forced
+            // reconnect would take the fast resume, which keeps the (now empty) transcript.
+            val chatUri = liveState.value.chatUri
+            val relayCannotCarry = chatUri != null && chatUri in ahpClient.definitiveOversizedChatUris
+            openSession(session, reloadFullHistory = !relayCannotCarry)
         }
     }
 

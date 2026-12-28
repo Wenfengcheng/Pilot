@@ -608,7 +608,9 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
     reuseExistingConnection: Boolean = false,
     isConfirmedOversized: Boolean = true,
     // True once a full chat/subscribe already failed: a live-only attach beats an endless retry loop.
-    acceptEmptyHistory: Boolean = false
+    acceptEmptyHistory: Boolean = false,
+    // When the host's chat last changed (session snapshot `chats[].modifiedAt`), to detect a cloud history gap.
+    hostChatModifiedAt: java.time.Instant? = null
 ): Boolean {
     if (prevSeq <= 0L) return false
 
@@ -747,6 +749,14 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             }
             Log.w("AhpClient", "Lightweight attach for $chatUri continues live-only without history")
         }
+        if (!isConfirmedOversized && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
+            // Device: a NAS session resumed by the CLI never exported its last two turns to the cloud; the phone
+            // showed the chat without them even after a reload. The host snapshot has them.
+            Log.w("AhpClient", "Cloud history for $chatUri ends before the host's last turn; using chat/subscribe")
+            cloudHistoryIncompleteChatUris += chatUri
+            clearSnapshotBypassMarks(chatUri)
+            return false
+        }
         if (initialHistory.isNotEmpty()) {
             backfilledHistoryChatUri = chatUri
         }
@@ -855,6 +865,11 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 try {
                     val historicalTurns = historyDeferred.awaitHistory()
                     if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
+                    if (!isConfirmedOversized && cloudHistoryMissesHostTurns(historicalTurns, hostChatModifiedAt)) {
+                        cloudHistoryIncompleteChatUris += chatUri
+                        clearSnapshotBypassMarks(chatUri)
+                        onCloudHistoryIncomplete?.invoke(chatUri)
+                    }
                     if (historicalTurns.isNotEmpty()) {
                         backfilledHistoryChatUri = chatUri
                     }
@@ -1601,7 +1616,10 @@ suspend fun AhpSessionClient.attachToSession(
             checkpointCount = parsedMeta.checkpoints.size,
             historyTaskId = historyTaskId
         )
-        if (!reloadFullHistory && (shouldUseLightweightAttach(chatUri) || proactivelyHeavy)) {
+        val hostChatModifiedAt = ((chats.firstOrNull() as? JsonObject)?.get("modifiedAt") as? JsonPrimitive)
+            ?.contentOrNull?.let(::parseIsoInstantOrNull)
+        val cloudHistoryIncomplete = chatUri in cloudHistoryIncompleteChatUris && chatUri !in definitiveOversizedChatUris
+        if (!reloadFullHistory && !cloudHistoryIncomplete && (shouldUseLightweightAttach(chatUri) || proactivelyHeavy)) {
             Log.d(
                 "AhpClient",
                 "Using 0-byte delta-replay fast path for chat ($chatUri; cached=${shouldUseLightweightAttach(chatUri)}, proactivelyHeavy=$proactivelyHeavy, tokens=${parsedMeta.usageInfo?.currentTokens}, checkpoints=${parsedMeta.checkpoints.size})"
@@ -1624,7 +1642,8 @@ suspend fun AhpSessionClient.attachToSession(
                 // Transient history failures never clear the marks (historyFetchFailed). A genuinely empty or 404
                 // answer clears marks set by slow subscribes only, so those chats can recover, while a chat measured
                 // over the relay limit keeps its mark instead of retrying a subscribe that must fail.
-                isConfirmedOversized = chatUri in definitiveOversizedChatUris
+                isConfirmedOversized = chatUri in definitiveOversizedChatUris,
+                hostChatModifiedAt = hostChatModifiedAt
             )
             if (bypassed) {
                 proactiveBypassChatUris += chatUri
@@ -2141,6 +2160,19 @@ internal const val LARGE_CHAT_SNAPSHOT_CHUNKS = 5
 internal const val HEAVY_CONTEXT_TOKEN_THRESHOLD = 100_000L
 internal const val HEAVY_CONTEXT_CHECKPOINT_THRESHOLD = 15
 internal const val REPEATED_TIMEOUT_PROMOTION_THRESHOLD = 2
+
+/**
+ * The cloud history ends before the host's chat last changed: a turn on the host is missing from it. The host time is
+ * when its last turn ended, so it is compared with the end of the last cloud turn, with slack for clock skew and for
+ * cloud turns that carry no duration.
+ */
+internal fun cloudHistoryMissesHostTurns(history: List<ChatTurn>, hostChatModifiedAt: java.time.Instant?): Boolean {
+    if (hostChatModifiedAt == null || history.isEmpty()) return false
+    val lastEnd = history.mapNotNull { t ->
+        parseIsoInstantOrNull(t.startedAt)?.plusMillis(t.durationMs ?: 0L)
+    }.maxOrNull() ?: return false
+    return hostChatModifiedAt.isAfter(lastEnd.plus(java.time.Duration.ofMinutes(10)))
+}
 
 internal fun isProactivelyHeavySession(
     usageInfo: SessionUsageInfo?,

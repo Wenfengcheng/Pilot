@@ -83,6 +83,19 @@ class HostExtrasParsingTest {
         assertEquals("2026-12-28T00:30:27Z", sessions["s2"]?.lastUpdatedAt)
     }
 
+    @Test
+    fun cloudHistoryGap_detectedWhenHostChangedLongAfterLastCloudTurn() {
+        val history = listOf(
+            io.github.rinceyuan.pilot.data.ChatTurn(id = "a", startedAt = "2026-12-28T01:06:52Z", durationMs = 158_000L)
+        )
+        // Device data: two later turns (03:19, 06:21) and ping (07:17) exist only on the host.
+        assertTrue(io.github.rinceyuan.pilot.network.cloudHistoryMissesHostTurns(history, java.time.Instant.parse("2026-12-28T07:18:04Z")))
+        // The host time is the end of the same last turn.
+        assertFalse(io.github.rinceyuan.pilot.network.cloudHistoryMissesHostTurns(history, java.time.Instant.parse("2026-12-28T01:09:30Z")))
+        assertFalse(io.github.rinceyuan.pilot.network.cloudHistoryMissesHostTurns(emptyList(), java.time.Instant.parse("2026-12-28T07:18:04Z")))
+        assertFalse(io.github.rinceyuan.pilot.network.cloudHistoryMissesHostTurns(history, null))
+    }
+
     private fun obj(json: String) = Json.parseToJsonElement(json).jsonObject
 
     @Test

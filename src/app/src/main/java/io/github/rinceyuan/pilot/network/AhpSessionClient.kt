@@ -639,6 +639,15 @@ class AhpSessionClient(
         chatUri in oversizedChatUris || chatUri in slowSnapshotChatUris
 
     /**
+     * Chats whose cloud history stops before the host's last turn (the CLI resumed the session and later turns
+     * were never exported): the lightweight attach would hide those turns, so they use chat/subscribe.
+     */
+    internal val cloudHistoryIncompleteChatUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Invoked when a background cloud history backfill turned out to miss turns the host has. */
+    @Volatile var onCloudHistoryIncomplete: ((String) -> Unit)? = null
+
+    /**
      * [definitiveRelayDrop] marks the chat oversized at once; [relayDropped] says the relay really dropped it
      * (a multi-chunk download that succeeded is large, but a chat/subscribe still works for it).
      */
