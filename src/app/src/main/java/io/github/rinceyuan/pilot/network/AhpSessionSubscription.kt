@@ -620,7 +620,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
     // Joins the download still running for this chat: an attach restarted before handing the history off (a
     // reconnect, a re-open) cancelled it and started over from 0 MB. A chat only estimated heavy falls back to
     // chat/subscribe when the first try fails inside the quick-history window, so its retries wait until then.
-    val download = if (taskId.isNotBlank()) {
+    // Known to have no cloud history in this process (404 or empty): the empty answer below takes the same branch.
+    val download = if (taskId.isNotBlank() && chatUri !in historyUnavailableChatUris) {
         obtainCloudHistoryDownload(token, taskId, sessionUri, chatUri, retryAllowed = isConfirmedOversized || acceptEmptyHistory)
     } else null
     val historyDeferred: kotlinx.coroutines.Deferred<List<io.github.rinceyuan.pilot.data.ChatTurn>> =
@@ -873,6 +874,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     }
                     if (historicalTurns.isNotEmpty()) {
                         markHistorySettled(chatUri)
+                    } else if (!historyFetchFailed()) {
+                        historyUnavailableChatUris.add(chatUri)
                     }
                     _state.update { s ->
                         if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
@@ -1283,8 +1286,10 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
         try {
             val historicalTurns = download.result.awaitHistory()
             // A local-only session (no cloud task; the session id fallback 404s) has no history to fetch.
-            if (download.notFound.get()) historyUnavailableChatUris.add(chatUri)
             val fetchFailed = download.failedOrCancelled
+            // An empty answer is final like a 404, as on the live-only attach (device: a chat whose cloud task has
+            // no events re-requested it on every switch back); only a failed or cancelled download is retried.
+            if (download.notFound.get() || (historicalTurns.isEmpty() && !fetchFailed)) historyUnavailableChatUris.add(chatUri)
             if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
             if (historicalTurns.isNotEmpty()) {
                 markHistorySettled(chatUri)

@@ -986,6 +986,26 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun liveOnlyChat_emptyCloudHistoryIsNotRequestedAgainOnReturn() {
+        client.seedOversizedChatUris(listOf(host.chatUri), definitive = listOf(host.chatUri))
+        host.historyEvents = { historyOk().setHeadersDelay(2_000, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        attach()
+        awaitState("empty history settled", timeoutMs = 10_000) { it.phase == ConnectionPhase.CONNECTED && !it.isLoadingOlderTurns }
+        host.emit(host.chatUri, turnStarted("t2", "go"))
+        host.emit(host.chatUri, part("t2", "t2-m", "live"))
+        host.emit(host.chatUri, complete("t2"))
+        awaitState("live turn") { text(it, "t2-m") == "live" }
+
+        attach(sessionUri = second.sessionUri)
+        awaitState("on session 2") { it.phase == ConnectionPhase.CONNECTED && text(it, "s2-m") == "second" }
+        attach()
+        awaitState("back on session 1") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
+        Thread.sleep(3_000)
+        assertEquals("an empty cloud history is final", 1, host.historyRequests.get())
+    }
+
+    @Test
     fun screenOff_doesNotAbortTheCloudHistoryDownload() {
         client.seedOversizedChatUris(listOf(host.chatUri), definitive = listOf(host.chatUri))
         host.historyEvents = { historyOk().setHeadersDelay(2_500, java.util.concurrent.TimeUnit.MILLISECONDS) }
