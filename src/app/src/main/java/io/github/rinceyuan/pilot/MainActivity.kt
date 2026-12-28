@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 val vm: MainViewModel = viewModel()
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 val liveState by vm.liveState.collectAsStateWithLifecycle()
+                val backgroundWaitLabel by vm.backgroundWaitLabel.collectAsStateWithLifecycle()
                 val pendingTargetSessionId by deepLinkSessionId.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -237,6 +238,7 @@ class MainActivity : ComponentActivity() {
                             onToggleApproveAll = vm::toggleApproveAll,
                             onCancelPendingMessage = vm::cancelPendingMessage,
                             onWithdrawPendingMessage = vm::withdrawPendingMessageToDraft,
+                            backgroundWaitLabel = backgroundWaitLabel,
                             onReorderQueuedMessages = vm::reorderQueuedMessages,
                             onConfirmToolCall = vm::confirmToolCall,
                             onConfirmToolCallResult = vm::confirmToolCallResult,

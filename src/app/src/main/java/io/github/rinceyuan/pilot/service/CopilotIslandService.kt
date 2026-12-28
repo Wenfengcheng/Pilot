@@ -38,7 +38,9 @@ data class IslandStatusSnapshot(
     val activeToolName: String?,
     val usagePercent: Int?,
     val isReconnecting: Boolean,
-    val isPausedForScreenOff: Boolean = false
+    val isPausedForScreenOff: Boolean = false,
+    /** Label of the background work a finished-but-open turn waits on (can last hours). */
+    val waitingOnBackground: String? = null
 )
 
 internal data class RenderedIslandVisualState(
@@ -70,6 +72,7 @@ internal fun renderIslandVisualState(
         snap.isWaitingForApproval -> "待审批" to "APPROVAL"
         snap.isWaitingForInput -> "待回复" to "INPUT"
         snap.isCompacting -> "压缩中" to "COMPACTING"
+        snap.waitingOnBackground != null -> "等后台" to "WAITING_BACKGROUND"
         snap.isGenerating -> "执行中" to "GENERATING"
         snap.hasTurns -> "已完成" to "COMPLETED"
         else -> "已连接" to "CONNECTED"
@@ -97,6 +100,8 @@ internal fun renderIslandVisualState(
             "Copilot 正在等待你的输入/选择 · 点击回复"
         snap.isCompacting ->
             "正在压缩对话历史，释放上下文窗口..."
+        snap.waitingOnBackground != null ->
+            "等待后台任务结束：${snap.waitingOnBackground}"
         snap.isGenerating && visibleToolName != null ->
             "正在执行 · $visibleToolName"
         snap.isGenerating ->

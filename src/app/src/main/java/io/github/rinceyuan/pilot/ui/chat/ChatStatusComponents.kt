@@ -612,7 +612,9 @@ internal fun PendingMessagesStrip(
                         }
                     }
                     Spacer(Modifier.width(6.dp))
-                    Box(
+                    if (pm.handedOff) {
+                        Text("已交给 Copilot", fontSize = 11.sp, color = GhColors.TextSecondary, maxLines = 1)
+                    } else Box(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)

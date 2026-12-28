@@ -148,7 +148,9 @@ fun AhpSessionClient.sendUserMessage(
     // Sends the model without an exact providerId so the host resolves the provider itself.
     omitProviderId: Boolean = false,
     // Model of the original message, for automatic resends (the pin was cleared after the first send).
-    modelOverride: io.github.rinceyuan.pilot.data.SentModelChoice? = null
+    modelOverride: io.github.rinceyuan.pilot.data.SentModelChoice? = null,
+    // The caller knows the active turn is still open on the host, so it is not probed with a new turn.
+    knownRunning: Boolean = false
 ): SendUserMessageResult {
     val subscription = lastSubscription
         ?: throw IllegalStateException("尚未连接到实时会话")
@@ -200,7 +202,7 @@ fun AhpSessionClient.sendUserMessage(
     // A quiet "running" turn may have ended on the host without the phone noticing; let the host decide.
     // Automatic resends never probe: a refused probe resends, and that resend probing again looped (device log:
     // a refusal every second).
-    val probeRunningTurn = !autoRetry && runningTurnId != null && (
+    val probeRunningTurn = !autoRetry && !knownRunning && runningTurnId != null && (
         lastTurnActionId != runningTurnId || System.currentTimeMillis() - lastTurnActionAtMs > STALE_RUNNING_PROBE_MS
         )
     val shouldPending = runningTurnId != null && !probeRunningTurn

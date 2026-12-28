@@ -64,6 +64,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -306,6 +308,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     val liveState: StateFlow<LiveSessionState> = ahpClient.state
 
+    /**
+     * Label of the background work the active turn waits on, or null. The CLI keeps a turn whose reply is written out
+     * open while attached background work runs (a robocopy held one for hours); 15 s of quiet keeps the pause
+     * between two steps, or a long reply still streaming, from flashing it. Shared by the chat and the island.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val backgroundWaitLabel: StateFlow<String?> = ahpClient.state
+        .map { s ->
+            val turn = s.turns.lastOrNull { it.isActive }
+            val running = s.runningBackgroundWork
+            if (turn == null || running.isEmpty() || !AhpParser.isReplyFinished(turn)) {
+                null
+            } else {
+                val first = running.first().label.replace('\n', ' ').take(48)
+                val label = if (running.size > 1) "$first 等 ${running.size} 个" else first
+                val lastText = (turn.parts.last() as ChatPart.Markdown).content.length
+                BackgroundWaitCandidate(turn.id, turn.parts.size, lastText, label)
+            }
+        }
+        .distinctUntilChanged()
+        .transformLatest { candidate ->
+            emit(null)
+            if (candidate != null) {
+                delay(BACKGROUND_WAIT_SETTLE_MS)
+                emit(candidate.label)
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
+
+    private data class BackgroundWaitCandidate(val turnId: String, val parts: Int, val lastTextLength: Int, val label: String)
+
     private var authJob: Job? = null
     private var refreshJob: Job? = null
     private var feedDebounceJob: Job? = null
@@ -331,6 +365,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var isOpeningSession = false
     private var lastMarkedReadKey: String? = null
     private val userCancelledPendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Pending messages copied into the composer while their withdrawal is in flight: id -> (draft key, text). */
+    private val withdrawnPendingTexts = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     private var networkChangeJob: Job? = null
     private var screenOffSuspendJob: Job? = null
     private var autoReconnectAttempts = 0
@@ -594,6 +630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.onDiagEvent = { tag, msg ->
             diagnosticsLog.record(tag, msg)
         }
+        ahpClient.onPendingMessageHandedOff = { id -> onPendingMessageHandedOff(id) }
         ahpClient.onCredentialPinFailure = { send ->
             viewModelScope.launch { resendAfterCredentialPinFailure(send) }
         }
@@ -859,7 +896,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 2. Automatic backoff reconnect on transient Broken pipe / socket drops
         // 3. Keeping Xiaomi HyperOS Super Island / Android 16-17 Live Update notification in sync
         viewModelScope.launch {
-            combine(ahpClient.state, _uiState) { live, ui -> live to ui }.collect { (live, ui) ->
+            combine(ahpClient.state, _uiState, backgroundWaitLabel) { live, ui, wait -> Triple(live, ui, wait) }.collect { (live, ui, waitLabel) ->
                 val liveSessionId = live.sessionUri
                     ?.removePrefix("ahp-session:/")
                     ?.takeIf { it.isNotBlank() }
@@ -953,7 +990,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         autoReconnectJob?.cancel()
                         pendingNewSessionModel?.takeIf { it.sessionUri == live.sessionUri }?.let { pending ->
                             pendingNewSessionModel = null
-                            pending.modelId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
+                            // Auto too: see createAndAttachSession (the host default may be a providers.json model).
+                            pending.modelId?.trim()?.takeIf { it.isNotEmpty() }
                                 ?.let { ahpClient.selectModel(it) }
                             pending.effort?.trim()?.takeIf { it.isNotEmpty() }?.let { ahpClient.selectReasoningEffort(it) }
                             pending.tier?.trim()?.takeIf { it.isNotEmpty() }?.let { ahpClient.selectContextTier(it) }
@@ -997,7 +1035,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     IslandStatusSnapshot(
                         sessionTitle = live.sessionTitle.ifBlank { activeSession.displayTitle },
                         phase = live.phase,
-                        isGenerating = live.activeTurnId != null,
+                        isGenerating = live.activeTurnId != null && waitLabel == null,
+                        waitingOnBackground = waitLabel,
                         isCompacting = live.compaction.isCompacting,
                         isWaitingForApproval = live.hasPendingApproval,
                         isWaitingForInput = live.hasPendingInput,
@@ -2282,15 +2321,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val live = liveState.value
         val turnId = live.activeTurnId
         val chatUri = live.chatUri
-        val waitingOn = live.turns.firstOrNull { it.id == turnId }
-            ?.takeIf { AhpParser.isReplyFinished(it) }
-            ?.let { live.runningBackgroundWork.firstOrNull() }
+        val waitingOn = backgroundWaitLabel.value
         if (waitingOn != null) {
             // Verified on a test host: the CLI ignores chat/turnCancelled while the turn waits on attached
             // background work, and the old "no answer" fallback then claimed the turn had ended.
             _uiState.update {
                 it.copy(
-                    toastMessage = "这一轮在等后台任务「${waitingOn.label.take(40)}」结束，宿主不会响应停止。" +
+                    toastMessage = "这一轮在等后台任务「$waitingOn」结束，宿主不会响应停止。" +
                         "任务结束后会自动收尾；要提前结束，请在会话面板的「后台任务」里停止该任务"
                 )
             }
@@ -3007,7 +3044,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val sendResult = ahpClient.sendUserMessage(
                 text = text,
                 sendAsSteering = steer,
-                attachments = attachments
+                attachments = attachments,
+                // The turn is known to be open (waiting on background work): probing it with a new turn is only
+                // refused and resent, with a misleading "still running the previous turn" toast.
+                knownRunning = backgroundWaitLabel.value != null
             )
             pendingChatSendAtMs = sendStartedAtMs
             pendingChatSendSession = liveState.value.sessionUri
@@ -3564,10 +3604,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Takes a pending message back into the composer (e.g. a steering message the host will not read yet). */
     fun withdrawPendingMessageToDraft(id: String, kind: String) {
         val msg = liveState.value.pendingMessages.firstOrNull { it.id == id } ?: return
-        cancelPendingMessage(id, kind)
+        if (msg.handedOff) {
+            _uiState.update { it.copy(toastMessage = PENDING_HANDED_OFF_TOAST) }
+            return
+        }
         val key = _uiState.value.activeSessionSummary?.id
             ?: liveState.value.sessionUri?.removePrefix("ahp-session:/")
             ?: return
+        withdrawnPendingTexts[id] = key to msg.text
+        cancelPendingMessage(id, kind)
         _uiState.update { st ->
             val existing = st.draftFor(key)
             st.copy(
@@ -3578,10 +3623,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelPendingMessage(id: String, kind: String = "queued") {
+        if (liveState.value.pendingMessages.any { it.id == id && it.handedOff }) {
+            _uiState.update { it.copy(toastMessage = PENDING_HANDED_OFF_TOAST) }
+            return
+        }
         userCancelledPendingIds += id
         val ok = runCatching { ahpClient.cancelPendingMessage(id, kind) }.getOrDefault(false)
         if (!ok) {
             _uiState.update { it.copy(toastMessage = "连接已断开，取消排队未发送") }
+        }
+    }
+
+    /** The host refused to withdraw [id]: the runtime already has it, so take back the copy put in the composer. */
+    private fun onPendingMessageHandedOff(id: String) {
+        userCancelledPendingIds -= id
+        val withdrawn = withdrawnPendingTexts.remove(id)
+        _uiState.update { st ->
+            val drafts = if (withdrawn == null) st.draftMessages else {
+                val (key, text) = withdrawn
+                val current = st.draftFor(key)
+                val cleaned = when {
+                    current.trim() == text.trim() -> ""
+                    current.endsWith("\n$text") -> current.removeSuffix("\n$text")
+                    else -> current
+                }
+                if (cleaned.isBlank()) st.draftMessages - key else st.draftMessages + (key to cleaned)
+            }
+            st.copy(draftMessages = drafts, toastMessage = PENDING_HANDED_OFF_TOAST)
         }
     }
 
@@ -4409,6 +4477,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L
         /** A stop the host neither confirms nor refuses within this long means the turn was not running there. */
         private const val UNANSWERED_CANCEL_MS = 6_000L
+        private const val BACKGROUND_WAIT_SETTLE_MS = 15_000L
+        private const val PENDING_HANDED_OFF_TOAST = "这条消息已交给 Copilot，撤不回了；它会在这一轮结束后作为新一轮执行"
         /** A connecting attach whose progress has not changed this long is treated as hung (host `initialize` can take ~45 s). */
         private const val ATTACH_STALL_MS = 75_000L
         /** Time for the host to process the cancel of a turn it failed to end before the message is resent. */

@@ -268,6 +268,9 @@ class AhpSessionClient(
     /** Invoked (on the socket thread) when the host rejected one of [retryableSends] for unbound credentials. */
     @Volatile var onCredentialPinFailure: ((io.github.rinceyuan.pilot.data.RetryableSend) -> Unit)? = null
 
+    /** Invoked (on the socket thread) when withdrawing a pending message failed because the runtime already has it. */
+    @Volatile var onPendingMessageHandedOff: ((String) -> Unit)? = null
+
     /**
      * Invoked (on the socket thread) when the host rejected one of this client's optimistic actions whose local
      * effect cannot be undone from the action alone (tool approval, input answer, turn resume, steering); the
@@ -2691,6 +2694,20 @@ class AhpSessionClient(
             }
             // The host saw it and refused: resending would only be refused again.
             interactionKey(action)?.let { unconfirmedInteractions.remove(it) }
+            if (action["type"]?.jsonPrimitive?.contentOrNull == "chat/pendingMessageRemoved" &&
+                rejectionReason.contains("handed", ignoreCase = true)
+            ) {
+                // PendingMessageHandedOff: the runtime already owns it. The bare rejection read as "nothing happened",
+                // and the user tapped ✕ again and again (NAS log: four rejections in three seconds).
+                val handedOffId = action["id"]?.jsonPrimitive?.contentOrNull
+                if (handedOffId != null && channel == currentChatUri) {
+                    _state.update { s ->
+                        s.copy(pendingMessages = s.pendingMessages.map { if (it.id == handedOffId) it.copy(handedOff = true) else it })
+                    }
+                    onPendingMessageHandedOff?.invoke(handedOffId)
+                }
+                return
+            }
             if (action["type"]?.jsonPrimitive?.contentOrNull == "session/configChanged") {
                 val origin = params["origin"] as? JsonObject
                 val seq = (origin?.get("clientSeq") ?: params["clientSeq"])?.jsonPrimitive?.longOrNull

@@ -202,6 +202,8 @@ fun ChatScreen(
     onToggleApproveAll: () -> Unit = {},
     onCancelPendingMessage: (String, String) -> Unit,
     onWithdrawPendingMessage: (String, String) -> Unit = { _, _ -> },
+    /** Background work the open turn waits on (see MainViewModel.backgroundWaitLabel), or null. */
+    backgroundWaitLabel: String? = null,
     onReorderQueuedMessages: (List<String>) -> Unit,
     onConfirmToolCall: (String, String, Boolean, String?, String?, String?) -> Unit,
     onConfirmToolCallResult: (String, String, Boolean) -> Unit,
@@ -257,20 +259,7 @@ fun ChatScreen(
     // (an attached async shell) before ending it. 15 s of quiet keeps a pause between two steps from flashing it.
     val runningBackgroundWork = liveState.runningBackgroundWork
     val activeTurnForWait = liveState.turns.lastOrNull { it.isActive }
-    val waitCandidate = activeTurnForWait != null && runningBackgroundWork.isNotEmpty() &&
-        AhpParser.isReplyFinished(activeTurnForWait)
-    val waitPartKey = activeTurnForWait?.parts?.lastOrNull()
-    var waitSettled by remember(activeTurnForWait?.id, waitPartKey, waitCandidate) { mutableStateOf(false) }
-    if (waitCandidate) {
-        LaunchedEffect(activeTurnForWait?.id, waitPartKey) {
-            kotlinx.coroutines.delay(15_000L)
-            waitSettled = true
-        }
-    }
-    val waitingOnBackgroundLabel: String? = if (waitCandidate && waitSettled) {
-        val first = runningBackgroundWork.first().label.replace('\n', ' ').take(48)
-        if (runningBackgroundWork.size > 1) "$first 等 ${runningBackgroundWork.size} 个" else first
-    } else null
+    val waitingOnBackgroundLabel = backgroundWaitLabel
     var showQuickPhrasesDialog by remember { mutableStateOf(false) }
     var showSessionSwitcherSheet by remember { mutableStateOf(false) }
     var sendAsSteering by remember(steerByDefault) { mutableStateOf(steerByDefault) }
@@ -1011,6 +1000,8 @@ fun ChatScreen(
                     val inputPlaceholder = when {
                         isNetworkOffline && liveState.phase != ConnectionPhase.READ_ONLY_HISTORY ->
                             "当前网络已断开，文字仍可编辑和复制..."
+                        liveState.phase == ConnectionPhase.CONNECTED && waitingOnBackgroundLabel != null ->
+                            "Copilot 在等后台任务，消息会在任务结束后处理..."
                         liveState.phase == ConnectionPhase.CONNECTED && hasActiveTurn && sendAsSteering ->
                             "插队：Copilot 将在下一节点立即读取..."
                         liveState.phase == ConnectionPhase.CONNECTED && hasActiveTurn ->

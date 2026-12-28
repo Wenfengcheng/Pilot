@@ -615,7 +615,9 @@ data class McpServerInfo(
 data class PendingChatMessage(
     val id: String,
     val kind: String = "queued",
-    val text: String
+    val text: String,
+    /** The host already gave it to the runtime: it can no longer be withdrawn and will run as its own turn. */
+    val handedOff: Boolean = false
 )
 
 data class CompactionStatus(

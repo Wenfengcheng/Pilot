@@ -15,6 +15,7 @@ import io.github.rinceyuan.pilot.network.confirmToolCall
 import io.github.rinceyuan.pilot.network.openChangeset
 import io.github.rinceyuan.pilot.network.updateSessionConfig
 import io.github.rinceyuan.pilot.network.sendUserMessage
+import io.github.rinceyuan.pilot.network.cancelPendingMessage
 import io.github.rinceyuan.pilot.network.retryCloudHistoryBackfill
 import io.github.rinceyuan.pilot.network.writeHostTextFile
 import kotlinx.coroutines.async
@@ -569,6 +570,24 @@ class FakeHostConnectionTest {
         assertEquals("latest steering kept", ids.last(), s1.pendingMessages.single { it.kind == "steering" }.id)
         host.emit(host.chatUri, buildJsonObject { put("type", "chat/pendingMessageRemoved"); put("id", ids.last()); put("kind", "steering") })
         awaitState("steering consumed") { it.pendingMessages.isEmpty() }
+    }
+
+    @Test
+    fun withdrawRefusedAsHandedOff_marksSteeringHandedOffWithoutError() {
+        attach()
+        host.emit(host.chatUri, turnStarted("t2", "busy"))
+        awaitState("turn running") { it.activeTurnId == "t2" }
+        val sent = client.sendUserMessage("one more thing", sendAsSteering = true)
+        assertNull(runBlocking { client.awaitUserMessageAck(sent.pendingAck, timeoutMs = 3_000) })
+        val id = host.receivedActions("chat/pendingMessageSet").single()["id"]!!.jsonPrimitive.content
+        val handedOff = mutableListOf<String>()
+        client.onPendingMessageHandedOff = { handedOff += it }
+        host.rejectActionTypes += "chat/pendingMessageRemoved"
+        host.rejectionReason = "the pending message was already handed to the runtime and cannot be changed or removed"
+        assertTrue(client.cancelPendingMessage(id, kind = "steering"))
+        val s = awaitState("marked handed off") { st -> st.pendingMessages.any { it.id == id && it.handedOff } }
+        assertNull("no raw host error: ${s.errorMessage}", s.errorMessage)
+        assertEquals(listOf(id), handedOff)
     }
 
     @Test

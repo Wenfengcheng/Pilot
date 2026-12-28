@@ -2033,7 +2033,9 @@ suspend fun AhpSessionClient.createAndAttachSession(
         // The host session already exists; reporting a create failure made users create duplicates.
         throw SessionCreatedAttachFailedException(sessionUri, t)
     }
-    val cleanModelId = modelId?.trim()?.takeIf { it.isNotEmpty() && !it.equals("auto", ignoreCase = true) }
+    // Auto is pinned as well: a first message without a model runs the host CLI's default model, and a host started
+    // with a providers.json model (`--model M365/...`) cannot serve it to a phone-created session ("is not available").
+    val cleanModelId = modelId?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanModelId != null) {
         selectModel(cleanModelId)
     }
