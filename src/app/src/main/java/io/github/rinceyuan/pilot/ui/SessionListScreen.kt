@@ -2071,7 +2071,7 @@ private fun ParkedConnectionSettingsDialog(
 ) {
     var selLimit by remember { mutableStateOf(limit) }
     var selMinutes by remember { mutableStateOf(minutes) }
-    val limitOptions = (listOf(1, 2, 4, 8) + limit).distinct().sorted()
+    val limitOptions = (listOf(2, 4, 6, 8) + limit).distinct().sorted()
     val minuteOptions = (listOf(5, 15, 30, 60) + minutes).distinct().sorted()
     AlertDialog(
         onDismissRequest = onDismiss,

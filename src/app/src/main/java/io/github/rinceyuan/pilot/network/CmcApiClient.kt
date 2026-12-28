@@ -255,14 +255,14 @@ class CmcApiClient(
         return ids
     }
 
-    suspend fun pinTask(token: String, taskId: String) {
+    suspend fun pinTask(token: String, taskId: String): String {
         val encodedId = Uri.encode(taskId)
         val req = Request.Builder()
             .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/pin")
             .githubHeaders(token)
             .put(emptyJsonBody)
             .build()
-        executeJson(req)
+        return executeJson(req)
     }
 
     suspend fun unpinTask(token: String, taskId: String) {

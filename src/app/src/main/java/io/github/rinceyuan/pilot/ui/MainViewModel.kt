@@ -1677,6 +1677,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val pins = pendingPinChanges.entries.fold(fetchedPins) { acc, (taskId, change) ->
                     if (change.pinned) acc + taskId else acc - taskId
                 }
+                val prevPins = _uiState.value.pinnedTaskIds
+                if (pins != prevPins) {
+                    // Device: a pin confirmed by the server vanished again on the next refresh; record why.
+                    val dropped = (prevPins - pins).map { id ->
+                        "${id.take(8)}(active=${activeTasks?.activeTaskIds?.contains(id)})"
+                    }
+                    diagnosticsLog.record(
+                        "Pins",
+                        "refresh server=${fetchedPins.map { it.take(8) }} overlay=${pendingPinChanges.keys.map { it.take(8) }} " +
+                            "added=${(pins - prevPins).map { it.take(8) }} dropped=$dropped"
+                    )
+                }
                 val login = tokenStore.login.orEmpty().ifBlank {
                     runCatching { api.getCurrentUser(token).login }.getOrDefault("")
                 }
@@ -3839,7 +3851,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingPinChanges[taskId] = pinChange
         viewModelScope.launch {
             try {
-                if (wasPinned) api.unpinTask(token, taskId) else api.pinTask(token, taskId)
+                if (wasPinned) {
+                    api.unpinTask(token, taskId)
+                } else {
+                    val resp = api.pinTask(token, taskId)
+                    diagnosticsLog.record("Pins", "pin task=$taskId session=${session.id.take(8)} resp=${resp.take(160)}")
+                }
                 // Keep overlaying until a refresh that started after this point has replaced the pin list.
                 pinChange.confirmedAtMs = System.currentTimeMillis()
                 _uiState.update { it.copy(toastMessage = if (wasPinned) "已取消置顶" else "已置顶该会话") }
