@@ -508,6 +508,25 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun sessionListIsOrderedByRecentActivity() {
+        fun s(id: String, updated: String?, created: String? = null) =
+            SessionSummary(id = id, state = "idle", lastUpdatedAt = updated, createdAt = created)
+        // Host sessions missing from the cloud page used to come first as a block, however old.
+        val merged = listOf(
+            s("hostOnlyOld", "2026-12-26T07:52:00Z"),
+            s("noTime", null),
+            s("cloudNew", "2026-12-28T13:43:13.021319217Z"),
+            s("createdOnly", null, "2026-12-28T10:00:00Z"),
+            s("tieA", "2026-12-28T12:00:00Z"),
+            s("tieB", "2026-12-28T12:00:00Z")
+        )
+        assertEquals(
+            listOf("cloudNew", "tieA", "tieB", "createdOnly", "hostOnlyOld", "noTime"),
+            io.github.rinceyuan.pilot.ui.sortByRecentActivity(merged).map { it.id }
+        )
+    }
+
+    @Test
     fun pcNotOpenSessionsSortAfterLiveBeforeOffline() {
         fun s(id: String, env: String) = SessionSummary(id = id, state = "idle", environmentId = env, ahpResourceUri = "ahp-session:/$id")
         val ordered = io.github.rinceyuan.pilot.ui.orderLiveSessionsFirst(

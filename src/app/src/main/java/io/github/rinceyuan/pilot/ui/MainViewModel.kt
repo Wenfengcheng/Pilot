@@ -854,7 +854,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val nowMs = System.currentTimeMillis()
                 _uiState.update { st ->
-                    val updated = patch(st.sessions)
+                    val updated = sortByRecentActivity(patch(st.sessions))
                     latestSessions = updated
                     latestEnvs = st.environments
                     st.copy(sessions = updated)
@@ -1538,7 +1538,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .values
             .map { copies -> copies.maxByOrNull { it.lastUpdatedAt.orEmpty() } ?: copies.first() }
         val uniqueCloud = cloudSessions.distinctBy { it.id }
-        if (cachedHostList.isEmpty()) return uniqueCloud
+        if (cachedHostList.isEmpty()) return sortByRecentActivity(uniqueCloud)
         val existingById = uniqueCloud.associateBy { it.id }
         val missingFromCloud = cachedHostList.filter { it.id !in existingById }
         val merged = missingFromCloud + uniqueCloud.map { cur ->
@@ -1566,7 +1566,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } else cur
         }
-        return enrichSessionTitles(merged.distinctBy { it.id }, liveTitleCache)
+        // Host sessions the cloud page lacks (host-only, or too old for its first page) used to be prepended as a
+        // block, so sessions idle for days sat above ones active a minute ago.
+        return sortByRecentActivity(enrichSessionTitles(merged.distinctBy { it.id }, liveTitleCache))
     }
 
     private suspend fun hydrateHostSessionsFromCloud(
@@ -4591,6 +4593,12 @@ internal fun isSessionLocallyRemoved(session: SessionSummary, removedKeys: Set<S
     val taskId = session.taskId?.takeIf { it.isNotBlank() }
     return session.id in removedKeys || (taskId != null && taskId in removedKeys)
 }
+
+/** Newest activity first (last update, else creation; unknown last). Stable, so ties keep their order. */
+internal fun sortByRecentActivity(sessions: List<SessionSummary>): List<SessionSummary> =
+    sessions.sortedByDescending { s ->
+        (parseIsoInstantOrNull(s.lastUpdatedAt) ?: parseIsoInstantOrNull(s.createdAt))?.toEpochMilli() ?: Long.MIN_VALUE
+    }
 
 internal fun filterRemovedOrArchivedSessions(
     sessions: List<SessionSummary>,
