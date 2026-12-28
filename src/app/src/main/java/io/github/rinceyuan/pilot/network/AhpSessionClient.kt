@@ -656,6 +656,12 @@ class AhpSessionClient(
 
     @Volatile var onCloudHistoryIncompleteUnmarked: ((String) -> Unit)? = null
 
+    /**
+     * Chats whose host snapshot proved too large to read on every open: the automatic gap check leaves them on the
+     * cloud path, or a tail gap would flip them between a full download and the cloud path on each attach.
+     */
+    internal val cloudGapTooLargeChatUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     internal fun unmarkCloudHistoryIncomplete(chatUri: String) {
         if (cloudHistoryIncompleteChatUris.remove(chatUri)) onCloudHistoryIncompleteUnmarked?.invoke(chatUri)
     }

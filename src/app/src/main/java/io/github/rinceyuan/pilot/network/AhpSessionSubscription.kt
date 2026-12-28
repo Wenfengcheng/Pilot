@@ -750,7 +750,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             Log.w("AhpClient", "Lightweight attach for $chatUri continues live-only without history")
         }
         // acceptEmptyHistory: chat/subscribe already failed, so falling back to it again would loop.
-        if (!isConfirmedOversized && !acceptEmptyHistory && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
+        if (!isConfirmedOversized && !acceptEmptyHistory && chatUri !in cloudGapTooLargeChatUris && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
             // Device: a NAS session resumed by the CLI never exported its last two turns to the cloud; the phone
             // showed the chat without them even after a reload. The host snapshot has them.
             Log.w("AhpClient", "Cloud history for $chatUri ends before the host's last turn; using chat/subscribe")
@@ -866,7 +866,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 try {
                     val historicalTurns = historyDeferred.awaitHistory()
                     if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
-                    if (!isConfirmedOversized && !acceptEmptyHistory && cloudHistoryMissesHostTurns(historicalTurns, hostChatModifiedAt)) {
+                    if (!isConfirmedOversized && !acceptEmptyHistory && chatUri !in cloudGapTooLargeChatUris && cloudHistoryMissesHostTurns(historicalTurns, hostChatModifiedAt)) {
                         markCloudHistoryIncomplete(chatUri)
                         clearSnapshotBypassMarks(chatUri)
                         onCloudHistoryIncomplete?.invoke(chatUri)
@@ -1682,6 +1682,7 @@ suspend fun AhpSessionClient.attachToSession(
                 // Too large to download on every open: accept the cloud history's gap (a manual reload still
                 // reads the host) rather than pull ~10 MB+ each time.
                 unmarkCloudHistoryIncomplete(chatUri)
+                cloudGapTooLargeChatUris += chatUri
             }
             if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS && chatUri !in historyUnavailableChatUris) {
                 // The host ignored view.turns and sent the whole transcript (compaction shrinks context
