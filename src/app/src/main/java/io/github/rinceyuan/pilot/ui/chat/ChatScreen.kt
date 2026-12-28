@@ -201,6 +201,7 @@ fun ChatScreen(
     onRetryTurnWithModel: (String, String) -> Unit = { _, _ -> },
     onToggleApproveAll: () -> Unit = {},
     onCancelPendingMessage: (String, String) -> Unit,
+    onWithdrawPendingMessage: (String, String) -> Unit = { _, _ -> },
     onReorderQueuedMessages: (List<String>) -> Unit,
     onConfirmToolCall: (String, String, Boolean, String?, String?, String?) -> Unit,
     onConfirmToolCallResult: (String, String, Boolean) -> Unit,
@@ -252,6 +253,24 @@ fun ChatScreen(
     var showChangesetSheet by remember(sheetSessionKey) { mutableStateOf(false) }
     var showDisposeConfirm by remember(sheetSessionKey) { mutableStateOf(false) }
     var showRestartHostConfirm by remember(sheetSessionKey) { mutableStateOf(false) }
+    // A turn whose reply is written out but stays open while background work runs: the CLI waits for that work
+    // (an attached async shell) before ending it. 15 s of quiet keeps a pause between two steps from flashing it.
+    val runningBackgroundWork = liveState.runningBackgroundWork
+    val activeTurnForWait = liveState.turns.lastOrNull { it.isActive }
+    val waitCandidate = activeTurnForWait != null && runningBackgroundWork.isNotEmpty() &&
+        AhpParser.isReplyFinished(activeTurnForWait)
+    val waitPartKey = activeTurnForWait?.parts?.lastOrNull()
+    var waitSettled by remember(activeTurnForWait?.id, waitPartKey, waitCandidate) { mutableStateOf(false) }
+    if (waitCandidate) {
+        LaunchedEffect(activeTurnForWait?.id, waitPartKey) {
+            kotlinx.coroutines.delay(15_000L)
+            waitSettled = true
+        }
+    }
+    val waitingOnBackgroundLabel: String? = if (waitCandidate && waitSettled) {
+        val first = runningBackgroundWork.first().label.replace('\n', ' ').take(48)
+        if (runningBackgroundWork.size > 1) "$first 等 ${runningBackgroundWork.size} 个" else first
+    } else null
     var showQuickPhrasesDialog by remember { mutableStateOf(false) }
     var showSessionSwitcherSheet by remember { mutableStateOf(false) }
     var sendAsSteering by remember(steerByDefault) { mutableStateOf(steerByDefault) }
@@ -621,7 +640,11 @@ fun ChatScreen(
                 s.id != currentSessionId && s.environmentId == currentEnvId && s.state == "in_progress"
             }
         } else 0
-        val impactNote = if (otherActiveOnSameHost > 0) {
+        val backgroundNote = if (runningBackgroundWork.isNotEmpty()) {
+            "⚠ 本会话还有 ${runningBackgroundWork.size} 个后台任务在运行（${runningBackgroundWork.first().label.take(40)}），" +
+                "重启会结束它们。若只是在等它完成，不需要重启。\n\n"
+        } else ""
+        val impactNote = backgroundNote + if (otherActiveOnSameHost > 0) {
             "⚠ 注意：「$hostLabel」上当前还有 $otherActiveOnSameHost 个其他运行中的会话，重启会中断它们正在生成的轮次（不丢历史，不影响其他宿主机）。"
         } else {
             "当前未检测到「$hostLabel」上有其他正在运行的会话。重启不影响其他宿主机，也不丢历史。"
@@ -1053,7 +1076,11 @@ fun ChatScreen(
                             pendingMessages = liveState.pendingMessages,
                             isLandscape = isLandscape,
                             onCancelPending = onCancelPendingMessage,
-                            onReorderQueued = onReorderQueuedMessages
+                            onReorderQueued = onReorderQueuedMessages,
+                            steeringBlockedNote = waitingOnBackgroundLabel?.let {
+                                "插队消息要等后台任务「$it」结束后才会被读取（宿主不允许重新连接后的手机唤醒这一轮），点 ✕ 可撤回到输入框"
+                            },
+                            onWithdrawPending = onWithdrawPendingMessage
                         )
                     }
 
@@ -2091,6 +2118,7 @@ fun ChatScreen(
                                 onResumeTurn = { onResumeTurn(turn.id) },
                                 isStuck = turn.isActive && turn.id == liveState.stuckTurnId,
                                 isUnrecoverableStuck = turn.isActive && turn.id == liveState.unrecoverableStuckTurnId,
+                                waitingOnBackground = waitingOnBackgroundLabel?.takeIf { turn.id == activeTurnForWait?.id },
                                 onEndStuckTurn = hapticCancelTurn,
                                 onRestartHost = { showRestartHostConfirm = true },
                                 onHandoffStuckSession = onHandoffStuckSession,

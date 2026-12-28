@@ -507,11 +507,27 @@ internal fun PendingMessagesStrip(
     pendingMessages: List<PendingChatMessage>,
     isLandscape: Boolean,
     onCancelPending: (String, String) -> Unit,
-    onReorderQueued: (List<String>) -> Unit
+    onReorderQueued: (List<String>) -> Unit,
+    /** Set while the turn waits on background work: the host will not read steering until that work ends. */
+    steeringBlockedNote: String? = null,
+    onWithdrawPending: ((String, String) -> Unit)? = null
 ) {
     val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     val queuedIds = remember(pendingMessages) {
         pendingMessages.filter { it.kind != "steering" }.map { it.id }
+    }
+    val steeringBlocked = steeringBlockedNote != null && pendingMessages.any { it.kind == "steering" }
+    if (steeringBlocked) {
+        Text(
+            text = steeringBlockedNote.orEmpty(),
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            color = GhColors.Yellow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isLandscape) Modifier.windowInsetsPadding(horizontalCutout) else Modifier)
+                .padding(start = if (isLandscape) 8.dp else 12.dp, end = 12.dp, top = 2.dp)
+        )
     }
     Row(
         modifier = Modifier
@@ -600,12 +616,18 @@ internal fun PendingMessagesStrip(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .clickable { onCancelPending(pm.id, pm.kind) },
+                            .clickable {
+                                if (isSteering && steeringBlocked && onWithdrawPending != null) {
+                                    onWithdrawPending(pm.id, pm.kind)
+                                } else {
+                                    onCancelPending(pm.id, pm.kind)
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "取消排队消息",
+                            contentDescription = if (isSteering && steeringBlocked) "撤回到输入框" else "取消排队消息",
                             tint = GhColors.TextSecondary,
                             modifier = Modifier.size(14.dp)
                         )

@@ -174,6 +174,8 @@ internal fun TurnItem(
     onResumeTurn: () -> Unit = {},
     isStuck: Boolean = false,
     isUnrecoverableStuck: Boolean = false,
+    /** Label of the background work this finished-but-open turn waits on; null when it is not waiting. */
+    waitingOnBackground: String? = null,
     onEndStuckTurn: () -> Unit = {},
     onRestartHost: () -> Unit = {},
     onHandoffStuckSession: () -> Unit = {},
@@ -317,7 +319,10 @@ internal fun TurnItem(
                 emptyLongAfterStart = true
             }
         }
-        val showStuck = canShowStuckHint && (isUnrecoverableStuck || isStuck || (finishedButHeld && heldLongAfterFinish) || emptyLongAfterStart)
+        // A turn waiting on its own background work is not stuck; ending it or restarting the host would not help
+        // (the CLI ignores the cancel) and a restart would kill that work.
+        val showStuck = canShowStuckHint && waitingOnBackground == null &&
+            (isUnrecoverableStuck || isStuck || (finishedButHeld && heldLongAfterFinish) || emptyLongAfterStart)
         if (turn.isActive) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -330,9 +335,23 @@ internal fun TurnItem(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (isCompacting) "正在压缩对话历史..." else "Copilot 正在执行...",
+                    text = when {
+                        isCompacting -> "正在压缩对话历史..."
+                        waitingOnBackground != null -> "等待后台任务结束：$waitingOnBackground"
+                        else -> "Copilot 正在执行..."
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isCompacting) GhColors.Yellow else GhColors.Primary
+                    color = if (isCompacting) GhColors.Yellow else GhColors.Primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (waitingOnBackground != null) {
+                Text(
+                    text = "回复已完成，这一轮要等后台任务结束才会收尾（任务完成后 Copilot 会收到通知继续）。期间宿主可能不会读取插队消息。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GhColors.TextSecondary,
+                    modifier = Modifier.padding(start = 26.dp, top = 2.dp)
                 )
             }
             if (showStuck) {

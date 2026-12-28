@@ -223,7 +223,10 @@ data class LiveSessionState(
             inputNeededAlerts.any { !it.kind.contains("approval", ignoreCase = true) && !it.kind.contains("tool", ignoreCase = true) }
 
     val totalBackgroundTasksCount: Int
-        get() = maxOf(backgroundWork.count { it.status == "running" || it.status == "in_progress" }, backgroundTaskHintCount)
+        get() = maxOf(runningBackgroundWork.size, backgroundTaskHintCount)
+
+    val runningBackgroundWork: List<io.github.rinceyuan.pilot.data.BackgroundWorkItem>
+        get() = backgroundWork.filter { it.status == "running" || it.status == "in_progress" }
 
     val isApproveAllEnabled: Boolean
         get() {

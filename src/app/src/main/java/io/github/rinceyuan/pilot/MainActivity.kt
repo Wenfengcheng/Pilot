@@ -236,6 +236,7 @@ class MainActivity : ComponentActivity() {
                             onRetryTurnWithModel = vm::retryTurnWithModel,
                             onToggleApproveAll = vm::toggleApproveAll,
                             onCancelPendingMessage = vm::cancelPendingMessage,
+                            onWithdrawPendingMessage = vm::withdrawPendingMessageToDraft,
                             onReorderQueuedMessages = vm::reorderQueuedMessages,
                             onConfirmToolCall = vm::confirmToolCall,
                             onConfirmToolCallResult = vm::confirmToolCallResult,

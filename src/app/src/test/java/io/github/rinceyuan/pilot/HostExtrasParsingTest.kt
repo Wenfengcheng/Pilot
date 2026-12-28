@@ -23,6 +23,52 @@ import org.junit.Test
 
 class HostExtrasParsingTest {
 
+    @Test
+    fun mergeHostSessionState_laterHostReadingBeatsCloudIdle_laterCloudUpdateStillWins() {
+        val merge = { c: String, at: String?, h: String, seen: Long? -> io.github.rinceyuan.pilot.ui.mergeHostSessionState(c, at, h, seen) }
+        val hostReadAt = java.time.Instant.parse("2026-12-28T00:11:37Z").toEpochMilli()
+        // Device: cloud flipped to idle when the reply ended (22:33), host still runs the turn when read at 00:11.
+        assertEquals("in_progress", merge("idle", "2026-12-27T22:33:14.753392578Z", "in_progress", hostReadAt))
+        // A cloud update after our host reading (e.g. the turn really ended) is newer.
+        assertEquals("idle", merge("idle", "2026-12-28T00:12:00Z", "in_progress", hostReadAt))
+        // No host reading time yet: keep the cloud state.
+        assertEquals("idle", merge("idle", "2026-12-27T22:33:14Z", "in_progress", null))
+        // Cloud-only task states defer to the host as before.
+        assertEquals("in_progress", merge("queued", "2026-12-28T00:12:00Z", "in_progress", hostReadAt))
+    }
+
+    @Test
+    fun replyFinished_onlyWhenLastPartIsTextAndNoToolIsUnsettled() {
+        fun tool(status: io.github.rinceyuan.pilot.data.ToolCallStatus) =
+            io.github.rinceyuan.pilot.data.ChatPart.ToolCall(id = "t", toolName = "powershell", displayName = "Run", status = status)
+        val text = io.github.rinceyuan.pilot.data.ChatPart.Markdown(id = "m", content = "已启动，后台运行中")
+        fun turn(vararg parts: io.github.rinceyuan.pilot.data.ChatPart) =
+            io.github.rinceyuan.pilot.data.ChatTurn(id = "x", isActive = true, parts = parts.toList())
+
+        assertTrue(AhpParser.isReplyFinished(turn(tool(io.github.rinceyuan.pilot.data.ToolCallStatus.COMPLETED), text)))
+        assertFalse(AhpParser.isReplyFinished(turn(text, tool(io.github.rinceyuan.pilot.data.ToolCallStatus.COMPLETED))))
+        assertFalse(AhpParser.isReplyFinished(turn(tool(io.github.rinceyuan.pilot.data.ToolCallStatus.RUNNING), text)))
+        assertFalse(AhpParser.isReplyFinished(turn(tool(io.github.rinceyuan.pilot.data.ToolCallStatus.PENDING_CONFIRMATION), text)))
+        assertFalse(AhpParser.isReplyFinished(turn(io.github.rinceyuan.pilot.data.ChatPart.Markdown(id = "m", content = " "))))
+        assertFalse(AhpParser.isReplyFinished(turn()))
+    }
+
+    @Test
+    fun hostListSessions_countsRunningChatAsInProgressWhenSessionBitSaysIdle() {
+        // Device data: a turn waiting on an attached background shell reported session status 33 (idle|read)
+        // while its chat stayed 8 (in progress).
+        val res = Json.parseToJsonElement(
+            """{"items":[{"resource":"ahp-session:/s1","title":"Copy","status":33,
+                "chats":[{"resource":"ahp-chat:/c1","status":8}]},
+              {"resource":"ahp-session:/s2","title":"Idle","status":33,
+                "chats":[{"resource":"ahp-chat:/c2","status":33}]}]}"""
+        ).jsonObject
+        val env = EnvironmentInfo(id = "e", name = "NAS", kind = "user-local", status = "online")
+        val sessions = AhpParser.parseHostListSessions(res, env).associateBy { it.id }
+        assertEquals("in_progress", sessions["s1"]?.state)
+        assertEquals("idle", sessions["s2"]?.state)
+    }
+
     private fun obj(json: String) = Json.parseToJsonElement(json).jsonObject
 
     @Test

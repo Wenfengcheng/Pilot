@@ -124,7 +124,49 @@ internal object DebugRpcProbe {
         val env = main.api.listEnvironments(token).firstOrNull { it.id == envId } ?: error("host $envId not found")
         val probe = AhpSessionClient(main.wsHttp, main.api, main.json)
         try {
-            probe.ensureConnected(token, env, subscribeRoot = false)
+            val reconnectAs = req["reconnectAs"] as? kotlinx.serialization.json.JsonObject
+            if (reconnectAs != null) {
+                // Resume an earlier client's identity (AWPS reconnect + AHP reconnect + re-authenticate), as the
+                // main client's fast reconnect does: `{"clientId":..,"seq":..,"subscriptions":[..]}`.
+                val prevId = (reconnectAs["clientId"] as kotlinx.serialization.json.JsonPrimitive).content
+                val seq = (reconnectAs["seq"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                val conn = probe.api.reconnectEnvironment(token, env.id, prevId)
+                probe.openSocketAndJoinGroups(conn)
+                val result = probe.rpcCall(
+                    "reconnect",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("channel", kotlinx.serialization.json.JsonPrimitive("ahp-root://"))
+                        put("clientId", kotlinx.serialization.json.JsonPrimitive(conn.clientId))
+                        put("lastSeenServerSeq", kotlinx.serialization.json.JsonPrimitive(seq))
+                        put("subscriptions", reconnectAs["subscriptions"] ?: kotlinx.serialization.json.JsonArray(emptyList()))
+                    },
+                    timeoutMs = timeoutMs
+                ).jsonObject
+                Log.i(TAG, "<< reconnectAs $prevId -> ${conn.clientId} type=${result["type"]} keys=${result.keys}")
+                val challenge = ((result["_meta"] as? kotlinx.serialization.json.JsonObject)?.get("copilot.authChallenge")
+                    as? kotlinx.serialization.json.JsonObject)?.get("challenge")
+                    ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                val key = env.findAuthHpkeKey()
+                if (challenge != null && key != null) {
+                    val sealed = io.github.rinceyuan.pilot.crypto.HpkeSealer.sealAuthToken(
+                        keyId = key.keyId, publicKeyBase64Url = key.publicKey, challenge = challenge, oauthToken = token
+                    )
+                    probe.rpcCall(
+                        "authenticate",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("channel", kotlinx.serialization.json.JsonPrimitive("ahp-root://"))
+                            put("resource", kotlinx.serialization.json.JsonPrimitive("https://api.github.com"))
+                            put("token", kotlinx.serialization.json.JsonPrimitive(sealed))
+                        },
+                        timeoutMs = timeoutMs
+                    )
+                    Log.i(TAG, "<< reconnectAs re-authenticated")
+                } else {
+                    Log.w(TAG, "<< reconnectAs: no auth challenge in reconnect result")
+                }
+            } else {
+                probe.ensureConnected(token, env, subscribeRoot = false)
+            }
             val calls = (req["calls"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
             if (calls != null) {
                 calls.forEachIndexed { i, call ->

@@ -617,6 +617,27 @@ object AhpParser {
 
     const val EMPTY_TURN_ABANDONED_MS = 2 * 60_000L
 
+    /**
+     * The turn's reply is written out: its last part is non-blank text and no tool call still runs or waits on the
+     * user. An active turn in this shape is not generating; with attached background work running, the CLI keeps
+     * it open until that work ends (device log: a robocopy started with an attached async shell held the turn for
+     * hours).
+     */
+    fun isReplyFinished(turn: ChatTurn): Boolean {
+        val last = turn.parts.lastOrNull() as? io.github.rinceyuan.pilot.data.ChatPart.Markdown ?: return false
+        if (last.content.isBlank()) return false
+        return turn.parts.none { p ->
+            p is io.github.rinceyuan.pilot.data.ChatPart.ToolCall && p.status in UNSETTLED_TOOL_STATUSES
+        }
+    }
+
+    private val UNSETTLED_TOOL_STATUSES = setOf(
+        io.github.rinceyuan.pilot.data.ToolCallStatus.RUNNING,
+        io.github.rinceyuan.pilot.data.ToolCallStatus.PENDING_CONFIRMATION,
+        io.github.rinceyuan.pilot.data.ToolCallStatus.PENDING_RESULT_CONFIRMATION,
+        io.github.rinceyuan.pilot.data.ToolCallStatus.AUTH_REQUIRED
+    )
+
     /** Builds a clear continuation title on the same host (avoiding repeated "(续)" suffixes). */
     fun buildHandoffSessionTitle(sourceTitle: String): String {
         val base = sourceTitle.trim()
@@ -877,7 +898,12 @@ object AhpParser {
             val statusInt = obj["status"]?.primOrNull?.intOrNull
             // Archived on the host (e.g. from the PC): not part of the live list.
             if (statusInt != null && (statusInt and 64) != 0) return@mapNotNull null
-            val stateStr = if (statusInt != null && (statusInt and 8) != 0) "in_progress" else "idle"
+            // The session-level bit flips back to idle while a chat still runs (a turn waiting on an attached
+            // background shell: session 33, chat 8), so a running chat also counts.
+            val chatRunning = (obj["chats"] as? JsonArray)?.any { c ->
+                ((c as? JsonObject)?.get("status")?.primOrNull?.intOrNull ?: 0) and 8 != 0
+            } == true
+            val stateStr = if ((statusInt != null && (statusInt and 8) != 0) || chatRunning) "in_progress" else "idle"
             val modifiedAt = obj["modifiedAt"]?.primOrNull?.contentOrNull
             val createdAt = obj["createdAt"]?.primOrNull?.contentOrNull
             val rawWorkingDir = listOf(

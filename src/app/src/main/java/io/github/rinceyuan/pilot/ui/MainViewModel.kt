@@ -405,6 +405,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val liveTitleCache = mutableMapOf<String, String>()
     private val discoveredHostSessions = mutableMapOf<String, List<SessionSummary>>()
+    /** When each host's session list was last read (phone clock), to weigh it against cloud updates. */
+    private val hostListFetchedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val hydratedCloudSessionCache = mutableMapOf<String, SessionSummary>()
     private val hydratedCloudLookupAtMs = mutableMapOf<String, Long>()
     private var lastCloudSessions: List<SessionSummary> = emptyList()
@@ -499,6 +501,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         io.github.rinceyuan.pilot.data.DebugLogRecorder.startIfDebug(application)
+        // The chat snapshot does not carry running background shells, so a turn the CLI holds open for one looked
+        // like it was still generating. Read them once per attach; live backgroundWork actions keep them current.
+        viewModelScope.launch {
+            liveState.map { it.phase to it.sessionUri }.distinctUntilChanged().collectLatest { (phase, uri) ->
+                if (phase == ConnectionPhase.CONNECTED && uri != null) {
+                    runCatchingActive { ahpClient.fetchBackgroundAndAutopilotStatus() }
+                }
+            }
+        }
         ahpClient.snapshotDiskCache = io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache.create(application)
         // Connection diagnostics: record every phase / error / history-state transition and every toast,
         // so a reported "it showed an error" can be traced afterwards.
@@ -1436,10 +1447,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val merged = missingFromCloud + uniqueCloud.map { cur ->
             val live = cachedHostList.firstOrNull { it.id == cur.id }
             if (live != null) {
-                val nextState = if (cur.state != "in_progress" && cur.state != "idle") live.state else cur.state
+                // The cloud flips a host session to idle when the agent's reply ends, even while the CLI keeps the
+                // turn open for attached background work (device: cloud idle at 22:33 while the host listed the
+                // turn as running hours later). The host's modifiedAt is the turn start, so compare the cloud update
+                // with when we read the host list: a later host reading wins, a later cloud update still wins.
+                val nextState = mergeHostSessionState(
+                    cloudState = cur.state,
+                    cloudUpdatedAt = cur.lastUpdatedAt,
+                    hostState = live.state,
+                    hostSeenAtMs = live.environmentId?.let { hostListFetchedAtMs[it] }
+                )
                 cur.copy(
                     name = resolveBestSessionTitle(cur.name, live.name),
                     state = nextState,
+                    lastUpdatedAt = listOfNotNull(cur.lastUpdatedAt, live.lastUpdatedAt)
+                        .maxByOrNull { io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(it)?.toEpochMilli() ?: 0L }
+                        ?: cur.lastUpdatedAt,
                     environmentId = cur.environmentId ?: live.environmentId,
                     ahpResourceUri = cur.ahpResourceUri ?: live.ahpResourceUri,
                     workingDirectory = cur.workingDirectory ?: live.workingDirectory
@@ -1582,6 +1605,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 lastCloudSessions = normalizedSessions
                 discoveredHostSessions.keys.retainAll(onlineHostIds)
+                hostListFetchedAtMs.keys.retainAll(onlineHostIds)
                 val mergedInitial = mergeSessionsWithHostCache(normalizedSessions, onlineHostIds)
                 tokenStore.saveDashboardSnapshot(envs, mergedInitial, pins)
                 _uiState.update { st ->
@@ -1695,6 +1719,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id])
                             }
                             discoveredHostSessions[host.id] = hydratedInitially
+                            hostListFetchedAtMs[host.id] = System.currentTimeMillis()
                             val discoveredDirs = hydratedInitially.mapNotNull { it.workingDirectory }
                             val updatedRecentDirs = if (discoveredDirs.isNotEmpty()) {
                                 tokenStore.recordRecentDirectories(host.id, discoveredDirs)
@@ -2257,6 +2282,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val live = liveState.value
         val turnId = live.activeTurnId
         val chatUri = live.chatUri
+        val waitingOn = live.turns.firstOrNull { it.id == turnId }
+            ?.takeIf { AhpParser.isReplyFinished(it) }
+            ?.let { live.runningBackgroundWork.firstOrNull() }
+        if (waitingOn != null) {
+            // Verified on a test host: the CLI ignores chat/turnCancelled while the turn waits on attached
+            // background work, and the old "no answer" fallback then claimed the turn had ended.
+            _uiState.update {
+                it.copy(
+                    toastMessage = "这一轮在等后台任务「${waitingOn.label.take(40)}」结束，宿主不会响应停止。" +
+                        "任务结束后会自动收尾；要提前结束，请在会话面板的「后台任务」里停止该任务"
+                )
+            }
+            return
+        }
         val sent = runCatching { ahpClient.cancelActiveTurn() }.getOrDefault(false)
         _uiState.update {
             // Copilot CLI only stops the turn once the running tool call returns (a long build can take minutes).
@@ -3522,6 +3561,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.dismissSteeringConsumedNotice()
     }
 
+    /** Takes a pending message back into the composer (e.g. a steering message the host will not read yet). */
+    fun withdrawPendingMessageToDraft(id: String, kind: String) {
+        val msg = liveState.value.pendingMessages.firstOrNull { it.id == id } ?: return
+        cancelPendingMessage(id, kind)
+        val key = _uiState.value.activeSessionSummary?.id
+            ?: liveState.value.sessionUri?.removePrefix("ahp-session:/")
+            ?: return
+        _uiState.update { st ->
+            val existing = st.draftFor(key)
+            st.copy(
+                draftMessages = st.draftMessages + (key to if (existing.isBlank()) msg.text else "$existing\n${msg.text}"),
+                toastMessage = "已撤回到输入框"
+            )
+        }
+    }
+
     fun cancelPendingMessage(id: String, kind: String = "queued") {
         userCancelledPendingIds += id
         val ok = runCatching { ahpClient.cancelPendingMessage(id, kind) }.getOrDefault(false)
@@ -4455,4 +4510,16 @@ internal fun applyCompletionInsert(
     val lastWhitespace = input.indexOfLast { it.isWhitespace() }
     val prefix = if (lastWhitespace < 0) "" else input.substring(0, lastWhitespace + 1)
     return "$prefix$insertText$suffix"
+}
+
+/**
+ * State of a session listed by both the cloud and its host. The cloud wins for its own task states and for updates
+ * newer than our last read of the host list; a later host reading wins (the cloud reports idle when the agent's
+ * reply ends while the CLI may keep the turn open for attached background work).
+ */
+internal fun mergeHostSessionState(cloudState: String, cloudUpdatedAt: String?, hostState: String, hostSeenAtMs: Long?): String {
+    if (cloudState != "in_progress" && cloudState != "idle") return hostState
+    val cloudAtMs = io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(cloudUpdatedAt)?.toEpochMilli()
+    val hostIsNewer = hostSeenAtMs != null && (cloudAtMs == null || hostSeenAtMs > cloudAtMs)
+    return if (hostIsNewer) hostState else cloudState
 }
