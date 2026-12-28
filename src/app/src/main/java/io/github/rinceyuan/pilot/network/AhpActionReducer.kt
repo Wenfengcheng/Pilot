@@ -807,6 +807,40 @@ private fun insertTurnsByStartTime(turns: List<ChatTurn>, extra: List<ChatTurn>)
     return result
 }
 
+/**
+ * Replaces cloud turns with the live turn they duplicate. Cloud history names turns after event ids, while the
+ * host names terminal-started turns `copilot-turn-*` (and a cached snapshot may predate the client-id mapping), so
+ * an id-only merge kept such turns twice and put the stale copy last (device: the chat's newest turn flipped to
+ * an older one seconds after re-attaching). A match is the same user text started within [TURN_ALIGN_SLACK_MS].
+ */
+private fun alignHistoricalTurnIds(hist: List<ChatTurn>, live: List<ChatTurn>): List<ChatTurn> {
+    val histIds = hist.mapTo(HashSet()) { it.id }
+    val liveIds = live.mapTo(HashSet()) { it.id }
+    val candidates = live.filterTo(ArrayList()) { it.id !in histIds && it.startedAt?.let(::parseTurnInstant) != null }
+    if (candidates.isEmpty()) return hist
+    return hist.map { h ->
+        if (h.id in liveIds) return@map h
+        val at = h.startedAt?.let(::parseTurnInstant) ?: return@map h
+        val match = candidates.firstOrNull { l ->
+            sameUserText(l.userText, h.userText) &&
+                kotlin.math.abs(java.time.Duration.between(parseTurnInstant(l.startedAt!!)!!, at).toMillis()) <= TURN_ALIGN_SLACK_MS
+        } ?: return@map h
+        candidates.remove(match)
+        // The live copy wins whole: part ids differ between the two sources too, so mixing them duplicated parts.
+        match.copy(userText = longer(match.userText, h.userText))
+    }
+}
+
+private const val TURN_ALIGN_SLACK_MS = 120_000L
+
+private fun sameUserText(a: String, b: String): Boolean {
+    val x = a.trim()
+    val y = b.trim()
+    if (x == y) return true
+    // One side may be a shortened preview of the other.
+    return minOf(x.length, y.length) >= 100 && (x.startsWith(y) || y.startsWith(x))
+}
+
 /** Cache previews only ever shorten text, so the longer copy of a field is the complete one. */
 private fun longer(live: String, hist: String): String = if (hist.length > live.length) hist else live
 
@@ -822,7 +856,7 @@ fun AhpParser.mergeDeltaBypassTurns(
     // parts. Per part the richer copy wins (cached turns may be shrunk previews, cloud copies may be stale).
     val liveById = currentStateTurns.associateBy { it.id }
     @Suppress("NAME_SHADOWING")
-    val historicalTurns = historicalTurns.map { hist ->
+    val historicalTurns = alignHistoricalTurnIds(historicalTurns, currentStateTurns).map { hist ->
         val live = liveById[hist.id] ?: return@map hist
         val livePartsById = live.parts.associateBy { it.id }
         val histPartIds = hist.parts.mapTo(HashSet()) { it.id }

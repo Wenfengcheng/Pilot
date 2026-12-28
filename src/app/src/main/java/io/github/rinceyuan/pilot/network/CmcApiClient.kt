@@ -277,7 +277,12 @@ class CmcApiClient(
             .githubHeaders(token)
             .post(emptyJsonBody)
             .build()
-        executeJson(req)
+        try {
+            executeJson(req)
+        } catch (e: IllegalStateException) {
+            // Archiving the host session already archives its cloud task, so the follow-up call gets 409.
+            if (e.message?.contains("task_already_archived") != true) throw e
+        }
     }
 
     suspend fun unarchiveTask(token: String, taskId: String) {
@@ -593,6 +598,7 @@ class CmcApiClient(
         var currentTurn: ChatTurn? = null
         var partCounter = 0
         var activeModelId: String? = null
+        val seenClientTurnIds = HashSet<String>()
 
         fun pushTurn(turn: ChatTurn) {
             if (turns.size >= maxTurns) turns.removeFirst()
@@ -623,6 +629,8 @@ class CmcApiClient(
                     var eventModel: String? = null
                     var selectedModel: String? = null
                     var newModel: String? = null
+                    var clientTurnId: String? = null
+                    var delivery: String? = null
 
                     jr.beginObject()
                     while (jr.hasNext()) {
@@ -650,6 +658,8 @@ class CmcApiClient(
                                             "selectedModel" -> selectedModel = nextStringOrNull(jr)?.trim()?.ifBlank { null }
                                             "newModel" -> newModel = nextStringOrNull(jr)?.trim()?.ifBlank { null }
                                             "toolCallId" -> toolCallId = nextStringOrNull(jr)
+                                            "clientTurnId" -> clientTurnId = nextStringOrNull(jr)?.trim()?.ifBlank { null }
+                                            "delivery" -> delivery = if (jr.peek() == JsonToken.STRING) jr.nextString() else { jr.skipValue(); null }
                                             "toolName" -> toolName = nextStringOrNull(jr)
                                             "success" -> {
                                                 if (jr.peek() == JsonToken.BOOLEAN) toolSuccess = jr.nextBoolean()
@@ -695,8 +705,14 @@ class CmcApiClient(
                         }
                         "user.message" -> {
                             currentTurn?.let(::pushTurn)
+                            // The host names a turn a client started after that client's turn id, so using it keeps one id
+                            // per turn across cloud history and the host snapshot. Steering and autopilot follow-ups
+                            // repeat the id of the turn they joined, and `copilot-turn-*` ids are the host's own.
+                            val hostTurnId = clientTurnId?.takeIf {
+                                delivery != "steering" && !it.startsWith("copilot-turn-") && seenClientTurnIds.add(it)
+                            }
                             currentTurn = ChatTurn(
-                                id = id,
+                                id = hostTurnId ?: id,
                                 startedAt = evTs,
                                 userText = userText.orEmpty().trim().take(8000),
                                 modelId = activeModelId

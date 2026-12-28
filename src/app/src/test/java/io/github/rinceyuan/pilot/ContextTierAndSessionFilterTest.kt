@@ -446,6 +446,28 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun backfillMergeMatchesCloudTurnsToHostTurnsWithOtherIds() {
+        fun turn(id: String, at: String, text: String) = ChatTurn(
+            id = id, startedAt = at, userText = text,
+            parts = listOf(ChatPart.Markdown(id = "$id-md", content = "a-$id"))
+        )
+        // Cloud history names turns after event ids; the host uses its own ids (terminal + phone turns).
+        val history = listOf(
+            turn("ev-0", "2026-12-28T09:00:00Z", "older"),
+            turn("ev-1", "2026-12-28T10:32:19.638Z", ""),
+            turn("ev-2", "2026-12-28T11:01:23.121Z", "还没可优化的")
+        )
+        val cached = listOf(
+            turn("copilot-turn-06b6", "2026-12-28T10:32:20.277Z", ""),
+            turn("a448663f", "2026-12-28T11:01:23.900Z", "还没可优化的"),
+            turn("05b17aad", "2026-12-28T11:06:04Z", "还没可优化的")
+        )
+        val merged = AhpParser.mergeDeltaBypassTurns(history, cached, preReconnectTurnIds = emptySet())
+        assertEquals(listOf("ev-0", "copilot-turn-06b6", "a448663f", "05b17aad"), merged.map { it.id })
+        assertEquals(listOf("a-copilot-turn-06b6"), merged[1].parts.map { (it as ChatPart.Markdown).content })
+    }
+
+    @Test
     fun replayedOlderTurnIsInsertedByStartTime() {
         fun started(id: String, at: String) = kotlinx.serialization.json.Json.parseToJsonElement(
             """{"type":"chat/turnStarted","turnId":"$id","startedAt":"$at","message":{"text":"$id"}}"""

@@ -1261,6 +1261,7 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
             if (historicalTurns.isNotEmpty()) {
                 backfilledHistoryChatUri = chatUri
             }
+            val before = _state.value.turns
             _state.update { s ->
                 if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
                     return@update s
@@ -1295,6 +1296,12 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                 )
             }
             Log.i("AhpClient", "Post-reconnect cloud history backfill completed: merged ${historicalTurns.size} turns")
+            val after = _state.value.turns
+            onDiagEvent?.invoke(
+                "ChatPerf",
+                "backfill merged chat=$chatUri hist=${historicalTurns.size} live=${before.size} -> turns=${after.size} " +
+                    "histTail=${historicalTurns.takeLast(2).map { it.id.take(13) }} liveTail=${before.takeLast(2).map { it.id.take(21) }} tail=${after.takeLast(3).map { it.id.take(21) }}"
+            )
         } finally {
             if (historyBackfillGen.get() == gen) {
                 activeHistoryBackfillJob = null
