@@ -224,7 +224,7 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                     )
                 }
             } else {
-                turns + ChatTurn(
+                val added = ChatTurn(
                     id = id,
                     startedAt = startedAt,
                     userText = text,
@@ -236,6 +236,14 @@ fun AhpParser.reduceAction(turns: List<ChatTurn>, action: JsonObject): List<Chat
                     isInternal = isInternal,
                     attachmentLabels = attachmentLabels
                 )
+                // A replay can bring back turns older than ones already shown (device: two turns the cloud history
+                // lacked arrived after a later "ping" and were listed below it); place them by start time. The
+                // minute of slack keeps phone-clock optimistic turns from being reordered by skew.
+                val addedAt = parseIsoInstantOrNull(startedAt)
+                val insertAt = if (addedAt == null) -1 else turns.indexOfFirst { t ->
+                    parseIsoInstantOrNull(t.startedAt)?.isAfter(addedAt.plusSeconds(60)) == true
+                }
+                if (insertAt >= 0) turns.toMutableList().apply { add(insertAt, added) } else turns + added
             }
         }
 

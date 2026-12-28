@@ -429,6 +429,20 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun replayedOlderTurnIsInsertedByStartTime() {
+        fun started(id: String, at: String) = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"type":"chat/turnStarted","turnId":"$id","startedAt":"$at","message":{"text":"$id"}}"""
+        ).jsonObject
+        var turns = AhpParser.reduceAction(emptyList(), started("a", "2026-12-28T01:06:52Z"))
+        turns = AhpParser.reduceAction(turns, started("ping", "2026-12-28T07:17:40Z"))
+        turns = AhpParser.reduceAction(turns, started("kernel", "2026-12-28T06:21:31Z"))
+        assertEquals(listOf("a", "kernel", "ping"), turns.map { it.id })
+        // Within the skew slack a new turn still goes last.
+        turns = AhpParser.reduceAction(turns, started("late", "2026-12-28T07:17:10Z"))
+        assertEquals("late", turns.last().id)
+    }
+
+    @Test
     fun pcNotOpenSessionsSortAfterLiveBeforeOffline() {
         fun s(id: String, env: String) = SessionSummary(id = id, state = "idle", environmentId = env, ahpResourceUri = "ahp-session:/$id")
         val ordered = io.github.rinceyuan.pilot.ui.orderLiveSessionsFirst(
