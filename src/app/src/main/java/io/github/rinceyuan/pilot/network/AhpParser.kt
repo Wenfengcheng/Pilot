@@ -904,7 +904,12 @@ object AhpParser {
                 ((c as? JsonObject)?.get("status")?.primOrNull?.intOrNull ?: 0) and 8 != 0
             } == true
             val stateStr = if ((statusInt != null && (statusInt and 8) != 0) || chatRunning) "in_progress" else "idle"
-            val modifiedAt = obj["modifiedAt"]?.primOrNull?.contentOrNull
+            // Some host sessions report a modifiedAt months ahead (PC host: 2027-03-01 for sessions last used in
+            // December). Kept, it sorted them as just-updated and made pinned prewarm treat them as always newer.
+            val modifiedAt = obj["modifiedAt"]?.primOrNull?.contentOrNull?.takeUnless { raw ->
+                val at = parseIsoInstantOrNull(raw)
+                at != null && at.isAfter(java.time.Instant.now().plus(java.time.Duration.ofMinutes(10)))
+            }
             val createdAt = obj["createdAt"]?.primOrNull?.contentOrNull
             val rawWorkingDir = listOf(
                 // CLI 1.0.129 publishes `workingDirectories: [file URI, ...]`; the first one is the primary directory

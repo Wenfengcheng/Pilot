@@ -69,6 +69,20 @@ class HostExtrasParsingTest {
         assertEquals("idle", sessions["s2"]?.state)
     }
 
+    @Test
+    fun hostListSessions_ignoresModifiedAtFarInTheFuture() {
+        val res = Json.parseToJsonElement(
+            """{"items":[{"resource":"ahp-session:/s1","title":"A","status":33,
+                "createdAt":"2026-10-29T02:12:23Z","modifiedAt":"2099-03-01T04:04:14Z"},
+              {"resource":"ahp-session:/s2","title":"B","status":33,
+                "createdAt":"2026-10-29T02:12:23Z","modifiedAt":"2026-12-28T00:30:27Z"}]}"""
+        ).jsonObject
+        val env = EnvironmentInfo(id = "e", name = "PC", kind = "user-local", status = "online")
+        val sessions = AhpParser.parseHostListSessions(res, env).associateBy { it.id }
+        assertEquals("2026-10-29T02:12:23Z", sessions["s1"]?.lastUpdatedAt)
+        assertEquals("2026-12-28T00:30:27Z", sessions["s2"]?.lastUpdatedAt)
+    }
+
     private fun obj(json: String) = Json.parseToJsonElement(json).jsonObject
 
     @Test
