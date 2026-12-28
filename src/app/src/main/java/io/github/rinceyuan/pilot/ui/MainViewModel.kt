@@ -315,30 +315,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val backgroundWaitLabel: StateFlow<String?> = ahpClient.state
-        .map { s ->
-            val turn = s.turns.lastOrNull { it.isActive }
-            val running = s.runningBackgroundWork
-            if (turn == null || running.isEmpty() || !AhpParser.isReplyFinished(turn)) {
-                null
-            } else {
-                val first = running.first().label.replace('\n', ' ').take(48)
-                val label = if (running.size > 1) "$first 等 ${running.size} 个" else first
-                val lastText = (turn.parts.last() as ChatPart.Markdown).content.length
-                BackgroundWaitCandidate(turn.id, turn.parts.size, lastText, label)
-            }
-        }
+        .map { backgroundWaitCandidate(it) }
         .distinctUntilChanged()
         .transformLatest { candidate ->
+            // Only the background-work label changed (one of two tasks ended): the turn stayed quiet, so the wait is
+            // still settled. Restarting the 15 s showed "执行中" again and re-enabled the useless stop path.
+            if (candidate != null && candidate.replyKey == settledWaitReplyKey) {
+                emit(candidate.label)
+                return@transformLatest
+            }
+            settledWaitReplyKey = null
             emit(null)
             if (candidate != null) {
                 delay(BACKGROUND_WAIT_SETTLE_MS)
+                settledWaitReplyKey = candidate.replyKey
                 emit(candidate.label)
             }
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
 
-    private data class BackgroundWaitCandidate(val turnId: String, val parts: Int, val lastTextLength: Int, val label: String)
+    @Volatile private var settledWaitReplyKey: Triple<String, Int, Int>? = null
+
+    private data class BackgroundWaitCandidate(val replyKey: Triple<String, Int, Int>, val label: String)
+
+    /** The active turn's reply is written out and only attached background work keeps it open (no settle delay). */
+    private fun backgroundWaitCandidate(s: io.github.rinceyuan.pilot.network.LiveSessionState): BackgroundWaitCandidate? {
+        val turn = s.turns.lastOrNull { it.isActive } ?: return null
+        val running = s.runningBackgroundWork
+        if (running.isEmpty() || !AhpParser.isReplyFinished(turn)) return null
+        val first = running.first().label.replace('\n', ' ').take(48)
+        val label = if (running.size > 1) "$first 等 ${running.size} 个" else first
+        val lastText = (turn.parts.last() as ChatPart.Markdown).content.length
+        return BackgroundWaitCandidate(Triple(turn.id, turn.parts.size, lastText), label)
+    }
 
     private var authJob: Job? = null
     private var refreshJob: Job? = null
@@ -2321,7 +2331,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val live = liveState.value
         val turnId = live.activeTurnId
         val chatUri = live.chatUri
-        val waitingOn = backgroundWaitLabel.value
+        // The unsettled candidate, not the 15 s label: a stop in that window was sent, ignored, and the no-answer
+        // fallback then reported the turn as ended or stuck.
+        val waitingOn = backgroundWaitLabel.value ?: backgroundWaitCandidate(live)?.label
         if (waitingOn != null) {
             // Verified on a test host: the CLI ignores chat/turnCancelled while the turn waits on attached
             // background work, and the old "no answer" fallback then claimed the turn had ended.
@@ -3047,7 +3059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 attachments = attachments,
                 // The turn is known to be open (waiting on background work): probing it with a new turn is only
                 // refused and resent, with a misleading "still running the previous turn" toast.
-                knownRunning = backgroundWaitLabel.value != null
+                knownRunning = backgroundWaitCandidate(liveState.value) != null
             )
             pendingChatSendAtMs = sendStartedAtMs
             pendingChatSendSession = liveState.value.sessionUri
@@ -3612,6 +3624,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: liveState.value.sessionUri?.removePrefix("ahp-session:/")
             ?: return
         withdrawnPendingTexts[id] = key to msg.text
+        viewModelScope.launch {
+            // A refusal arrives within seconds; after that the withdrawal went through and the entry is not needed.
+            delay(60_000L)
+            withdrawnPendingTexts.remove(id)
+        }
         cancelPendingMessage(id, kind)
         _uiState.update { st ->
             val existing = st.draftFor(key)
