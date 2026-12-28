@@ -647,6 +647,13 @@ class AhpSessionClient(
     /** Invoked when a background cloud history backfill turned out to miss turns the host has. */
     @Volatile var onCloudHistoryIncomplete: ((String) -> Unit)? = null
 
+    /** Invoked when a chat is added to [cloudHistoryIncompleteChatUris], to persist it. */
+    @Volatile var onCloudHistoryIncompleteMarked: ((String) -> Unit)? = null
+
+    internal fun markCloudHistoryIncomplete(chatUri: String) {
+        if (cloudHistoryIncompleteChatUris.add(chatUri)) onCloudHistoryIncompleteMarked?.invoke(chatUri)
+    }
+
     /**
      * [definitiveRelayDrop] marks the chat oversized at once; [relayDropped] says the relay really dropped it
      * (a multi-chunk download that succeeded is large, but a chat/subscribe still works for it).

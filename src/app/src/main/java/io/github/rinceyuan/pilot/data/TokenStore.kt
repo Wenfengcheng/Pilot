@@ -195,21 +195,32 @@ class TokenStore internal constructor(
      * Session URIs whose last turn failed because a providers.json model was unavailable: the session was woken by the
      * host for the phone and is not open in a terminal on the PC. Entries expire after [PC_NOT_OPEN_TTL_MS].
      */
-    fun getPcNotOpenSessionUris(nowMs: Long = System.currentTimeMillis()): Set<String> =
+    /** Session URI -> when it was found not open; expired entries are dropped. */
+    fun getPcNotOpenMarks(nowMs: Long = System.currentTimeMillis()): Map<String, Long> =
         prefs.getStringSet(KEY_PC_NOT_OPEN, emptySet()).orEmpty().mapNotNull { entry ->
             val uri = entry.substringBeforeLast('|')
             val at = entry.substringAfterLast('|').toLongOrNull() ?: return@mapNotNull null
-            uri.takeIf { nowMs - at < PC_NOT_OPEN_TTL_MS }
-        }.toSet()
+            (uri to at).takeIf { nowMs - at < PC_NOT_OPEN_TTL_MS }
+        }.toMap()
 
-    fun setPcNotOpenSession(sessionUri: String, notOpen: Boolean, nowMs: Long = System.currentTimeMillis()): Set<String> {
+    fun setPcNotOpenSession(sessionUri: String, notOpen: Boolean, nowMs: Long = System.currentTimeMillis()): Map<String, Long> {
         val kept = prefs.getStringSet(KEY_PC_NOT_OPEN, emptySet()).orEmpty().filter { entry ->
             val at = entry.substringAfterLast('|').toLongOrNull() ?: return@filter false
             entry.substringBeforeLast('|') != sessionUri && nowMs - at < PC_NOT_OPEN_TTL_MS
         }.toMutableSet()
         if (notOpen) kept += "$sessionUri|$nowMs"
         prefs.edit().putStringSet(KEY_PC_NOT_OPEN, kept).apply()
-        return getPcNotOpenSessionUris(nowMs)
+        return getPcNotOpenMarks(nowMs)
+    }
+
+    /** Chats whose cloud history missed host turns; they attach from the host's own snapshot from then on. */
+    fun getCloudHistoryIncompleteChatUris(): Set<String> =
+        prefs.getStringSet(KEY_CLOUD_HISTORY_INCOMPLETE, emptySet())?.toSet().orEmpty()
+
+    fun markCloudHistoryIncomplete(chatUri: String) {
+        val clean = chatUri.trim().takeIf { it.isNotBlank() } ?: return
+        val next = (listOf(clean) + getCloudHistoryIncompleteChatUris()).distinct().take(50).toSet()
+        prefs.edit().putStringSet(KEY_CLOUD_HISTORY_INCOMPLETE, next).apply()
     }
 
     fun getLocalPinnedSessionIds(): Set<String> {
@@ -570,6 +581,7 @@ class TokenStore internal constructor(
         internal const val KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES = "pinned_bg_refresh_interval_minutes_v1"
         internal const val KEY_PINNED_PREWARM_ENABLED = "pinned_prewarm_enabled_v1"
         internal const val KEY_PC_NOT_OPEN = "pc_not_open_sessions_v1"
+        internal const val KEY_CLOUD_HISTORY_INCOMPLETE = "cloud_history_incomplete_chats_v1"
         /** The user may open the session on the PC meanwhile; an old mark is no longer trustworthy. */
         internal const val PC_NOT_OPEN_TTL_MS = 12 * 60 * 60_000L
         internal const val KEY_PINNED_PREWARM_WIFI_ONLY = "pinned_prewarm_wifi_only_v1"

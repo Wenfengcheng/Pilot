@@ -88,8 +88,8 @@ data class MainUiState(
     val attentionSessions: Map<String, SessionAttention> = emptyMap(),
     val pinnedTaskIds: Set<String> = emptySet(),
     val localPinnedSessionIds: Set<String> = emptySet(),
-    /** AHP session URIs found not open on the PC (a providers.json model was unavailable); see TokenStore. */
-    val pcNotOpenSessionUris: Set<String> = emptySet(),
+    /** AHP session URI -> when it was found not open on the PC (a providers.json model was unavailable). */
+    val pcNotOpenMarks: Map<String, Long> = emptyMap(),
     val isNetworkOffline: Boolean = false,
     val isBatteryOptimizationIgnored: Boolean = true,
     val batteryPromptDismissed: Boolean = false,
@@ -147,6 +147,13 @@ data class MainUiState(
         if (!tid.isNullOrBlank() && tid in pinnedTaskIds) return true
         return session.id in localPinnedSessionIds
     }
+
+    /** Marks younger than the TTL; evaluated on read so an old mark disappears without an app restart. */
+    val pcNotOpenSessionUris: Set<String>
+        get() {
+            val now = System.currentTimeMillis()
+            return pcNotOpenMarks.filterValues { now - it < io.github.rinceyuan.pilot.data.TokenStore.PC_NOT_OPEN_TTL_MS }.keys
+        }
 
     val onlineHosts: List<EnvironmentInfo>
         get() = environments.filter { it.kind == "user-local" && it.status == "online" }
@@ -573,7 +580,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (notOpen == (uri in _uiState.value.pcNotOpenSessionUris)) return@collect
                     val next = tokenStore.setPcNotOpenSession(uri, notOpen)
-                    _uiState.update { it.copy(pcNotOpenSessionUris = next) }
+                    _uiState.update { it.copy(pcNotOpenMarks = next) }
                 }
         }
         // The chat snapshot does not carry running background shells, so a turn the CLI holds open for one looked
@@ -658,6 +665,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris(), tokenStore.getDefinitiveOversizedChatUris())
+        ahpClient.cloudHistoryIncompleteChatUris += tokenStore.getCloudHistoryIncompleteChatUris()
+        ahpClient.onCloudHistoryIncompleteMarked = { chatUri -> tokenStore.markCloudHistoryIncomplete(chatUri) }
         hydratedCloudLookupAtMs.putAll(tokenStore.getCloudLookupBackoff())
         ahpClient.configureParking(tokenStore.getParkedConnectionLimit(), tokenStore.getParkedConnectionMinutes())
         ahpClient.onOversizedChatDetected = { chatUri, definitive ->
@@ -726,7 +735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 steerByDefault = tokenStore.isSteerByDefault(),
                 lastCreateSessionMode = tokenStore.getLastCreateSessionMode(),
                 localPinnedSessionIds = tokenStore.getLocalPinnedSessionIds(),
-                pcNotOpenSessionUris = tokenStore.getPcNotOpenSessionUris(),
+                pcNotOpenMarks = tokenStore.getPcNotOpenMarks(),
                 recentDirectoriesByHost = tokenStore.getRecentDirectories(),
                 batteryPromptDismissed = tokenStore.isBatteryPromptDismissed(),
                 isBatteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
@@ -2809,6 +2818,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // reconnect would take the fast resume, which keeps the (now empty) transcript.
             val chatUri = liveState.value.chatUri
             val relayCannotCarry = chatUri != null && chatUri in ahpClient.definitiveOversizedChatUris
+            // A reload is how users report a transcript that looks wrong: keep attaching this chat from the host.
+            if (chatUri != null && !relayCannotCarry) ahpClient.markCloudHistoryIncomplete(chatUri)
             openSession(session, reloadFullHistory = !relayCannotCarry)
         }
     }

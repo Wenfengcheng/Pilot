@@ -753,7 +753,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             // Device: a NAS session resumed by the CLI never exported its last two turns to the cloud; the phone
             // showed the chat without them even after a reload. The host snapshot has them.
             Log.w("AhpClient", "Cloud history for $chatUri ends before the host's last turn; using chat/subscribe")
-            cloudHistoryIncompleteChatUris += chatUri
+            markCloudHistoryIncomplete(chatUri)
             clearSnapshotBypassMarks(chatUri)
             return false
         }
@@ -866,7 +866,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     val historicalTurns = historyDeferred.awaitHistory()
                     if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
                     if (!isConfirmedOversized && cloudHistoryMissesHostTurns(historicalTurns, hostChatModifiedAt)) {
-                        cloudHistoryIncompleteChatUris += chatUri
+                        markCloudHistoryIncomplete(chatUri)
                         clearSnapshotBypassMarks(chatUri)
                         onCloudHistoryIncomplete?.invoke(chatUri)
                     }
