@@ -3839,6 +3839,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             syncPinnedBackgroundSchedule()
             return
         }
+        // A session whose cloud task is archived is pinned locally (see below); unpinning must clear that too, and
+        // only then does it also need the server unpin.
+        if (session.id in _uiState.value.localPinnedSessionIds) {
+            val nextLocal = tokenStore.removeLocalPinnedSession(session.id)
+            _uiState.update { it.copy(localPinnedSessionIds = nextLocal) }
+            if (taskId !in _uiState.value.pinnedTaskIds) {
+                _uiState.update { it.copy(toastMessage = "已取消置顶") }
+                val cur = _uiState.value
+                persistPinnedBaselineAndAttention(cur.sessions, cur.attentionSessions)
+                syncPinnedBackgroundSchedule()
+                return
+            }
+        }
         val wasPinned = taskId in _uiState.value.pinnedTaskIds
         _uiState.update { st ->
             val next = if (wasPinned) st.pinnedTaskIds - taskId else st.pinnedTaskIds + taskId
@@ -3859,7 +3872,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // Keep overlaying until a refresh that started after this point has replaced the pin list.
                 pinChange.confirmedAtMs = System.currentTimeMillis()
-                _uiState.update { it.copy(toastMessage = if (wasPinned) "已取消置顶" else "已置顶该会话") }
+                // Device: the pin call succeeded, yet the next refresh dropped it: the task was archived while its
+                // session kept running on the host, and the pin list leaves archived tasks out. Pin it locally.
+                val archived = !wasPinned &&
+                    runCatchingActive { api.isTaskArchivedOrDeleted(token, taskId) }.getOrDefault(false)
+                if (archived) {
+                    val nextLocal = tokenStore.addLocalPinnedSession(session.id)
+                    diagnosticsLog.record("Pins", "task=$taskId archived or deleted: pinned session=${session.id.take(8)} locally")
+                    _uiState.update {
+                        it.copy(localPinnedSessionIds = nextLocal, toastMessage = "已置顶（云端任务已归档，改为本机置顶）")
+                    }
+                    val cur = _uiState.value
+                    persistPinnedBaselineAndAttention(cur.sessions, cur.attentionSessions)
+                    syncPinnedBackgroundSchedule()
+                } else {
+                    _uiState.update { it.copy(toastMessage = if (wasPinned) "已取消置顶" else "已置顶该会话") }
+                }
             } catch (e: CancellationException) {
                 pendingPinChanges.remove(taskId, pinChange)
                 throw e

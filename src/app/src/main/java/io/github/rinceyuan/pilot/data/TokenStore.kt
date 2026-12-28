@@ -242,6 +242,15 @@ class TokenStore internal constructor(
         return next
     }
 
+    fun addLocalPinnedSession(sessionId: String): Set<String> {
+        if (sessionId.isBlank()) return getLocalPinnedSessionIds()
+        val current = getLocalPinnedSessionIds()
+        if (sessionId in current) return current
+        val next = current + sessionId
+        prefs.edit { putStringSet("local_pinned_sessions", next) }
+        return next
+    }
+
     fun removeLocalPinnedSession(sessionId: String): Set<String> {
         if (sessionId.isBlank()) return getLocalPinnedSessionIds()
         val current = getLocalPinnedSessionIds()

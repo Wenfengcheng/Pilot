@@ -325,6 +325,23 @@ class CmcApiClient(
         executeJson(req)
     }
 
+    /**
+     * Whether a task is archived or deleted (`GET tasks/{id}`: `archived_at` set, or 404). The pin list leaves such
+     * tasks out, so a pin on one is accepted and then gone at the next refresh.
+     */
+    suspend fun isTaskArchivedOrDeleted(token: String, taskId: String): Boolean {
+        val raw = try {
+            getJson("https://api.github.com/cmc_internal/api/agents/tasks/${Uri.encode(taskId)}", token)
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("HTTP 404") == true) return true
+            throw e
+        }
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return false
+        val archived = obj["archived_at"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
+        val deleted = obj["deleted_at"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
+        return archived || deleted
+    }
+
     /** Repository (`owner`, `name`) a cloud task works on, from `GET tasks/{id}`; null for repo-less CLI tasks. */
     suspend fun getTaskRepository(token: String, taskId: String): Pair<String, String>? {
         val raw = getJson("https://api.github.com/cmc_internal/api/agents/tasks/${Uri.encode(taskId)}", token)
