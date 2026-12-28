@@ -1149,12 +1149,15 @@ suspend fun AhpSessionClient.fetchBackgroundAndAutopilotStatus() {
             timeoutMs = 8_000
         ).jsonObject
     }.getOrNull()
-    val objRes = runCatchingActive {
+    val envId = connectedEnvId
+    val objRes = if (envId != null && envId in autopilotObjectiveUnsupportedEnvs) null else runCatchingActive {
         rpcCall(
             "extensions/getAutopilotObjectiveState",
             buildJsonObject { put("channel", sessionUri) },
             timeoutMs = 8_000
         ).jsonObject
+    }.onFailure { e ->
+        if (envId != null && (e as? AhpRpcException)?.code == -32601) autopilotObjectiveUnsupportedEnvs += envId
     }.getOrNull()
     if (currentSessionUri != sessionUri) return
     _state.update { s ->

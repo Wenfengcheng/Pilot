@@ -268,6 +268,9 @@ class AhpSessionClient(
     /** Invoked (on the socket thread) when the host rejected one of [retryableSends] for unbound credentials. */
     @Volatile var onCredentialPinFailure: ((io.github.rinceyuan.pilot.data.RetryableSend) -> Unit)? = null
 
+    /** Hosts that answered `extensions/getAutopilotObjectiveState` with -32601 (method not found); not asked again. */
+    internal val autopilotObjectiveUnsupportedEnvs: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** Invoked (on the socket thread) when withdrawing a pending message failed because the runtime already has it. */
     @Volatile var onPendingMessageHandedOff: ((String) -> Unit)? = null
 
