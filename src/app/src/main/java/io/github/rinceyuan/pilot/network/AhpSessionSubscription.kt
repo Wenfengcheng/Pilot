@@ -955,6 +955,25 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
     }
 }
 
+/** Applies a `reconnect` result of type `snapshot`; false (nothing applied) unless it holds both channels. */
+private fun AhpSessionClient.applyReconnectSnapshots(
+    result: JsonObject,
+    sessionUri: String,
+    chatUri: String,
+    fallbackTitle: String
+): Boolean {
+    val byResource = (result["snapshots"] as? JsonArray).orEmpty()
+        .mapNotNull { it as? JsonObject }
+        .associateBy { it["resource"]?.jsonPrimitive?.contentOrNull }
+    val sessionSnap = byResource[sessionUri]?.takeIf { it["state"] is JsonObject } ?: return false
+    val chatSnap = byResource[chatUri]?.takeIf { it["state"] is JsonObject } ?: return false
+    for (snap in listOf(sessionSnap, chatSnap)) updateServerSeq(snap["fromSeq"]?.jsonPrimitive?.longOrNull)
+    applySessionSnapshot(sessionUri, sessionSnap["state"] as JsonObject, fallbackTitle)
+    applyChatSnapshot(chatUri, chatSnap["state"] as JsonObject)
+    onDiagEvent?.invoke("AhpPerf", "hotIncremental applied reconnect snapshot turns=${_state.value.turns.size}")
+    return true
+}
+
 internal fun AhpSessionClient.applySessionSnapshot(sessionUri: String, sessionState: JsonObject, fallbackTitle: String) {
     val title = io.github.rinceyuan.pilot.data.resolveBestSessionTitle(
         sessionState["title"]?.jsonPrimitive?.contentOrNull,
@@ -2314,7 +2333,11 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         }
 
         val hostRestarted = adoptHostSeqAfterReconnect(result, cached.lastServerSeq, env.id)
-        if (resultType != "replay" || cached.sessionUri in missing || chatUri in missing || hostRestarted) {
+        // A seq the host can no longer replay from returns both channels' full snapshots instead. They were already
+        // downloaded (device: 6 chunks), and dropping them cost a second subscribe, bypass reconnect and cloud fetch.
+        val appliedSnapshot = resultType == "snapshot" &&
+            applyReconnectSnapshots(result, cached.sessionUri, chatUri, _state.value.sessionTitle)
+        if (!appliedSnapshot && (resultType != "replay" || cached.sessionUri in missing || chatUri in missing || hostRestarted)) {
             // The caller reloads full snapshots on this still-open socket; held live actions predate them.
             discardReplayGate(gateToken)
             onDiagEvent?.invoke(
@@ -2330,13 +2353,19 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         currentSessionUri = cached.sessionUri
         currentChatUri = chatUri
 
-        val actions = result["actions"] as? JsonArray
+        val actions = if (appliedSnapshot) null else result["actions"] as? JsonArray
         releaseReplayGate(gateToken, actions?.mapNotNull { it as? JsonObject }.orEmpty())
+        // The snapshot is the full transcript; a cloud backfill on top would only re-merge the same turns.
+        if (appliedSnapshot) backfilledHistoryChatUri = chatUri
 
         lastSubscription = Subscription(env.id, cached.sessionUri, chatUri)
         _state.update {
-            val knownUnrecoverable = unrecoverableStuckTurnBySession[cached.sessionUri]
-                ?: it.turns.lastOrNull { t -> t.isActive }?.id?.takeIf { id -> id in unrecoverableStuckTurnIds }
+            val knownUnrecoverable = if (appliedSnapshot) {
+                resolveUnrecoverableTurnFromSnapshot(cached.sessionUri, it.turns)
+            } else {
+                unrecoverableStuckTurnBySession[cached.sessionUri]
+                    ?: it.turns.lastOrNull { t -> t.isActive }?.id?.takeIf { id -> id in unrecoverableStuckTurnIds }
+            }
             it.copy(
                 phase = ConnectionPhase.CONNECTED,
                 sessionUri = cached.sessionUri,

@@ -362,6 +362,25 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun sameHostSessionSwitch_reconnectSnapshotIsAppliedWithoutResubscribing() {
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        attach()
+        attach(sessionUri = second.sessionUri)
+        awaitState("on session 2") { it.phase == ConnectionPhase.CONNECTED && text(it, "s2-m") == "second" }
+        // The host can no longer replay from the phone's seq and answers with the current state instead.
+        host.snapshotTurns += host.turn("t2", "go", "t2-m" to "done")
+        host.reconnectMode = "snapshot"
+        val subscribesBefore = host.receivedMethods().count { it == "subscribe" }
+
+        attach()
+        val back = awaitState("back on session 1") { st ->
+            st.sessionUri == host.sessionUri && st.phase == ConnectionPhase.CONNECTED && text(st, "t2-m") == "done"
+        }
+        assertTrue("session 2 turns stay out", back.turns.none { it.id == "s2" })
+        assertEquals("snapshot reused", subscribesBefore, host.receivedMethods().count { it == "subscribe" })
+    }
+
+    @Test
     fun sessionSwitchStress_actionsOfTheOtherSessionNeverLeakIn() {
         val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
         attach()
