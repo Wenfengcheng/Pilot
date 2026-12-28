@@ -371,6 +371,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastPrewarmAtMs: Long = 0L
     @Volatile
     private var inFlightEnvsDeferred: kotlinx.coroutines.Deferred<List<EnvironmentInfo>>? = null
+    /** A live attach failed since the host list was last read: the next forced reconnect re-reads it first. */
+    @Volatile
+    private var envKeysSuspect = false
     @Volatile
     private var pendingChatSendAtMs: Long = 0L
     @Volatile
@@ -1990,10 +1993,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val canFastNativeResume = cachedMatchingOnline != null &&
                 cachedMatchingOnline.findAuthHpkeKey() != null &&
                 ahpClient.canAttemptAwpsNativeResume(cachedMatchingOnline.id)
+            // A forced reconnect re-read the host list (1.1-1.7 s on device) before even starting the tunnel, on
+            // every return from screen-off. A list fetched minutes ago still has the host's keys; only after an
+            // attach failed (host restarted with new keys, went offline) is it read again first.
+            val envsFresh = !envKeysSuspect &&
+                System.currentTimeMillis() - api.environmentsFetchedAtMs < ENV_KEYS_FRESH_MS
             val needsFreshEnvKeys = envs.isEmpty() ||
                 cachedMatchingOnline == null ||
                 cachedMatchingOnline.findAuthHpkeKey() == null ||
-                (forceReconnect && !canFastNativeResume)
+                (forceReconnect && !canFastNativeResume && !envsFresh)
             if (needsFreshEnvKeys) {
                 // Reuse the dashboard's in-flight listEnvironments call when available to save ~400ms on cold start.
                 val pendingDashboardEnvs = inFlightEnvsDeferred?.takeIf { it.isActive }
@@ -2005,6 +2013,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (refreshed != null) {
                     envs = refreshed
+                    envKeysSuspect = false
                     _uiState.update { it.copy(environments = refreshed) }
                 }
             }
@@ -2087,6 +2096,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     e
                 )
                 if (canAttachLive) {
+                    envKeysSuspect = true
                     // Clear stuck CONNECTING progress and surface ERROR/offline state before scheduling retry
                     ahpClient.failSessionTransition(e.message ?: "连接失败")
                     // Transient reconnect failure on a live session: keep retrying instead of downgrading to read-only
@@ -4544,6 +4554,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val AUTO_RECONNECT_MAX_ATTEMPTS = 8
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
+        private const val ENV_KEYS_FRESH_MS = 5 * 60_000L
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L

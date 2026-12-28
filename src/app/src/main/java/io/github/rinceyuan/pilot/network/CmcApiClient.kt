@@ -131,14 +131,19 @@ class CmcApiClient(
         return json.decodeFromString(raw)
     }
 
+    /** When [listEnvironments] last succeeded (host list incl. HPKE keys); 0 = never in this process. */
+    @Volatile
+    var environmentsFetchedAtMs: Long = 0L
+        private set
+
     suspend fun listEnvironments(token: String): List<EnvironmentInfo> {
         val raw = getJson("https://api.github.com/cmc_internal/api/agents/environments", token)
         val el = json.parseToJsonElement(raw)
         return when (el) {
-            is JsonArray -> json.decodeFromString(raw)
+            is JsonArray -> json.decodeFromString<List<EnvironmentInfo>>(raw)
             is JsonObject -> json.decodeFromString<EnvironmentsEnvelope>(raw).environments
             else -> emptyList()
-        }
+        }.also { environmentsFetchedAtMs = System.currentTimeMillis() }
     }
 
     suspend fun listSessions(token: String, pageSize: Int = 50): List<SessionSummary> {
