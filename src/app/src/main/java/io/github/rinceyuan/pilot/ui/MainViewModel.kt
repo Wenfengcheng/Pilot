@@ -1976,6 +1976,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             isOpeningSession = false
         }
+        // Back on the list the socket stays subscribed to this session and keeps its turns current, so reopening
+        // it re-ran reconnect + authenticate for nothing (device: 2.9 s, and the reply that was streaming stalled).
+        val live = liveState.value
+        val envId = session.environmentId
+        if (!forceReconnect && !fromAutoReconnect && !reloadFullHistory &&
+            live.phase == ConnectionPhase.CONNECTED && live.sessionUri == session.ahpResourceUri &&
+            live.turns.isNotEmpty() && !envId.isNullOrBlank() && ahpClient.isConnectedToHost(envId) &&
+            ahpClient.currentSessionUri == session.ahpResourceUri
+        ) {
+            diagnosticsLog.record("AhpPerf", "reopen session=${session.ahpResourceUri}: still subscribed, attach skipped")
+            probeJob = viewModelScope.launch {
+                val alive = ahpClient.verifyConnectionAlive(timeoutMs = 3_000L)
+                val cur = _uiState.value
+                if (!alive && cur.screen == AppScreen.CHAT && cur.activeSessionSummary?.id == session.id) {
+                    openSession(session, forceReconnect = true, fromAutoReconnect = true)
+                    return@launch
+                }
+                // A turn that finished while on the list was never marked read: no attach re-emitted the state.
+                val lastTurn = liveState.value.turns.lastOrNull()
+                val readKey = "${session.ahpResourceUri}|${lastTurn?.id}"
+                if (alive && lastTurn != null && !lastTurn.isActive && readKey != lastMarkedReadKey &&
+                    runCatching { ahpClient.markCurrentSessionRead() }.getOrDefault(false)
+                ) {
+                    lastMarkedReadKey = readKey
+                }
+            }
+            return
+        }
         attachJob = viewModelScope.launch {
             // Restore encrypted disk snapshot before any network I/O so cold-start sessions render
             // cached turns immediately instead of flashing turns=0 during listEnvironments.
