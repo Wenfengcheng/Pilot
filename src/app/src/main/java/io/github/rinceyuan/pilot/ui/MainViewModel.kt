@@ -667,6 +667,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris(), tokenStore.getDefinitiveOversizedChatUris())
         ahpClient.cloudHistoryIncompleteChatUris += tokenStore.getCloudHistoryIncompleteChatUris()
         ahpClient.onCloudHistoryIncompleteMarked = { chatUri -> tokenStore.markCloudHistoryIncomplete(chatUri) }
+        ahpClient.onCloudHistoryIncompleteUnmarked = { chatUri -> tokenStore.unmarkCloudHistoryIncomplete(chatUri) }
         hydratedCloudLookupAtMs.putAll(tokenStore.getCloudLookupBackoff())
         ahpClient.configureParking(tokenStore.getParkedConnectionLimit(), tokenStore.getParkedConnectionMinutes())
         ahpClient.onOversizedChatDetected = { chatUri, definitive ->

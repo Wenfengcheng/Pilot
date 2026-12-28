@@ -749,7 +749,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             }
             Log.w("AhpClient", "Lightweight attach for $chatUri continues live-only without history")
         }
-        if (!isConfirmedOversized && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
+        // acceptEmptyHistory: chat/subscribe already failed, so falling back to it again would loop.
+        if (!isConfirmedOversized && !acceptEmptyHistory && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
             // Device: a NAS session resumed by the CLI never exported its last two turns to the cloud; the phone
             // showed the chat without them even after a reload. The host snapshot has them.
             Log.w("AhpClient", "Cloud history for $chatUri ends before the host's last turn; using chat/subscribe")
@@ -865,7 +866,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 try {
                     val historicalTurns = historyDeferred.awaitHistory()
                     if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
-                    if (!isConfirmedOversized && cloudHistoryMissesHostTurns(historicalTurns, hostChatModifiedAt)) {
+                    if (!isConfirmedOversized && !acceptEmptyHistory && cloudHistoryMissesHostTurns(historicalTurns, hostChatModifiedAt)) {
                         markCloudHistoryIncomplete(chatUri)
                         clearSnapshotBypassMarks(chatUri)
                         onCloudHistoryIncomplete?.invoke(chatUri)
@@ -1677,6 +1678,11 @@ suspend fun AhpSessionClient.attachToSession(
                 maxWhileStreamingMs = if (reloadFullHistory) RELOAD_CHAT_SUBSCRIBE_MAX_STREAMING_MS else CHAT_SUBSCRIBE_MAX_STREAMING_MS
             ).jsonObject
             val receivedChunks = if (lastAssembledAtMs >= chatSubscribeSentAtMs) lastAssembledChunkTotal else 1
+            if (receivedChunks >= CLOUD_GAP_MAX_SNAPSHOT_CHUNKS && chatUri in cloudHistoryIncompleteChatUris) {
+                // Too large to download on every open: accept the cloud history's gap (a manual reload still
+                // reads the host) rather than pull ~10 MB+ each time.
+                unmarkCloudHistoryIncomplete(chatUri)
+            }
             if (receivedChunks >= LARGE_CHAT_SNAPSHOT_CHUNKS && chatUri !in historyUnavailableChatUris) {
                 // The host ignored view.turns and sent the whole transcript (compaction shrinks context
                 // tokens, not the transcript). Prefer delta-replay + cloud history next time.
@@ -2157,6 +2163,8 @@ internal const val SESSION_SUBSCRIBE_TIMEOUT_MS = 45_000L
 internal const val CHAT_SUBSCRIBE_MAX_STREAMING_MS = 90_000L
 /** Host chunks are roughly 0.7 MB each; 5+ chunks means a multi-MB full transcript. */
 internal const val LARGE_CHAT_SNAPSHOT_CHUNKS = 5
+/** ~10 MB: above this a chat with a cloud history gap goes back to the cloud path instead of full snapshots. */
+internal const val CLOUD_GAP_MAX_SNAPSHOT_CHUNKS = 15
 internal const val HEAVY_CONTEXT_TOKEN_THRESHOLD = 100_000L
 internal const val HEAVY_CONTEXT_CHECKPOINT_THRESHOLD = 15
 internal const val REPEATED_TIMEOUT_PROMOTION_THRESHOLD = 2

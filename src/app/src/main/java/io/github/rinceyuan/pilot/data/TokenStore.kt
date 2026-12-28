@@ -217,6 +217,11 @@ class TokenStore internal constructor(
     fun getCloudHistoryIncompleteChatUris(): Set<String> =
         prefs.getStringSet(KEY_CLOUD_HISTORY_INCOMPLETE, emptySet())?.toSet().orEmpty()
 
+    fun unmarkCloudHistoryIncomplete(chatUri: String) {
+        val next = getCloudHistoryIncompleteChatUris() - chatUri.trim()
+        prefs.edit().putStringSet(KEY_CLOUD_HISTORY_INCOMPLETE, next).apply()
+    }
+
     fun markCloudHistoryIncomplete(chatUri: String) {
         val clean = chatUri.trim().takeIf { it.isNotBlank() } ?: return
         val next = (listOf(clean) + getCloudHistoryIncompleteChatUris()).distinct().take(50).toSet()

@@ -654,6 +654,12 @@ class AhpSessionClient(
         if (cloudHistoryIncompleteChatUris.add(chatUri)) onCloudHistoryIncompleteMarked?.invoke(chatUri)
     }
 
+    @Volatile var onCloudHistoryIncompleteUnmarked: ((String) -> Unit)? = null
+
+    internal fun unmarkCloudHistoryIncomplete(chatUri: String) {
+        if (cloudHistoryIncompleteChatUris.remove(chatUri)) onCloudHistoryIncompleteUnmarked?.invoke(chatUri)
+    }
+
     /**
      * [definitiveRelayDrop] marks the chat oversized at once; [relayDropped] says the relay really dropped it
      * (a multi-chunk download that succeeded is large, but a chat/subscribe still works for it).
