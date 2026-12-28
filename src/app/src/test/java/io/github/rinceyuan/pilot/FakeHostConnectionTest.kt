@@ -339,6 +339,22 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun fullParkingPool_keepsThePinnedHostsSocket() {
+        val hosts = listOf("b", "c", "d").map { FakeAhpHost(it).also { h -> extraHosts += h } }
+        client.configureParking(maxConnections = 2, maxMinutes = 30)
+        client.preferredParkHostIds = setOf(host.env.id)
+        attach()
+        for (h in hosts) {
+            attach(h)
+            awaitState("on ${h.env.id}") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == h.sessionUri }
+        }
+        // Parking c filled the pool past its limit: b goes, not the older pinned host.
+        assertTrue("pinned host kept", client.hasParkedConnection(host.env.id))
+        assertTrue("other host evicted", !client.hasParkedConnection(hosts[0].env.id))
+        assertTrue(client.hasParkedConnection(hosts[1].env.id))
+    }
+
+    @Test
     fun sameHostSessionSwitch_backReplaysMissedActions() {
         val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
         attach()

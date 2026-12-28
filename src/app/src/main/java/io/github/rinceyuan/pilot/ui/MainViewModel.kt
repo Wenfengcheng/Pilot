@@ -368,7 +368,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var prewarmJob: Job? = null
     @Volatile
     private var prewarmingHostId: String? = null
-    private var lastPrewarmAtMs: Long = 0L
+    private val lastPrewarmAtByHost = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** Unsubscribes the session left for the list once [REOPEN_GRACE_MS] passed without reopening it. */
+    private var deferredUnsubscribeJob: Job? = null
     @Volatile
     private var inFlightEnvsDeferred: kotlinx.coroutines.Deferred<List<EnvironmentInfo>>? = null
     /** A live attach failed since the host list was last read: the next forced reconnect re-reads it first. */
@@ -1939,6 +1941,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reloadFullHistory: Boolean = false
     ) {
         val token = tokenStore.token ?: return
+        deferredUnsubscribeJob?.cancel()
         pendingDeepLinkSessionId = null
         ahpSuspendedForScreenOff = false
         readOnlyAwaitingHostId = null
@@ -3022,15 +3025,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isNetworkOffline || ahpSuspendedForScreenOff || !isAppInForeground || !checkScreenInteractive()) return
         if (_uiState.value.screen != AppScreen.SESSIONS) return
         if (attachJob?.isActive == true || prewarmJob?.isActive == true) return
-        val preferredHostId = _uiState.value.selectedHostFilterId
-        val targetHost = (preferredHostId?.let { id -> onlineLocalHosts.firstOrNull { it.id == id } }
-            ?: onlineLocalHosts.firstOrNull())
-            ?.takeIf { it.findAuthHpkeKey() != null }
-            ?: return
-        if (ahpClient.isConnectedToHost(targetHost.id)) return
+        val st = _uiState.value
+        val usable = onlineLocalHosts.filter { it.findAuthHpkeKey() != null }
+        // Pinned sessions are opened most: keep their hosts' sockets warm (connected or parked) so they open with a
+        // hot switch (~2 s) instead of a full handshake (5-7 s on device, e.g. after a network change dropped them).
+        val pinnedHostIds = st.sessions
+            .filter { st.isPinned(it) && it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
+            .mapNotNull { it.environmentId }
+            .distinct()
+            .filter { id -> usable.any { it.id == id } }
+        ahpClient.preferredParkHostIds = pinnedHostIds.toSet()
+        fun isWarm(id: String) = ahpClient.isConnectedToHost(id) || ahpClient.hasParkedConnection(id)
         val now = System.currentTimeMillis()
-        if (now - lastPrewarmAtMs < 20_000L) return
-        lastPrewarmAtMs = now
+        fun coolingDown(id: String) = now - (lastPrewarmAtByHost[id] ?: 0L) < 20_000L
+        // Warming another pinned host parks the current socket; never push out more than the pool can keep.
+        val pinnedTarget = pinnedHostIds
+            .take(ahpClient.maxParkedConnections + 1)
+            .firstOrNull { !isWarm(it) && !coolingDown(it) }
+            ?.let { id -> usable.first { it.id == id } }
+        val targetHost = pinnedTarget ?: run {
+            val preferred = st.selectedHostFilterId?.let { id -> usable.firstOrNull { it.id == id } } ?: usable.firstOrNull()
+            preferred?.takeIf { !ahpClient.isConnectedToHost(it.id) && !coolingDown(it.id) && pinnedHostIds.isEmpty() }
+        } ?: return
+        lastPrewarmAtByHost[targetHost.id] = now
         prewarmingHostId = targetHost.id
         prewarmJob = viewModelScope.launch {
             try {
@@ -3039,6 +3056,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (prewarmingHostId == targetHost.id) {
                     prewarmingHostId = null
                 }
+            }
+            if (pinnedTarget != null) {
+                diagnosticsLog.record("AhpPerf", "prewarmed pinned host env=${targetHost.id} warm=${isWarm(targetHost.id)}")
+                // Next pinned host, if any is still cold.
+                maybePrewarmHostConnection(token, onlineLocalHosts)
             }
         }
     }
@@ -3057,7 +3079,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CopilotIslandService.stop(getApplication())
         hostRestartJob?.cancel()
         hostRestartJob = null
-        ahpClient.unsubscribeCurrent()
+        // Stay subscribed for a moment: reopening the same chat right away (a quick look at the list) then needs
+        // no reconnect + authenticate (device: 2-3 s each time). Opening any other session unsubscribes at once.
+        ahpClient.cacheCurrentSessionSnapshot()
+        deferredUnsubscribeJob?.cancel()
+        deferredUnsubscribeJob = viewModelScope.launch {
+            delay(REOPEN_GRACE_MS)
+            if (_uiState.value.screen != AppScreen.SESSIONS || attachJob?.isActive == true) return@launch
+            ahpClient.unsubscribeCurrent()
+            val token = tokenStore.token ?: return@launch
+            maybePrewarmHostConnection(token, _uiState.value.environments.filter { it.kind == "user-local" && it.status == "online" })
+        }
         ahpClient.cancelCloudHistoryDownload()
         _uiState.update { it.copy(screen = AppScreen.SESSIONS, hostRestartStatus = null) }
         refreshDashboard()
@@ -4583,6 +4615,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val AUTO_RECONNECT_MAX_ATTEMPTS = 8
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
         private const val ENV_KEYS_FRESH_MS = 5 * 60_000L
+        private const val REOPEN_GRACE_MS = 60_000L
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L
         private const val MODEL_CATALOG_RETRY_DELAY_MS = 2_000L

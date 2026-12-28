@@ -1607,6 +1607,10 @@ class AhpSessionClient(
     /** Parked sockets by host id; at most [maxParkedConnections]. */
     internal val parkedPool = ConcurrentHashMap<String, ParkedConnection>()
 
+    /** Hosts of pinned sessions: when the pool is full, other hosts' parked sockets are evicted first. */
+    @Volatile
+    var preferredParkHostIds: Set<String> = emptySet()
+
     @Volatile
     internal var maxParkedConnections: Int = io.github.rinceyuan.pilot.data.TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT
     @Volatile
@@ -1663,7 +1667,9 @@ class AhpSessionClient(
         )
         parkedPool[envId] = conn
         while (parkedPool.size > maxParkedConnections) {
-            val oldest = parkedPool.values.filter { it !== conn }.minByOrNull { it.parkedAtMs } ?: break
+            val others = parkedPool.values.filter { it !== conn }
+            val oldest = others.filter { it.env.id !in preferredParkHostIds }.ifEmpty { others }
+                .minByOrNull { it.parkedAtMs } ?: break
             closeParked(oldest, "evicted")
         }
         timer.schedule(object : java.util.TimerTask() {
