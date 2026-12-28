@@ -325,21 +325,26 @@ class CmcApiClient(
         executeJson(req)
     }
 
+    enum class TaskArchiveState { ACTIVE, ARCHIVED, DELETED }
+
     /**
-     * Whether a task is archived or deleted (`GET tasks/{id}`: `archived_at` set, or 404). The pin list leaves such
-     * tasks out, so a pin on one is accepted and then gone at the next refresh.
+     * A task's archive state from `GET tasks/{id}` (`archived_at`; `deleted_at` or 404 = deleted). The pin list
+     * leaves archived and deleted tasks out, so a pin on one is accepted and then gone at the next refresh.
      */
-    suspend fun isTaskArchivedOrDeleted(token: String, taskId: String): Boolean {
+    suspend fun taskArchiveState(token: String, taskId: String): TaskArchiveState {
         val raw = try {
             getJson("https://api.github.com/cmc_internal/api/agents/tasks/${Uri.encode(taskId)}", token)
         } catch (e: IllegalStateException) {
-            if (e.message?.contains("HTTP 404") == true) return true
+            if (e.message?.contains("HTTP 404") == true) return TaskArchiveState.DELETED
             throw e
         }
-        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return false
-        val archived = obj["archived_at"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
-        val deleted = obj["deleted_at"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
-        return archived || deleted
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return TaskArchiveState.ACTIVE
+        fun set(key: String) = obj[key]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
+        return when {
+            set("deleted_at") -> TaskArchiveState.DELETED
+            set("archived_at") -> TaskArchiveState.ARCHIVED
+            else -> TaskArchiveState.ACTIVE
+        }
     }
 
     /** Repository (`owner`, `name`) a cloud task works on, from `GET tasks/{id}`; null for repo-less CLI tasks. */
