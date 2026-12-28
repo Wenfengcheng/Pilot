@@ -468,6 +468,32 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun backfillMergePairsUnmatchedTurnsBetweenSharedTurns() {
+        fun turn(id: String, at: String?, text: String) = ChatTurn(
+            id = id, startedAt = at, userText = text,
+            parts = listOf(ChatPart.Markdown(id = "$id-md", content = "a-$id"))
+        )
+        // Host-named turns whose cached copy has no start time escaped text/time alignment and were appended after
+        // the newest turn (device: hist=80 live=80 -> 95 turns with copilot-turn-* copies at the bottom).
+        val history = listOf(
+            turn("s1", "2026-12-28T09:00:00Z", "a"),
+            turn("ev-1", "2026-12-28T10:32:19Z", ""),
+            turn("ev-2", "2026-12-28T10:40:00Z", "继续"),
+            turn("s2", "2026-12-28T11:25:10Z", "b"),
+            turn("s3", "2026-12-28T11:27:02Z", "c")
+        )
+        val cached = listOf(
+            turn("s1", "2026-12-28T09:00:00Z", "a"),
+            turn("copilot-turn-06b6", null, ""),
+            turn("copilot-turn-361a", null, "<reminder>继续"),
+            turn("s2", "2026-12-28T11:25:10Z", "b"),
+            turn("s3", "2026-12-28T11:27:02Z", "c")
+        )
+        val merged = AhpParser.mergeDeltaBypassTurns(history, cached, preReconnectTurnIds = emptySet())
+        assertEquals(listOf("s1", "copilot-turn-06b6", "copilot-turn-361a", "s2", "s3"), merged.map { it.id })
+    }
+
+    @Test
     fun replayedOlderTurnIsInsertedByStartTime() {
         fun started(id: String, at: String) = kotlinx.serialization.json.Json.parseToJsonElement(
             """{"type":"chat/turnStarted","turnId":"$id","startedAt":"$at","message":{"text":"$id"}}"""

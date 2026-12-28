@@ -831,6 +831,46 @@ private fun alignHistoricalTurnIds(hist: List<ChatTurn>, live: List<ChatTurn>): 
     }
 }
 
+/**
+ * Pairs the unmatched turns lying between two turns both sources share. Text/time alignment misses host-named
+ * `copilot-turn-*` turns whose cached copy lacks a start time or differs in text, and those were then appended after
+ * the whole history (device: hist=80 live=80 -> 95 turns, 15 stale copies at the bottom until the cache was cleared).
+ * Inside a gap the order is the same on both sides, so the n-th unmatched live turn replaces the n-th cloud one;
+ * live leftovers that really ran are placed in the gap too instead of after the newest turn.
+ */
+private fun alignAnchoredGaps(
+    hist: List<ChatTurn>,
+    live: List<ChatTurn>,
+    preReconnectTurnIds: Set<String>
+): List<ChatTurn> {
+    val histIndex = hist.withIndex().associate { it.value.id to it.index }
+    val anchors = ArrayList<Pair<Int, Int>>() // live index to hist index, both increasing
+    live.forEachIndexed { li, t ->
+        val hi = histIndex[t.id] ?: return@forEachIndexed
+        if (anchors.isEmpty() || hi > anchors.last().second) anchors += li to hi
+    }
+    if (anchors.size < 2) return hist
+    val liveIds = live.mapTo(HashSet()) { it.id }
+    val result = ArrayList<ChatTurn>(hist.size)
+    result += hist.subList(0, anchors.first().second + 1)
+    for (k in 1 until anchors.size) {
+        val (prevLive, prevHist) = anchors[k - 1]
+        val (nextLive, nextHist) = anchors[k]
+        val liveGap = live.subList(prevLive + 1, nextLive).filter { it.id !in histIndex }
+        var paired = 0
+        for (h in hist.subList(prevHist + 1, nextHist)) {
+            result += if (h.id !in liveIds && paired < liveGap.size) {
+                val l = liveGap[paired++]
+                l.copy(userText = longer(l.userText, h.userText))
+            } else h
+        }
+        result += liveGap.drop(paired).filter { it.id !in preReconnectTurnIds || it.parts.isNotEmpty() }
+        result += hist[nextHist]
+    }
+    result += hist.subList(anchors.last().second + 1, hist.size)
+    return result
+}
+
 private const val TURN_ALIGN_SLACK_MS = 120_000L
 
 private fun sameUserText(a: String, b: String): Boolean {
@@ -856,7 +896,9 @@ fun AhpParser.mergeDeltaBypassTurns(
     // parts. Per part the richer copy wins (cached turns may be shrunk previews, cloud copies may be stale).
     val liveById = currentStateTurns.associateBy { it.id }
     @Suppress("NAME_SHADOWING")
-    val historicalTurns = alignHistoricalTurnIds(historicalTurns, currentStateTurns).map { hist ->
+    val historicalTurns = alignAnchoredGaps(
+        alignHistoricalTurnIds(historicalTurns, currentStateTurns), currentStateTurns, preReconnectTurnIds
+    ).map { hist ->
         val live = liveById[hist.id] ?: return@map hist
         val livePartsById = live.parts.associateBy { it.id }
         val histPartIds = hist.parts.mapTo(HashSet()) { it.id }
