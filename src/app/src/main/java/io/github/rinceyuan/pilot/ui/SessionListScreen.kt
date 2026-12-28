@@ -827,9 +827,9 @@ fun SessionListScreen(
                     }
                 }
             } else {
-                val orderedSessions = remember(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions, state.pinnedTaskIds, state.localPinnedSessionIds) {
+                val orderedSessions = remember(state.filteredSessions, onlineHostIds, hostActiveSessionUris, state.attentionSessions, state.pinnedTaskIds, state.localPinnedSessionIds, state.pcNotOpenSessionUris) {
                     // LazyColumn keys are session ids; a duplicate would crash the list.
-                    orderLiveSessionsFirst(state.filteredSessions.distinctBy { it.id }, onlineHostIds, hostActiveSessionUris, state.attentionSessions, state::isPinned)
+                    orderLiveSessionsFirst(state.filteredSessions.distinctBy { it.id }, onlineHostIds, hostActiveSessionUris, state.attentionSessions, state::isPinned, state.pcNotOpenSessionUris)
                 }
                 val sessionRow: @Composable (SessionSummary) -> Unit = { session ->
                     val isHostOnline = state.environments.any {
@@ -1370,7 +1370,8 @@ internal fun orderLiveSessionsFirst(
     onlineHostIds: Set<String>,
     hostActiveSessionUris: Map<String, Set<String>>,
     attention: Map<String, SessionAttention>,
-    isPinned: (SessionSummary) -> Boolean = { false }
+    isPinned: (SessionSummary) -> Boolean = { false },
+    pcNotOpenUris: Set<String> = emptySet()
 ): List<SessionSummary> = sessions.sortedBy { s ->
     val envId = s.environmentId
     val live = envId != null && envId in onlineHostIds && s.isLiveCapable &&
@@ -1379,8 +1380,10 @@ internal fun orderLiveSessionsFirst(
     when {
         isPinned(s) -> 0
         attention[s.id] == SessionAttention.NEEDS_ATTENTION -> 1
+        // Drivable, but its providers.json models are unavailable until the PC opens it: after normal live ones.
+        live && s.ahpResourceUri != null && s.ahpResourceUri in pcNotOpenUris -> 3
         live -> 2
-        else -> 3
+        else -> 4
     }
 }
 

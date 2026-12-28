@@ -429,6 +429,19 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun pcNotOpenSessionsSortAfterLiveBeforeOffline() {
+        fun s(id: String, env: String) = SessionSummary(id = id, state = "idle", environmentId = env, ahpResourceUri = "ahp-session:/$id")
+        val ordered = io.github.rinceyuan.pilot.ui.orderLiveSessionsFirst(
+            sessions = listOf(s("off", "h2"), s("notOpen", "h1"), s("live", "h1")),
+            onlineHostIds = setOf("h1"),
+            hostActiveSessionUris = emptyMap(),
+            attention = emptyMap(),
+            pcNotOpenUris = setOf("ahp-session:/notOpen")
+        )
+        assertEquals(listOf("live", "notOpen", "off"), ordered.map { it.id })
+    }
+
+    @Test
     fun pinnedSessionsSortBeforeAttention() {
         val sessions = listOf("p", "x", "done", "todo").map { SessionSummary(id = it) }
         val state = MainUiState(
