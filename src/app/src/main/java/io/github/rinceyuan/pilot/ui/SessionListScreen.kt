@@ -844,6 +844,7 @@ fun SessionListScreen(
                         hostShortName = state.hostShortNameFor(session.environmentId),
                         isHostOnline = isHostOnline,
                         hostConfirmedActive = hostConfirmedActive,
+                        pcNotOpen = session.ahpResourceUri != null && session.ahpResourceUri in state.pcNotOpenSessionUris,
                         isPinned = state.isPinned(session),
                         attention = state.attentionSessions[session.id],
                         onClick = { onOpenSession(session) },
@@ -1126,6 +1127,7 @@ private fun SessionCard(
     hostShortName: String?,
     isHostOnline: Boolean,
     hostConfirmedActive: Boolean? = null,
+    pcNotOpen: Boolean = false,
     isPinned: Boolean = false,
     attention: SessionAttention? = null,
     onClick: () -> Unit,
@@ -1227,6 +1229,7 @@ private fun SessionCard(
                 // The dot + border already show run state; this badge only flags sessions you can't drive live.
                 val connectivityBadge = when {
                     isStaleOnHost -> "离线"
+                    liveControllable && pcNotOpen -> "电脑未打开"
                     liveControllable -> null
                     session.state == "disposed" -> "已关"
                     else -> "只读"

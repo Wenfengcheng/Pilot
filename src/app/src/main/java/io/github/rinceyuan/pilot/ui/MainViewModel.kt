@@ -88,6 +88,8 @@ data class MainUiState(
     val attentionSessions: Map<String, SessionAttention> = emptyMap(),
     val pinnedTaskIds: Set<String> = emptySet(),
     val localPinnedSessionIds: Set<String> = emptySet(),
+    /** AHP session URIs found not open on the PC (a providers.json model was unavailable); see TokenStore. */
+    val pcNotOpenSessionUris: Set<String> = emptySet(),
     val isNetworkOffline: Boolean = false,
     val isBatteryOptimizationIgnored: Boolean = true,
     val batteryPromptDismissed: Boolean = false,
@@ -547,6 +549,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         io.github.rinceyuan.pilot.data.DebugLogRecorder.startIfDebug(application)
+        // Zero-cost "not open on the PC" mark: a turn that failed with "Model M365/... is not available" proves the
+        // host woke the session for the phone; a later turn served by a providers.json model proves it is open again.
+        viewModelScope.launch {
+            liveState.map { s -> s.sessionUri to s.turns.lastOrNull()?.takeIf { !it.isActive } }
+                .distinctUntilChanged()
+                .collect { (uri, turn) ->
+                    if (uri == null || turn == null) return@collect
+                    val notOpen = when {
+                        turn.parts.any { p ->
+                            (p as? ChatPart.Markdown)?.content?.let(AhpExtrasParser::byokUnavailableModel) != null
+                        } -> true
+                        turn.state != "error" && turn.modelId?.contains('/') == true -> false
+                        else -> return@collect
+                    }
+                    if (notOpen == (uri in _uiState.value.pcNotOpenSessionUris)) return@collect
+                    val next = tokenStore.setPcNotOpenSession(uri, notOpen)
+                    _uiState.update { it.copy(pcNotOpenSessionUris = next) }
+                }
+        }
         // The chat snapshot does not carry running background shells, so a turn the CLI holds open for one looked
         // like it was still generating. Read them once per attach; live backgroundWork actions keep them current.
         viewModelScope.launch {
@@ -689,6 +710,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 steerByDefault = tokenStore.isSteerByDefault(),
                 lastCreateSessionMode = tokenStore.getLastCreateSessionMode(),
                 localPinnedSessionIds = tokenStore.getLocalPinnedSessionIds(),
+                pcNotOpenSessionUris = tokenStore.getPcNotOpenSessionUris(),
                 recentDirectoriesByHost = tokenStore.getRecentDirectories(),
                 batteryPromptDismissed = tokenStore.isBatteryPromptDismissed(),
                 isBatteryOptimizationIgnored = checkBatteryOptimizationIgnored(),

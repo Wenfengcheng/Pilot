@@ -191,6 +191,27 @@ class TokenStore internal constructor(
         return DEFAULT_QUICK_PHRASES
     }
 
+    /**
+     * Session URIs whose last turn failed because a providers.json model was unavailable: the session was woken by the
+     * host for the phone and is not open in a terminal on the PC. Entries expire after [PC_NOT_OPEN_TTL_MS].
+     */
+    fun getPcNotOpenSessionUris(nowMs: Long = System.currentTimeMillis()): Set<String> =
+        prefs.getStringSet(KEY_PC_NOT_OPEN, emptySet()).orEmpty().mapNotNull { entry ->
+            val uri = entry.substringBeforeLast('|')
+            val at = entry.substringAfterLast('|').toLongOrNull() ?: return@mapNotNull null
+            uri.takeIf { nowMs - at < PC_NOT_OPEN_TTL_MS }
+        }.toSet()
+
+    fun setPcNotOpenSession(sessionUri: String, notOpen: Boolean, nowMs: Long = System.currentTimeMillis()): Set<String> {
+        val kept = prefs.getStringSet(KEY_PC_NOT_OPEN, emptySet()).orEmpty().filter { entry ->
+            val at = entry.substringAfterLast('|').toLongOrNull() ?: return@filter false
+            entry.substringBeforeLast('|') != sessionUri && nowMs - at < PC_NOT_OPEN_TTL_MS
+        }.toMutableSet()
+        if (notOpen) kept += "$sessionUri|$nowMs"
+        prefs.edit().putStringSet(KEY_PC_NOT_OPEN, kept).apply()
+        return getPcNotOpenSessionUris(nowMs)
+    }
+
     fun getLocalPinnedSessionIds(): Set<String> {
         return prefs.getStringSet("local_pinned_sessions", emptySet())?.toSet().orEmpty()
     }
@@ -548,6 +569,9 @@ class TokenStore internal constructor(
         internal const val KEY_PINNED_BG_REFRESH_ENABLED = "pinned_bg_refresh_enabled_v1"
         internal const val KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES = "pinned_bg_refresh_interval_minutes_v1"
         internal const val KEY_PINNED_PREWARM_ENABLED = "pinned_prewarm_enabled_v1"
+        internal const val KEY_PC_NOT_OPEN = "pc_not_open_sessions_v1"
+        /** The user may open the session on the PC meanwhile; an old mark is no longer trustworthy. */
+        internal const val PC_NOT_OPEN_TTL_MS = 12 * 60 * 60_000L
         internal const val KEY_PINNED_PREWARM_WIFI_ONLY = "pinned_prewarm_wifi_only_v1"
         internal const val KEY_LAST_PINNED_BG_REFRESH_AT_MS = "last_pinned_bg_refresh_at_ms_v1"
         internal const val KEY_PINNED_OBSERVED_STATES = "pinned_observed_states_v1"

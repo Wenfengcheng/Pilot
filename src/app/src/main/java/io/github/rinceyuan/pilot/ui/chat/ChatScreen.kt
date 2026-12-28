@@ -204,6 +204,8 @@ fun ChatScreen(
     onWithdrawPendingMessage: (String, String) -> Unit = { _, _ -> },
     /** Background work the open turn waits on (see MainViewModel.backgroundWaitLabel), or null. */
     backgroundWaitLabel: String? = null,
+    /** This session was found not open on the PC: providers.json models are unavailable to it. */
+    pcNotOpen: Boolean = false,
     onReorderQueuedMessages: (List<String>) -> Unit,
     onConfirmToolCall: (String, String, Boolean, String?, String?, String?) -> Unit,
     onConfirmToolCallResult: (String, String, Boolean) -> Unit,
@@ -1059,6 +1061,15 @@ fun ChatScreen(
                                     hapticConfirmToolCall(approvalTurnId, approvalTool.id, false, optionId, null, null)
                                 }
                             }
+                        )
+                    }
+
+                    if (pcNotOpen && liveState.phase == ConnectionPhase.CONNECTED) {
+                        Text(
+                            text = "此会话在电脑上未打开（由手机唤醒），电脑上的自定义模型（M365/… 等）不可用，请选云端模型",
+                            fontSize = 11.5.sp,
+                            color = GhColors.TextSecondary,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         )
                     }
 

@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
                             onCancelPendingMessage = vm::cancelPendingMessage,
                             onWithdrawPendingMessage = vm::withdrawPendingMessageToDraft,
                             backgroundWaitLabel = backgroundWaitLabel,
+                            pcNotOpen = liveState.sessionUri?.let { it in uiState.pcNotOpenSessionUris } == true,
                             onReorderQueuedMessages = vm::reorderQueuedMessages,
                             onConfirmToolCall = vm::confirmToolCall,
                             onConfirmToolCallResult = vm::confirmToolCallResult,
