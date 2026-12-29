@@ -23,6 +23,7 @@ import io.github.rinceyuan.pilot.auth.GitHubDeviceAuth
 import io.github.rinceyuan.pilot.data.BackgroundWorkItem
 import io.github.rinceyuan.pilot.data.ChatCompletionItem
 import io.github.rinceyuan.pilot.data.ChatInputAnswerPayload
+import io.github.rinceyuan.pilot.data.ChatInputRequest
 import io.github.rinceyuan.pilot.data.ChatPart
 import io.github.rinceyuan.pilot.data.ConnectStepState
 import io.github.rinceyuan.pilot.data.ConnectionPhase
@@ -4340,29 +4341,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else null
     }
 
-    private fun wearAttention(session: SessionSummary): String? {
-        val live = liveState.value
-        if (isWearSessionCurrent(session)) {
-            if (AhpParser.findPendingApprovalTool(live.turns) != null) return io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_APPROVAL
-            if (AhpParser.findPendingInputRequest(live.turns) != null) return io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT
-        }
-        return when (_uiState.value.attentionSessions[session.id]) {
+    /** Same 待办 / 未读 as the session list on the phone (the band shows them in the same colours). */
+    private fun wearAttention(session: SessionSummary): String? =
+        when (_uiState.value.attentionSessions[session.id]) {
             SessionAttention.NEEDS_ATTENTION -> io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT
             SessionAttention.COMPLETED -> io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_DONE
             null -> null
         }
+
+    /**
+     * The question Copilot is waiting on in the live chat right now: only one in its last turn while that turn is
+     * still running. An unanswered question left in an earlier or finished turn no longer blocks anything, so the
+     * band's 继续 must go out as a normal message instead of being refused as an answer to it.
+     */
+    private fun wearPendingInput(): ChatInputRequest? {
+        val last = liveState.value.turns.lastOrNull { !it.isInternal }?.takeIf { it.isActive } ?: return null
+        return AhpParser.findPendingInputRequest(listOf(last))
     }
 
     private fun wearListItems(): List<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem> {
         val st = _uiState.value
         val now = System.currentTimeMillis()
-        val rank = mapOf(
-            io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_APPROVAL to 0,
-            io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT to 1,
-            io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_DONE to 2
-        )
+        // Same order as the phone's list: pinned first, then 待办, then the rest (newest first within each).
         return st.sessions
-            .filter { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
+            .filter { st.isPinned(it) || (it.isLiveCapable && (it.state == "in_progress" || it.state == "idle")) }
             .map { s ->
                 val running = s.state == "in_progress" || (isWearSessionCurrent(s) && liveState.value.activeTurnId != null)
                 val updatedMs = io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(s.lastUpdatedAt)?.toEpochMilli()
@@ -4372,11 +4374,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     host = st.hostShortNameFor(s.environmentId),
                     running = running,
                     attention = wearAttention(s),
-                    updatedMinutesAgo = updatedMs?.let { ((now - it) / 60_000L).coerceAtLeast(0L) }
+                    updatedMinutesAgo = updatedMs?.let { ((now - it) / 60_000L).coerceAtLeast(0L) },
+                    pinned = st.isPinned(s),
+                    offline = !(s.isLiveCapable && (s.state == "in_progress" || s.state == "idle"))
                 ) to (updatedMs ?: 0L)
             }
             .sortedWith(compareBy<Pair<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem, Long>> { (item, _) ->
-                rank[item.attention] ?: if (item.running) 3 else 4
+                when {
+                    item.pinned -> 0
+                    item.attention == io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT -> 1
+                    else -> 2
+                }
             }.thenByDescending { it.second })
             .map { it.first }
             .take(io.github.rinceyuan.pilot.wear.WearProtocol.MAX_LIST_ITEMS)
@@ -4388,6 +4396,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = isWearSessionCurrent(session)
         val turns = if (current && live.turns.isNotEmpty()) live.turns
         else runCatching { ahpClient.loadCachedSessionSnapshot(session.ahpResourceUri)?.turns }.getOrNull().orEmpty()
+        val defaultPhrases = listOf("继续") + _uiState.value.quickPhrases.filter { it != "继续" && it != "暂停" }
+        val input = if (current) wearPendingInput() else null
+        val q = input?.questions?.singleOrNull()
+        // A waiting question gets its own answers as buttons (wearSend maps them back); several questions or a
+        // choice without options can only be answered on the phone.
+        val choices = when {
+            input == null -> null
+            q == null -> if (input.questions.isEmpty()) defaultPhrases else emptyList()
+            q.kind == "boolean" -> listOf("是", "否")
+            q.kind == "single-select" || q.kind == "multi-select" -> q.options.map { it.label }
+            q.kind == "text" -> defaultPhrases
+            else -> emptyList()
+        }
+        val question = input?.let {
+            val text = q?.let { listOf(it.title, it.message).firstOrNull { s -> s.isNotBlank() } } ?: it.message
+            when {
+                choices.isNullOrEmpty() -> "请在手机上回答：" + text.ifBlank { "${it.questions.size} 个问题" }
+                else -> text.ifBlank { "Copilot 在等你回答" }
+            }
+        }
         return io.github.rinceyuan.pilot.wear.WearProtocol.Detail(
             sid = sid,
             title = session.displayTitle,
@@ -4400,7 +4428,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             approvalTool = if (current) AhpParser.findPendingApprovalTool(live.turns)?.second?.let { tc ->
                 tc.displayName.ifBlank { tc.toolName }
             } else null,
-            phrases = listOf("继续") + _uiState.value.quickPhrases.filter { it != "继续" && it != "暂停" },
+            question = question,
+            phrases = choices ?: defaultPhrases,
             blockedReason = wearBlockedReason(sid) ?: if (!session.isLiveCapable) "会话不在线" else null
         )
     }
@@ -4494,9 +4523,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!session.isLiveCapable) return false to "会话不在线"
         val live = liveState.value
         if (isWearSessionCurrent(session) && live.phase == ConnectionPhase.CONNECTED && !ahpSuspendedForScreenOff) {
-            AhpParser.findPendingInputRequest(live.turns)?.let { request ->
-                // A question is waiting: answer it (a chat message would queue behind the blocked turn).
-                val answers = answerInputRequestFromText(request, text) ?: return false to "这个问题需要在手机上选择"
+            wearPendingInput()?.let { request ->
+                // A question is waiting: answer it (a chat message would queue behind the blocked turn). The band's
+                // buttons carry option labels clipped to MAX_PHRASE_CHARS: map them back to the full label.
+                val label = request.questions.singleOrNull()?.options?.firstOrNull {
+                    io.github.rinceyuan.pilot.wear.WearProtocol.clip(it.label, io.github.rinceyuan.pilot.wear.WearProtocol.MAX_PHRASE_CHARS) == text
+                }?.label ?: text
+                val answers = answerInputRequestFromText(request, label) ?: return false to "这个问题需要在手机上回答"
                 return if (completeInputRequest(request.id, "accept", answers)) true to "已回答" else false to "发送失败"
             }
             // The composer's pending images belong to the phone's draft, not to this band reply.

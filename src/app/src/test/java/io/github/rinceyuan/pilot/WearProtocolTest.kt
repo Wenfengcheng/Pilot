@@ -51,7 +51,7 @@ class WearProtocolTest {
             WearProtocol.Detail(
                 sid = "s1", title = "标题".repeat(50), host = "NAS", live = true, connecting = false, running = false,
                 attention = null, snippet = WearProtocol.lastReplyText(turns), approvalTool = null,
-                phrases = listOf("继续", "好", "可以", "再看看"), blockedReason = null
+                phrases = listOf("继续", "好", "可以", "再看看", "暂停"), blockedReason = null
             )
         )
         val obj = unwrap(bytes)

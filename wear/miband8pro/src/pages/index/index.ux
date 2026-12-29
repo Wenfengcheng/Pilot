@@ -30,6 +30,9 @@
       <list-item type="blocked" class="ditem" if="{{ blocked }}">
         <text class="blocked">{{ blocked }}</text>
       </list-item>
+      <list-item type="question" class="ditem" if="{{ question }}">
+        <text class="question">{{ question }}</text>
+      </list-item>
       <list-item type="approval" class="ditem" if="{{ showApproval }}">
         <text class="tool">待批准：{{ tool }}</text>
         <div class="pair">
@@ -79,8 +82,9 @@ let started = false
 
 function describe(item) {
   const parts = []
+  if (item.pin) parts.push('置顶')
   if (item.host) parts.push(item.host)
-  parts.push(item.attn ? ATTN_LABEL[item.attn] || '' : item.run ? '运行中' : '空闲')
+  parts.push(item.attn ? ATTN_LABEL[item.attn] || '' : item.off ? '离线' : item.run ? '运行中' : '空闲')
   if (item.ago !== undefined) {
     parts.push(item.ago < 1 ? '刚刚' : item.ago < 60 ? item.ago + '分钟前' : Math.floor(item.ago / 60) + '小时前')
   }
@@ -106,6 +110,7 @@ export default {
     metaColor: '#8b949e',
     snippet: '',
     tool: '',
+    question: '',
     blocked: '',
     showApproval: false,
     showStop: false,
@@ -178,7 +183,7 @@ export default {
       this.items = (msg.items || []).map((item) => ({
         sid: item.sid,
         title: item.title,
-        color: (item.attn && ATTN_COLOR[item.attn]) || (item.run ? '#3fb950' : '#58a6ff'),
+        color: (item.attn && ATTN_COLOR[item.attn]) || (item.off ? '#6e7681' : item.run ? '#3fb950' : '#58a6ff'),
         sub: describe(item)
       }))
       this.connected = true
@@ -270,6 +275,7 @@ export default {
     this.metaColor = '#8b949e'
     this.snippet = ''
     this.tool = ''
+    this.question = ''
     this.blocked = ''
     this.showApproval = false
     this.showStop = false
@@ -327,13 +333,18 @@ export default {
     this.snippet = msg.snippet || ''
     this.tool = msg.tool || ''
     this.blocked = msg.blocked || ''
-    const phrases = msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
+    this.question = msg.q || ''
+    // While Copilot waits on a question the phone sends its answers (none: answer it on the phone).
+    const phrases = msg.q ? msg.phrases || [] : msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
     this.actionPhrases = this.blocked ? [] : phrases
     this.showApproval = !this.blocked && !!this.tool
     this.showStop = !this.blocked && !!msg.run
     const host = msg.host ? msg.host + ' · ' : ''
     if (msg.connecting) {
       this.meta = host + '连接中…'
+      this.metaColor = '#d29922'
+    } else if (msg.q) {
+      this.meta = host + '等你回答'
       this.metaColor = '#d29922'
     } else if (msg.tool) {
       this.meta = host + '等待批准'
@@ -542,6 +553,11 @@ export default {
   color: #c9d1d9;
   padding: 12px;
   background-color: #161b22;
+}
+.question {
+  width: 296px;
+  font-size: 22px;
+  color: #d29922;
 }
 .blocked {
   width: 296px;

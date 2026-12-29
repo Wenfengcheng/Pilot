@@ -23,7 +23,7 @@ object WearProtocol {
     const val MAX_LIST_ITEMS = 8
     const val MAX_TITLE_CHARS = 40
     const val MAX_SNIPPET_CHARS = 240
-    const val MAX_PHRASES = 3
+    const val MAX_PHRASES = 4
     const val MAX_PHRASE_CHARS = 16
     const val MAX_SEND_CHARS = 500
 
@@ -57,7 +57,10 @@ object WearProtocol {
         val host: String?,
         val running: Boolean,
         val attention: String?,
-        val updatedMinutesAgo: Long?
+        val updatedMinutesAgo: Long?,
+        val pinned: Boolean = false,
+        /** Not drivable now (host offline or session closed); listed only because it is pinned. */
+        val offline: Boolean = false
     )
 
     data class Detail(
@@ -71,6 +74,8 @@ object WearProtocol {
         val attention: String?,
         val snippet: String,
         val approvalTool: String?,
+        /** A question Copilot is waiting on; [phrases] are then its choices when the band can answer it. */
+        val question: String? = null,
         val phrases: List<String>,
         /** Why actions are unavailable, shown instead of them (e.g. the phone shows another chat). */
         val blockedReason: String?
@@ -125,6 +130,8 @@ object WearProtocol {
                     put("run", item.running)
                     item.attention?.let { put("attn", it) }
                     item.updatedMinutesAgo?.let { put("ago", it) }
+                    if (item.pinned) put("pin", true)
+                    if (item.offline) put("off", true)
                 })
             }
         })
@@ -142,6 +149,7 @@ object WearProtocol {
         d.attention?.let { put("attn", it) }
         put("snippet", clip(d.snippet, MAX_SNIPPET_CHARS, keepEnd = true))
         d.approvalTool?.let { put("tool", clip(it, 24)) }
+        d.question?.let { put("q", clip(it, 80)) }
         put("phrases", buildJsonArray {
             d.phrases.filter { it.isNotBlank() }.take(MAX_PHRASES).forEach { add(JsonPrimitive(clip(it, MAX_PHRASE_CHARS))) }
         })
