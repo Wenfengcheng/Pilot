@@ -1888,21 +1888,44 @@ class AhpSessionClient(
      * (10-20 s) during which it may answer nothing, and a dead host is left to that request's own timeout.
      */
     private fun verifyRestoredSocketInBackground(ws: WebSocket, envId: String) {
-        val group = toHostGroup ?: return
+        backfillScope.launch {
+            if (!relayAcksPing(ws, RESTORED_SOCKET_ACK_TIMEOUT_MS)) {
+                failCurrentSocket(ws, "中继连接已失效", "restored parked socket env=$envId: no relay ack")
+            }
+        }
+    }
+
+    /**
+     * Sends a ping on [ws] asking the relay for an ack: true once the relay acknowledged it, i.e. the socket still
+     * carries traffic. Says nothing about the host, which may be busy (see [verifyRestoredSocketInBackground]).
+     */
+    private suspend fun relayAcksPing(ws: WebSocket, timeoutMs: Long): Boolean {
+        val group = toHostGroup?.takeIf { webSocket === ws } ?: return false
         val ping = buildJsonObject {
             put("jsonrpc", "2.0")
             put("id", rpcIdGen.getAndIncrement())
             put("method", "ping")
             put("params", buildJsonObject { put("channel", "ahp-root://") })
         }
-        val acks = sendRpcEnvelopes(ws, group, ping, trackAcks = true)
-        backfillScope.launch {
-            val acked = acks != null && withTimeoutOrNull(RESTORED_SOCKET_ACK_TIMEOUT_MS) {
+        val acks = sendRpcEnvelopes(ws, group, ping, trackAcks = true) ?: return false
+        try {
+            return withTimeoutOrNull(timeoutMs) {
                 runCatching { acks.map { it.second }.awaitAll() }.isSuccess
             } == true
-            acks?.forEach { pendingAcks.remove(it.first) }
-            if (!acked) failCurrentSocket(ws, "中继连接已失效", "restored parked socket env=$envId: no relay ack")
+        } finally {
+            acks.forEach { pendingAcks.remove(it.first) }
         }
+    }
+
+    /**
+     * Whether the live socket survived a default-network change. A socket stays on the network it was opened on, so
+     * when Wi-Fi is merely outranked by mobile data (device: a weak Wi-Fi brought up a new mobile network every
+     * ~30 s and dropped it again) it keeps working; reconnecting moved it onto the short-lived network instead.
+     */
+    suspend fun currentSocketStillCarriesTraffic(timeoutMs: Long = NETWORK_SWITCH_PROBE_TIMEOUT_MS): Boolean {
+        val ws = webSocket ?: return false
+        if (connectedEnvId == null) return false
+        return relayAcksPing(ws, timeoutMs)
     }
 
     /**
@@ -3274,6 +3297,8 @@ class AhpSessionClient(
         internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
         /** A relay ack takes one round trip to the relay (well under a second on device); allow for a weak network. */
         internal const val RESTORED_SOCKET_ACK_TIMEOUT_MS = 6_000L
+        /** A socket left on a network that is still up acks within a round trip; a stalled one costs this wait. */
+        internal const val NETWORK_SWITCH_PROBE_TIMEOUT_MS = 3_000L
         /** A host's client id older than this is not offered to `reconnect` (its host state may be gone). */
         internal const val RECONNECT_TICKET_MAX_AGE_MS = 3 * 60 * 60_000L
         /** Azure Web PubSub keeps a dropped reliable connection's session for about a minute. */

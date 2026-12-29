@@ -2071,15 +2071,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val canFastNativeResume = cachedMatchingOnline != null &&
                 cachedMatchingOnline.findAuthHpkeKey() != null &&
                 ahpClient.canAttemptAwpsNativeResume(cachedMatchingOnline.id)
-            // A forced reconnect re-read the host list (1.1-1.7 s on device) before even starting the tunnel, on
-            // every return from screen-off. A list fetched minutes ago still has the host's keys; only after an
-            // attach failed (host restarted with new keys, went offline) is it read again first.
-            val envsFresh = !envKeysSuspect &&
-                System.currentTimeMillis() - api.environmentsFetchedAtMs < ENV_KEYS_FRESH_MS
+            // A forced reconnect re-read the host list before even starting the tunnel (device: 1.1-2.9 s, and no
+            // host's keys ever changed). Only after an attach failed (host restarted with new keys, went offline;
+            // also a rejected background re-authentication) is it read first; an old list is re-read alongside.
+            val envsStale = System.currentTimeMillis() - api.environmentsFetchedAtMs >= ENV_KEYS_FRESH_MS
             val needsFreshEnvKeys = envs.isEmpty() ||
                 cachedMatchingOnline == null ||
                 cachedMatchingOnline.findAuthHpkeKey() == null ||
-                (forceReconnect && !canFastNativeResume && !envsFresh)
+                (forceReconnect && !canFastNativeResume && envKeysSuspect)
+            if (!needsFreshEnvKeys && forceReconnect && !canFastNativeResume && envsStale &&
+                inFlightEnvsDeferred?.isActive != true
+            ) {
+                viewModelScope.launch {
+                    val refreshed = runCatchingActive { api.listEnvironments(token) }.getOrNull() ?: return@launch
+                    _uiState.update { it.copy(environments = refreshed) }
+                }
+            }
             if (needsFreshEnvKeys) {
                 // Reuse the dashboard's in-flight listEnvironments call when available to save ~400ms on cold start.
                 val pendingDashboardEnvs = inFlightEnvsDeferred?.takeIf { it.isActive }
@@ -4735,6 +4742,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AppScreen.CHAT -> {
                     val session = st.activeSessionSummary ?: return@launch
                     if (session.isLiveCapable && liveState.value.phase != ConnectionPhase.READ_ONLY_HISTORY) {
+                        // The default network changing does not take the socket's own network down (device: a weak
+                        // Wi-Fi handed over to a mobile network for ~30 s, again and again, and each forced reconnect
+                        // moved the chat onto that short-lived network). Keep a socket that still gets through.
+                        val live = liveState.value
+                        if (live.phase == ConnectionPhase.CONNECTED && !live.isOversizedWithoutHistory) {
+                            val probeStartedAt = System.currentTimeMillis()
+                            if (ahpClient.currentSocketStillCarriesTraffic()) {
+                                diagnosticsLog.record(
+                                    CONN_LOG_TAG,
+                                    "network switch: live socket kept (relay ack ${System.currentTimeMillis() - probeStartedAt}ms)"
+                                )
+                                return@launch
+                            }
+                            diagnosticsLog.record(CONN_LOG_TAG, "network switch: live socket not answering; reconnecting")
+                        }
                         autoReconnectAttempts = 0
                         autoReconnectJob?.cancel()
                         // A new network may be fast enough for the full transcript that timed out before

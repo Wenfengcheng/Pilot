@@ -31,6 +31,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -992,6 +993,17 @@ class FakeHostConnectionTest {
         attach(forceReconnect = true)
         awaitState("back") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
         assertEquals("expired session not tried", 0, host.resumeCount.get())
+    }
+
+    @Test
+    fun networkSwitchProbe_keepsALiveSocketAndReportsADeadOne() {
+        attach()
+        assertTrue("live socket", runBlocking { client.currentSocketStillCarriesTraffic(timeoutMs = 3_000) })
+        assertEquals("not reconnected", 1, host.connectCount.get())
+        host.blackholeCurrentSocket()
+        val startedAt = System.currentTimeMillis()
+        assertFalse("dead socket", runBlocking { client.currentSocketStillCarriesTraffic(timeoutMs = 1_000) })
+        assertTrue("bounded wait", System.currentTimeMillis() - startedAt < 2_500)
     }
 
     @Test
