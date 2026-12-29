@@ -508,6 +508,30 @@ class ContextTierAndSessionFilterTest {
     }
 
     @Test
+    fun backfillMergeKeepsAnUnmatchedOlderCachedTurnOutOfTheBottom() {
+        fun turn(id: String, at: String, text: String) = ChatTurn(
+            id = id, startedAt = at, userText = text,
+            parts = listOf(ChatPart.Markdown(id = "$id-md", content = "a-$id"))
+        )
+        // Cloud keeps 80 turns, the disk copy only the newest 25: its first turn is a host-named one whose cloud
+        // copy has another id and text, and it starts inside the history window.
+        val history = listOf(
+            turn("c1", "2026-12-28T09:00:00Z", "a"),
+            turn("ev-2", "2026-12-28T10:32:19Z", ""),
+            turn("s3", "2026-12-28T11:00:00Z", "b"),
+            turn("s4", "2026-12-28T12:00:00Z", "c")
+        )
+        val diskCopy = listOf(
+            turn("copilot-turn-f99c", "2026-12-28T10:35:00Z", "<resume>"),
+            turn("s3", "2026-12-28T11:00:00Z", "b"),
+            turn("s4", "2026-12-28T12:00:00Z", "c")
+        )
+        val merged = AhpParser.mergeDeltaBypassTurns(history, diskCopy, preReconnectTurnIds = emptySet())
+        assertEquals("s4", merged.last().id)
+        assertEquals(listOf("c1", "ev-2", "copilot-turn-f99c", "s3", "s4"), merged.map { it.id })
+    }
+
+    @Test
     fun sessionListIsOrderedByRecentActivity() {
         fun s(id: String, updated: String?, created: String? = null) =
             SessionSummary(id = id, state = "idle", lastUpdatedAt = updated, createdAt = created)

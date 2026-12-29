@@ -913,8 +913,13 @@ fun AhpParser.mergeDeltaBypassTurns(
     // older than the history's first turn; those belong before it, not after the newest one.
     val historyStart = historicalTurns.firstOrNull()?.startedAt?.let(::parseTurnInstant)
     val firstSharedIdx = currentStateTurns.indexOfFirst { it.id in historicalIds }
+    val lastSharedIdx = currentStateTurns.indexOfLast { it.id in historicalIds }
     val olderLive = ArrayList<ChatTurn>()
     val liveNewTurns = ArrayList<ChatTurn>()
+    // Only turns after the last shared one can be new. An unmatched one before it (a host-named turn whose cloud copy
+    // has another id and text) was appended after the newest turn: device, a 25-turn disk copy merged into 80 cloud
+    // turns left a day-old reply at the bottom and hid every newer turn above it.
+    val strayLive = ArrayList<ChatTurn>()
     // Pre-reconnect turns the history lacks were dropped as stale, but one that has a reply really ran on the host:
     // the cloud export lags a just-finished turn, and a CLI-resumed session never exported some turns (device: two
     // turns fetched from the host vanished again on the next cloud-path attach). Only reply-less ones (an optimistic
@@ -931,15 +936,21 @@ fun AhpParser.mergeDeltaBypassTurns(
         val started = turn.startedAt?.let(::parseTurnInstant)
         val isOlder = if (started != null && historyStart != null) started.isBefore(historyStart)
         else firstSharedIdx >= 0 && idx < firstSharedIdx
-        if (isOlder) olderLive += turn else liveNewTurns += turn
+        when {
+            isOlder -> olderLive += turn
+            idx < lastSharedIdx -> if (started != null) strayLive += turn else olderLive += turn
+            else -> liveNewTurns += turn
+        }
     }
+    fun placeStray(merged: List<ChatTurn>) =
+        if (strayLive.isEmpty()) merged else insertTurnsByStartTime(merged, strayLive)
     if (keptPreReconnect.isNotEmpty()) {
         return insertTurnsByStartTime(mergeDeltaBypassTurns(historicalTurns, currentStateTurns.filterNot { t ->
             keptPreReconnect.any { it.id == t.id }
         }, preReconnectTurnIds), keptPreReconnect)
     }
     if (liveNewTurns.isEmpty() || historicalTurns.isEmpty()) {
-        return olderLive + historicalTurns + liveNewTurns
+        return placeStray(olderLive + historicalTurns + liveNewTurns)
     }
     val firstLive = liveNewTurns.first()
     val lastHist = historicalTurns.last()
@@ -947,7 +958,7 @@ fun AhpParser.mergeDeltaBypassTurns(
         lastHist.userText.isNotBlank() &&
         lastHist.parts.none { it is ChatPart.ToolCall && isTaskCompleteTool(it) }
     if (!canFoldIntoLastHist) {
-        return olderLive + historicalTurns + liveNewTurns
+        return placeStray(olderLive + historicalTurns + liveNewTurns)
     }
     val existingPartIds = lastHist.parts.mapTo(HashSet()) { it.id }
     val mergedParts = lastHist.parts + firstLive.parts.filter { it.id !in existingPartIds }
@@ -962,7 +973,7 @@ fun AhpParser.mergeDeltaBypassTurns(
         modelContextTier = firstLive.modelContextTier ?: lastHist.modelContextTier,
         modelProviderId = firstLive.modelProviderId ?: lastHist.modelProviderId
     )
-    return olderLive + historicalTurns.dropLast(1) + folded + liveNewTurns.drop(1)
+    return placeStray(olderLive + historicalTurns.dropLast(1) + folded + liveNewTurns.drop(1))
 }
 
 
