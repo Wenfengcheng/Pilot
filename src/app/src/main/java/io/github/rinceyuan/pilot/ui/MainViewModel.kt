@@ -111,6 +111,9 @@ data class MainUiState(
     val wearState: io.github.rinceyuan.pilot.wear.WearBridgeState = io.github.rinceyuan.pilot.wear.WearBridgeState(),
     val wearBridgeEnabled: Boolean = true,
     val wearNotifyEnabled: Boolean = false,
+    /** Band app version the band last reported, and the one bundled in this APK (null = none bundled). */
+    val bandAppVersion: String? = null,
+    val bundledBandAppVersion: String? = null,
     val eyeComfort: EyeComfortConfig = EyeComfortConfig(),
     /** Unsaved settings shown while the eye-comfort dialog is open. */
     val eyeComfortPreview: EyeComfortConfig? = null,
@@ -4213,8 +4216,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Band app (wear/miband8pro) ---
 
     private fun startWearBridge() {
-        _uiState.update { it.copy(wearBridgeEnabled = tokenStore.wearBridgeEnabled, wearNotifyEnabled = tokenStore.wearNotifyEnabled) }
+        _uiState.update {
+            it.copy(
+                wearBridgeEnabled = tokenStore.wearBridgeEnabled,
+                wearNotifyEnabled = tokenStore.wearNotifyEnabled,
+                bandAppVersion = tokenStore.wearBandAppVersion
+            )
+        }
         applyBandAlertSink()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val bundled = io.github.rinceyuan.pilot.wear.BandAppInstaller.bundled(getApplication())?.versionName
+            _uiState.update { it.copy(bundledBandAppVersion = bundled) }
+        }
         // Dispatched (not immediate): this runs from the constructor, before later properties are initialized.
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             launch { wearBridge.state.collect { s -> _uiState.update { it.copy(wearState = s) } } }
@@ -4270,6 +4283,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = wearBridge.launchWearApp()
             diagnosticsLog.record("Wear", "launch band app -> ${result.exceptionOrNull()?.message ?: "ok"}")
             _uiState.update { it.copy(toastMessage = result.exceptionOrNull()?.let { e -> "打开失败：${e.message}" } ?: "已在手环上打开 Pilot") }
+        }
+    }
+
+    /** Hands the bundled band app to 表盘自定义工具, which installs it over Bluetooth. */
+    fun installBandApp() {
+        val result = io.github.rinceyuan.pilot.wear.BandAppInstaller.install(getApplication())
+        diagnosticsLog.record("Wear", "install band app -> ${result.exceptionOrNull()?.message ?: "opened installer"}")
+        _uiState.update {
+            it.copy(
+                toastMessage = result.exceptionOrNull()?.let { e -> "无法安装：${e.message}" }
+                    ?: "已在表盘自定义工具中打开；连不上手环时先强行停止小米运动健康，装完再打开它"
+            )
         }
     }
 
@@ -4400,13 +4425,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             diagnosticsLog.record("WearRpk", msg.text)
             return
         }
-        diagnosticsLog.record("Wear", "band -> ${msg::class.simpleName}")
+        val helloVersion = (msg as? io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello)?.version
+        diagnosticsLog.record("Wear", "band -> ${msg::class.simpleName}${helloVersion?.let { " $it" }.orEmpty()}")
         fun reply(rid: String, ok: Boolean, text: String) = wearBridge.send(p.resultMessage(rid, ok, text))
         viewModelScope.launch {
             when (msg) {
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping,
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Debug -> Unit
-                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello,
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello -> {
+                    msg.version?.takeIf { it != tokenStore.wearBandAppVersion }?.let { v ->
+                        tokenStore.wearBandAppVersion = v
+                        _uiState.update { it.copy(bandAppVersion = v) }
+                    }
+                    bandViewingSid = null
+                    pushWearUpdate(force = true)
+                }
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.ListRequest -> {
                     bandViewingSid = null
                     pushWearUpdate(force = true)

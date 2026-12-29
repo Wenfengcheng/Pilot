@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
                             onSetWearNotifyEnabled = vm::setWearNotifyEnabled,
                             onAuthorizeWear = vm::authorizeWear,
                             onLaunchBandApp = vm::launchBandApp,
+                            onInstallBandApp = vm::installBandApp,
                             onTestBandNotify = vm::testBandNotify,
                             onOpenSession = vm::openSession,
                             onCreateSession = vm::createNewRemoteSession,

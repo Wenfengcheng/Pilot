@@ -22,7 +22,7 @@
 
 <script>
 import router from '@system.router'
-import { on, send } from '../../common/bridge.js'
+import { on, send, VERSION } from '../../common/bridge.js'
 
 const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成' }
 const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
@@ -89,7 +89,7 @@ export default {
   refresh() {
     this.status = '连接中…'
     this.statusColor = '#8b949e'
-    send({ t: 'hello', v: 1 }, (ok) => {
+    send({ t: 'hello', v: 1, ver: VERSION }, (ok) => {
       if (!ok) this.showOffline()
     })
     this.clearWait()

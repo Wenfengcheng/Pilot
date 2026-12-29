@@ -36,7 +36,7 @@ object WearProtocol {
 
     sealed interface Incoming {
         /** The band app opened (or came back to its list). */
-        data object Hello : Incoming
+        data class Hello(val version: String?) : Incoming
         data object ListRequest : Incoming
         /** The band app is still open (keeps updates coming); nothing else to do. */
         data object Ping : Incoming
@@ -92,7 +92,7 @@ object WearProtocol {
         val sid = str("sid")
         val rid = str("rid")
         return when (str("t")) {
-            "hello" -> Incoming.Hello
+            "hello" -> Incoming.Hello(str("ver").take(20).ifEmpty { null })
             "list" -> Incoming.ListRequest
             "ping" -> Incoming.Ping
             "open" -> sid.takeIf { it.isNotEmpty() }?.let { Incoming.Open(it) }

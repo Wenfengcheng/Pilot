@@ -111,6 +111,37 @@ val deleteLiteApk = tasks.register<Delete>("deleteLiteApk") {
 }
 tasks.matching { it.name == "packageLite" }.configureEach { dependsOn(deleteLiteApk) }
 
+/**
+ * Bundles the newest band app built in wear/miband8pro/dist (`npm run build`) as assets/band/pilot-band.rpk, so
+ * Pilot can install or update it on the band (BandAppInstaller). Without a built RPK the APK simply has none.
+ */
+abstract class BundleBandRpk : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val rpks: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun bundle() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        val newest = rpks.files.filter { it.isFile }.maxByOrNull { it.lastModified() } ?: return
+        newest.copyTo(File(out, "band/pilot-band.rpk"), overwrite = true)
+    }
+}
+
+val bundleBandRpk = tasks.register<BundleBandRpk>("bundleBandRpk") {
+    rpks.from(fileTree(rootDir.resolve("../wear/miband8pro/dist")) { include("*.rpk") })
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(bundleBandRpk, BundleBandRpk::outputDir)
+    }
+}
+
 dependencies {
     // Xiaomi wearable SDK (band app <-> phone messaging through Mi Fitness), from Xiaomi's public
     // interconnect demo: https://cdn.cnbj3-fusion.fds.api.mi-img.com/quickapp-vela/interconnect_dev_test_demo.zip

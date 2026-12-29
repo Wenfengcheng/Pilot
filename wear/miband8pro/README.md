@@ -18,7 +18,9 @@ npm run build   # 输出 dist\io.github.rinceyuan.pilot.debug.<版本>.rpk
 
 ## 安装
 
-一条命令（推荐）：把 RPK 推到手机，并直接用表盘自定义工具的手环 8 Pro 蓝牙安装页打开它，跳过文件选择：
+**在 Pilot 里（推荐）**：Android 构建会把 `dist` 里最新的 RPK 打进 APK（`bundleBandRpk`）。Pilot 菜单 → 手环联动 → 安装/更新手环应用，会直接用表盘自定义工具的蓝牙安装页打开它。手环每次打开会报告版本，旧了会显示「手环应用可更新」。所以改了手环应用要先 `npm run build`，再构建 APK。`npm run build` 会先检查 `bridge.js` 的 `VERSION` 与 `manifest.json` 一致，并清空 `dist`。
+
+**一条命令**：把 RPK 推到手机，并直接用表盘自定义工具的手环 8 Pro 蓝牙安装页打开它，跳过文件选择：
 
 ```powershell
 .\scripts\install.ps1                      # 本机 adb

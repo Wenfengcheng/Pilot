@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- The bundled band app handed to 表盘自定义工具 (BandAppInstaller). -->
+    <cache-path name="band" path="band/" />
+</paths>

@@ -162,6 +162,7 @@ fun SessionListScreen(
     onSetWearNotifyEnabled: (Boolean) -> Unit = {},
     onAuthorizeWear: () -> Unit = {},
     onLaunchBandApp: () -> Unit = {},
+    onInstallBandApp: () -> Unit = {},
     onTestBandNotify: () -> Unit = {},
     onSetPinnedAutoRefreshConfig: (Boolean, Int, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onExportDiagnosticLogs: () -> Unit = {},
@@ -359,6 +360,7 @@ fun SessionListScreen(
             onSetNotifyEnabled = onSetWearNotifyEnabled,
             onAuthorize = onAuthorizeWear,
             onLaunchBandApp = onLaunchBandApp,
+            onInstallBandApp = onInstallBandApp,
             onTestNotify = onTestBandNotify,
             onDismiss = { showWearDialog = false }
         )
@@ -2225,12 +2227,23 @@ private fun eyeComfortSummary(c: EyeComfortConfig): String = when {
     else -> "强度${c.level.label} · 定时 ${formatMinuteOfDay(c.startMinute)}–${formatMinuteOfDay(c.endMinute)}"
 }
 
+/** The band runs an older band app than the one bundled in this APK. */
+private fun bandAppOutdated(state: MainUiState): Boolean {
+    val reported = state.bandAppVersion ?: return false
+    val bundled = state.bundledBandAppVersion ?: return false
+    return io.github.rinceyuan.pilot.wear.BandAppInstaller.isOutdated(reported, bundled)
+}
+
 private fun wearSummary(state: MainUiState): String {
     val w = state.wearState
     return when {
         !state.wearBridgeEnabled -> "已关闭"
         !w.miFitnessInstalled -> "需要小米运动健康"
-        w.listening -> "已连接 ${w.nodeName.orEmpty()}".trim() + if (w.wearAppInstalled == false) " · 手环未装 Pilot" else ""
+        w.listening -> "已连接 ${w.nodeName.orEmpty()}".trim() + when {
+            w.wearAppInstalled == false -> " · 手环未装 Pilot"
+            bandAppOutdated(state) -> " · 手环应用可更新"
+            else -> ""
+        }
         w.permitted == false -> "待授权"
         else -> w.error ?: "未连接"
     }
@@ -2243,6 +2256,7 @@ private fun WearSettingsDialog(
     onSetNotifyEnabled: (Boolean) -> Unit,
     onAuthorize: () -> Unit,
     onLaunchBandApp: () -> Unit,
+    onInstallBandApp: () -> Unit,
     onTestNotify: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2255,7 +2269,7 @@ private fun WearSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "在小米手环上查看需要处理的会话，并发送「继续」、快捷短语、批准或停止。手环应用通过小米运动健康与 Pilot 通信，" +
-                        "安装方法见仓库 wear/miband8pro/README.md。",
+                        "用「安装手环应用」经表盘自定义工具蓝牙安装。",
                     style = MaterialTheme.typography.bodySmall,
                     color = GhColors.TextSecondary
                 )
@@ -2279,7 +2293,10 @@ private fun WearSettingsDialog(
                         append("小米运动健康：").append(if (w.miFitnessInstalled) "已安装" else "未安装").append('\n')
                         append("手环：").append(w.nodeName ?: "未连接").append('\n')
                         append("授权：").append(when (w.permitted) { true -> "已授权"; false -> "未授权"; null -> "未知" }).append('\n')
-                        append("手环应用：").append(when (w.wearAppInstalled) { true -> "已安装"; false -> "未安装"; null -> "未知" }).append('\n')
+                        append("手环应用：").append(when (w.wearAppInstalled) { true -> "已安装"; false -> "未安装"; null -> "未知" })
+                        state.bandAppVersion?.takeIf { w.wearAppInstalled != false }?.let { append(' ').append(it) }
+                        state.bundledBandAppVersion?.let { append("（内置 ").append(it).append('）') }
+                        append('\n')
                         append("消息通道：").append(if (w.listening) "已连接" else "未连接")
                         w.error?.takeIf { !w.listening }?.let { append("（").append(it).append("）") }
                     },
@@ -2289,6 +2306,14 @@ private fun WearSettingsDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     TextButton(enabled = state.wearBridgeEnabled, onClick = onAuthorize) { Text("授权 / 重连", color = GhColors.Primary) }
                     TextButton(enabled = state.wearBridgeEnabled, onClick = onLaunchBandApp) { Text("在手环上打开", color = GhColors.Primary) }
+                    if (state.bundledBandAppVersion != null) {
+                        val label = when {
+                            w.wearAppInstalled == false -> "安装手环应用"
+                            bandAppOutdated(state) -> "更新手环应用"
+                            else -> "重装手环应用"
+                        }
+                        TextButton(onClick = onInstallBandApp) { Text(label, color = GhColors.Primary) }
+                    }
                     TextButton(enabled = state.wearBridgeEnabled, onClick = onTestNotify) { Text("测试提醒", color = GhColors.Primary) }
                 }
             }

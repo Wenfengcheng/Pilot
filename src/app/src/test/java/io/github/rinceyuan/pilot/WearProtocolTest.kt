@@ -2,6 +2,7 @@ package io.github.rinceyuan.pilot
 
 import io.github.rinceyuan.pilot.data.ChatPart
 import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.wear.BandAppInstaller
 import io.github.rinceyuan.pilot.wear.WearProtocol
 import io.github.rinceyuan.pilot.wear.WearProtocol.Incoming
 import kotlinx.serialization.json.Json
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,7 +25,8 @@ class WearProtocolTest {
         assertEquals(expected, parse("""{"t":"send","sid":"s1","text":"继续","rid":"r1"}"""))
         assertEquals(expected, parse("""{"data":{"t":"send","sid":"s1","text":"继续","rid":"r1"}}"""))
         assertEquals(expected, parse("""{"data":"{\"t\":\"send\",\"sid\":\"s1\",\"text\":\"继续\",\"rid\":\"r1\"}"}"""))
-        assertEquals(Incoming.Hello, parse("""{"t":"hello","v":1}"""))
+        assertEquals(Incoming.Hello(null), parse("""{"t":"hello","v":1}"""))
+        assertEquals(Incoming.Hello("1.0.3"), parse("""{"data":{"t":"hello","v":1,"ver":"1.0.3"}}"""))
         assertEquals(Incoming.Ping, parse("""{"t":"ping","v":1}"""))
         assertEquals(Incoming.Debug("rx string t=list"), parse("""{"data":{"t":"dbg","v":1,"m":"rx string t=list"}}"""))
         assertEquals(Incoming.Approve("s1", false, "r2"), parse("""{"t":"approve","sid":"s1","allow":false,"rid":"r2"}"""))
@@ -58,6 +61,22 @@ class WearProtocolTest {
         assertEquals(WearProtocol.MAX_TITLE_CHARS, obj["title"]!!.jsonPrimitive.content.length)
         assertEquals(WearProtocol.MAX_PHRASES, (obj["phrases"] as JsonArray).size)
         assertTrue("${bytes.size} bytes", bytes.size < 2_048)
+    }
+
+    @Test
+    fun bandAppInstaller_readsTheRpkVersionAndComparesNumerically() {
+        val rpk = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("app.js")); zip.write("x".toByteArray()); zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                zip.write("""{"package":"p","versionName":"1.0.10","versionCode":11}""".toByteArray()); zip.closeEntry()
+            }
+        }.toByteArray()
+        assertEquals(BandAppInstaller.BundledApp("1.0.10", 11), BandAppInstaller.readManifest(rpk.inputStream()))
+        assertTrue(BandAppInstaller.isOutdated("1.0.9", "1.0.10"))
+        assertTrue(BandAppInstaller.isOutdated("1.0", "1.0.1"))
+        assertFalse(BandAppInstaller.isOutdated("1.0.10", "1.0.10"))
+        assertFalse(BandAppInstaller.isOutdated("1.1.0", "1.0.10"))
     }
 
     @Test

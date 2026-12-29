@@ -420,6 +420,11 @@ class TokenStore internal constructor(
         get() = prefs.getBoolean(KEY_WEAR_NOTIFY_ENABLED, false)
         set(value) = prefs.edit { putBoolean(KEY_WEAR_NOTIFY_ENABLED, value) }
 
+    /** Version the band app last reported (in its `hello`); null until a band app new enough to report it. */
+    var wearBandAppVersion: String?
+        get() = prefs.getString(KEY_WEAR_BAND_APP_VERSION, null)
+        set(value) = prefs.edit { putString(KEY_WEAR_BAND_APP_VERSION, value) }
+
     /** Last mode chosen in the "New remote session" dialog (`interactive`, `plan`, or `autopilot`). */
     fun getLastCreateSessionMode(): String {
         val saved = prefs.getString(KEY_LAST_CREATE_SESSION_MODE, null)
@@ -625,6 +630,7 @@ class TokenStore internal constructor(
         const val MAX_PARKED_CONNECTION_MINUTES = 60
         internal const val KEY_WEAR_BRIDGE_ENABLED = "wear_bridge_enabled_v1"
         internal const val KEY_WEAR_NOTIFY_ENABLED = "wear_notify_enabled_v1"
+        internal const val KEY_WEAR_BAND_APP_VERSION = "wear_band_app_version_v1"
         internal const val KEY_EYE_COMFORT_ENABLED = "eye_comfort_enabled_v1"
         internal const val KEY_EYE_COMFORT_LEVEL = "eye_comfort_level_v1"
         internal const val KEY_EYE_COMFORT_SCHEDULED = "eye_comfort_scheduled_v1"
