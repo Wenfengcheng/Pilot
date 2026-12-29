@@ -69,11 +69,13 @@ cd src
 export ANDROID_HOME=/path/to/Android/Sdk
 
 # Run Android Lint static checks (use .\gradlew.bat on Windows)
-./gradlew lintDebug --no-daemon
+./gradlew lintDebug
 
 # Build R8-minified Release APK (~2.8 MB)
-./gradlew assembleRelease --no-daemon
+./gradlew assembleRelease
 ```
+
+Local builds reuse the warm Gradle daemon; add `--no-daemon` only for one-off CI builds.
 
 Output APK: `src/app/build/outputs/apk/release/app-release.apk` (falls back to debug signing when no custom release keystore is configured, so local builds work out of the box).
 

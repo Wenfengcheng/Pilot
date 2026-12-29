@@ -69,11 +69,13 @@ cd src
 export ANDROID_HOME=/path/to/Android/Sdk
 
 # 运行 Android Lint 静态检查（Windows 请使用 .\gradlew.bat）
-./gradlew lintDebug --no-daemon
+./gradlew lintDebug
 
 # 构建 R8 压缩版 Release APK（约 2.8 MB）
-./gradlew assembleRelease --no-daemon
+./gradlew assembleRelease
 ```
+
+本地构建会复用常驻的 Gradle daemon；只有 CI 等一次性构建才需要加 `--no-daemon`。
 
 编译产物位于：`src/app/build/outputs/apk/release/app-release.apk`（未配置自定义正式签名时自动回退至 debug 签名，开箱即可本地编译与覆盖安装）。
 
