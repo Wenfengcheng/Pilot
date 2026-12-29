@@ -206,6 +206,9 @@ fun ChatScreen(
     backgroundWaitLabel: String? = null,
     /** This session was found not open on the PC: providers.json models are unavailable to it. */
     pcNotOpen: Boolean = false,
+    /** A reply sent while connecting, held until the chat is connected. */
+    deferredSendText: String? = null,
+    onCancelDeferredSend: () -> Unit = {},
     onReorderQueuedMessages: (List<String>) -> Unit,
     onConfirmToolCall: (String, String, Boolean, String?, String?, String?) -> Unit,
     onConfirmToolCallResult: (String, String, Boolean) -> Unit,
@@ -984,6 +987,9 @@ fun ChatScreen(
                     HorizontalDivider(color = GhColors.Border)
                     // Cloud tasks are read-only history but accept text follow-ups through the steer API.
                     val canSend = isLiveConnected || cloudSteerable
+                    // While connecting one reply can be sent ahead; it goes out once connected (see MainViewModel.sendReply).
+                    val canDeferSend = liveState.phase == ConnectionPhase.CONNECTING && !isNetworkOffline && deferredSendText == null
+                    val canSubmit = canSend || canDeferSend
                     val canEditInput = liveState.phase != ConnectionPhase.READ_ONLY_HISTORY || cloudSteerable
                     LaunchedEffect(hasActiveTurn) {
                         if (!hasActiveTurn) sendAsSteering = steerByDefault
@@ -991,7 +997,7 @@ fun ChatScreen(
                     val onQuickPhrase: (String) -> Unit = { phrase ->
                         if (phrase == "暂停" && canSend && hasActiveTurn) {
                             hapticCancelTurn()
-                        } else if (canSend && !hasActiveTurn) {
+                        } else if (canSubmit && !hasActiveTurn) {
                             if (!hapticSendReply(phrase, false)) {
                                 onInputTextChange(if (inputText.isBlank()) phrase else "$inputText$phrase")
                             }
@@ -1014,12 +1020,42 @@ fun ChatScreen(
                             "向云端任务追加指令..."
                         liveState.phase == ConnectionPhase.READ_ONLY_HISTORY ->
                             "历史离线会话仅支持只读查看"
+                        liveState.phase == ConnectionPhase.CONNECTING && deferredSendText != null ->
+                            "正在连接，上一条消息连上后自动发送..."
                         liveState.phase == ConnectionPhase.CONNECTING ->
-                            "正在连接，可先输入或复制文字..."
+                            "正在连接，可先输入，连上后自动发送..."
                         else ->
                             "连接已断开（正在自动重连），文字仍可编辑和复制..."
                     }
 
+                    if (deferredSendText != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(GhColors.SurfaceVariant)
+                                .padding(start = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = null,
+                                tint = GhColors.Yellow,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "连上后自动发送：" + deferredSendText.ifBlank { "（图片）" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onCancelDeferredSend) {
+                                Text("取消", color = GhColors.Primary)
+                            }
+                        }
+                    }
                     val pendingApproval = remember(liveState.turns) {
                         AhpParser.findPendingApprovalTool(liveState.turns)
                     }
@@ -1307,7 +1343,7 @@ fun ChatScreen(
                                     )
                                 }
                             } else {
-                                val sendEnabled = canSend && hasLandscapePayload
+                                val sendEnabled = canSubmit && hasLandscapePayload
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
@@ -1497,11 +1533,11 @@ fun ChatScreen(
                                             sendAsSteering = steerByDefault
                                         }
                                     },
-                                    enabled = canSend && hasPayloadToSend,
+                                    enabled = canSubmit && hasPayloadToSend,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .background(
-                                            color = if (canSend && hasPayloadToSend) {
+                                            color = if (canSubmit && hasPayloadToSend) {
                                                 if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.UserBubble
                                             } else GhColors.SurfaceVariant,
                                             shape = RoundedCornerShape(14.dp)
@@ -1510,7 +1546,7 @@ fun ChatScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
                                         contentDescription = "发送",
-                                        tint = if (canSend && hasPayloadToSend) {
+                                        tint = if (canSubmit && hasPayloadToSend) {
                                             if (hasActiveTurn && sendAsSteering) GhColors.Bg else GhColors.TextPrimary
                                         } else GhColors.TextSecondary
                                     )

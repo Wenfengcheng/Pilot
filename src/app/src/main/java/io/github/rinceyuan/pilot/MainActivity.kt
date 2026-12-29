@@ -246,6 +246,8 @@ class MainActivity : ComponentActivity() {
                             onWithdrawPendingMessage = vm::withdrawPendingMessageToDraft,
                             backgroundWaitLabel = backgroundWaitLabel,
                             pcNotOpen = liveState.sessionUri?.let { it in uiState.pcNotOpenSessionUris } == true,
+                            deferredSendText = uiState.deferredSend?.takeIf { it.sessionKey == draftKey }?.text,
+                            onCancelDeferredSend = vm::cancelDeferredSend,
                             onReorderQueuedMessages = vm::reorderQueuedMessages,
                             onConfirmToolCall = vm::confirmToolCall,
                             onConfirmToolCallResult = vm::confirmToolCallResult,

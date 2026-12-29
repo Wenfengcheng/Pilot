@@ -73,6 +73,9 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 enum class AppScreen { LOGIN, SESSIONS, CHAT }
+
+/** [sessionKey] is the draft key of the chat it was typed in (session id). */
+data class DeferredSend(val sessionKey: String, val sessionUri: String?, val text: String, val steer: Boolean)
 enum class SessionFilter { ALL, LIVE, HISTORY }
 
 data class MainUiState(
@@ -102,6 +105,8 @@ data class MainUiState(
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
+    /** A reply sent while the chat was still connecting; it goes out as soon as the chat is connected. */
+    val deferredSend: DeferredSend? = null,
     val eyeComfort: EyeComfortConfig = EyeComfortConfig(),
     /** Unsaved settings shown while the eye-comfort dialog is open. */
     val eyeComfortPreview: EyeComfortConfig? = null,
@@ -1061,6 +1066,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         // every attach retry at the shortest delay forever.
                         if (liveConnectedSinceMs == 0L) liveConnectedSinceMs = System.currentTimeMillis()
                         autoReconnectJob?.cancel()
+                        ui.deferredSend?.takeIf { d ->
+                            d.sessionKey == activeSession.id && (d.sessionUri == null || d.sessionUri == live.sessionUri)
+                        }?.let { deferred -> flushDeferredSend(deferred) }
                         pendingNewSessionModel?.takeIf { it.sessionUri == live.sessionUri }?.let { pending ->
                             pendingNewSessionModel = null
                             // Auto too: see createAndAttachSession (the host default may be a providers.json model).
@@ -1966,6 +1974,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val token = tokenStore.token ?: return
         deferredUnsubscribeJob?.cancel()
         prewarmRetryJob?.cancel()
+        // A reply held for another chat's connection would never go out: return it to that chat's draft.
+        _uiState.value.deferredSend?.takeIf { it.sessionKey != session.id }?.let { cancelDeferredSend() }
         session.environmentId?.takeIf { it.isNotBlank() }?.let { envId ->
             synchronized(recentlyOpenedHostIds) {
                 recentlyOpenedHostIds.remove(envId)
@@ -3128,6 +3138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun backToSessions() {
+        cancelDeferredSend()
         pendingDeepLinkSessionId = null
         pendingNewSessionModel = null
         readOnlyAwaitingHostId = null
@@ -3214,6 +3225,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun flushDeferredSend(deferred: DeferredSend) {
+        if (_uiState.value.deferredSend != deferred) return
+        _uiState.update { it.copy(deferredSend = null) }
+        diagnosticsLog.record("ChatPerf", "deferred send released session=${deferred.sessionUri}")
+        if (!sendReply(deferred.text, deferred.steer)) restoreDeferredToDraft(deferred)
+    }
+
+    /** Takes back a reply held for the connection; its text returns to the input. */
+    fun cancelDeferredSend() {
+        val deferred = _uiState.value.deferredSend ?: return
+        _uiState.update { it.copy(deferredSend = null) }
+        restoreDeferredToDraft(deferred)
+    }
+
+    private fun restoreDeferredToDraft(deferred: DeferredSend) {
+        if (deferred.text.isBlank()) return
+        _uiState.update { st ->
+            val current = st.draftFor(deferred.sessionKey)
+            val merged = if (current.isBlank()) deferred.text else "${deferred.text}\n$current"
+            st.copy(draftMessages = st.draftMessages + (deferred.sessionKey to merged))
+        }
+    }
+
     fun sendReply(text: String, sendAsSteering: Boolean = false): Boolean {
         if (isActiveCloudSteerable) {
             if (text.isBlank()) return false
@@ -3225,6 +3259,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val attachments = _uiState.value.pendingImages
         val draftKey = _uiState.value.activeSessionSummary?.id
             ?: liveState.value.sessionUri?.removePrefix("ahp-session:/").orEmpty()
+        // Still connecting (e.g. the host is waking a dormant session, 10-20 s): hold the reply and send it once
+        // connected instead of making the user wait with the text typed.
+        val liveNow = liveState.value
+        if (liveNow.phase == ConnectionPhase.CONNECTING) {
+            if (text.isBlank() && attachments.isEmpty()) return false
+            if (_uiState.value.deferredSend != null || _uiState.value.isNetworkOffline || draftKey.isBlank()) return false
+            _uiState.update {
+                it.copy(
+                    deferredSend = DeferredSend(draftKey, liveNow.sessionUri, text, sendAsSteering),
+                    draftMessages = it.draftMessages - draftKey
+                )
+            }
+            diagnosticsLog.record("ChatPerf", "send deferred until connected session=${liveNow.sessionUri}")
+            return true
+        }
         val unrecoverableTurn = liveState.value.unrecoverableStuckTurnId
         if (!unrecoverableTurn.isNullOrBlank()) {
             _uiState.update { st ->

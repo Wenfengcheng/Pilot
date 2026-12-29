@@ -176,6 +176,24 @@ internal fun AhpSessionClient.buildFastReconnectProgress(hostLabel: String): Con
     startedAtMs = System.currentTimeMillis()
 )
 
+/**
+ * Runs a `reconnect` [block]; while it is still unanswered after a few seconds, the step explains why: the host is
+ * most likely starting a dormant session's runtime (device: 10-20 s), and a reply can already be sent ahead.
+ */
+internal suspend fun <T> AhpSessionClient.withDormantSessionHint(block: suspend () -> T): T {
+    val hint = backfillScope.launch {
+        kotlinx.coroutines.delay(DORMANT_SESSION_HINT_AFTER_MS)
+        advanceStep("补齐增量状态", "宿主机响应较慢，可能在唤醒休眠的会话（通常 10–20 秒），可先输入消息")
+    }
+    try {
+        return block()
+    } finally {
+        hint.cancel()
+    }
+}
+
+internal const val DORMANT_SESSION_HINT_AFTER_MS = 3_000L
+
 internal fun AhpSessionClient.advanceStep(label: String, detail: String? = null) {
     _state.update { s ->
         val idx = s.connectionProgress.steps.indexOfFirst { it.label == label }
@@ -470,7 +488,9 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
                 add(JsonPrimitive(chatUri))
             })
         }
-        val result = rpcCall("reconnect", reconnectParams, timeoutMs = 15_000, maxWhileStreamingMs = RECONNECT_MAX_STREAMING_MS).jsonObject
+        val result = withDormantSessionHint {
+            rpcCall("reconnect", reconnectParams, timeoutMs = 15_000, maxWhileStreamingMs = RECONNECT_MAX_STREAMING_MS).jsonObject
+        }
         val hostRestarted = adoptHostSeqAfterReconnect(result, prevSeq, env.id)
         connectedEnvId = env.id
         lastReconnectEnvId = env.id
@@ -2359,12 +2379,14 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         // timing out earlier resets the socket and redoes the whole handshake on top of that wait. Unless the
         // host's active list (unknown right after app start) confirms it is loaded, allow for that start.
         val confirmedLoaded = _state.value.hostActiveSessionUris[env.id]?.let { cached.sessionUri in it } == true
-        val result = rpcCall(
-            "reconnect",
-            reconnectParams,
-            timeoutMs = if (confirmedLoaded) 12_000 else 30_000,
-            maxWhileStreamingMs = RECONNECT_MAX_STREAMING_MS
-        ).jsonObject
+        val result = withDormantSessionHint {
+            rpcCall(
+                "reconnect",
+                reconnectParams,
+                timeoutMs = if (confirmedLoaded) 12_000 else 30_000,
+                maxWhileStreamingMs = RECONNECT_MAX_STREAMING_MS
+            ).jsonObject
+        }
         val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val missing = (result["missing"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
@@ -2439,6 +2461,98 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
 }
 
 /**
+ * Prewarms through the host's remembered client id: REST reconnect + `reconnect` (root channel only) + authenticate
+ * instead of `initialize` (device: full handshake ~4 s, fastReconnect ~2.3 s), so the socket is ready sooner after
+ * a screen-off sleep. Needs the host's profile (models, default directory) and a cached seq of one of its sessions;
+ * false lets the caller do the full handshake.
+ */
+internal suspend fun AhpSessionClient.tryFastPrewarm(token: String, env: EnvironmentInfo): Boolean = connectMutex.withLock {
+    if (webSocket != null && connectedEnvId == env.id) return@withLock true
+    val clientId = reconnectClientIdFor(env.id) ?: return@withLock false
+    val profile = hostProfiles[env.id] ?: return@withLock false
+    val hpkeKey = env.findAuthHpkeKey() ?: return@withLock false
+    val resumeSeq = synchronized(sessionSnapshotCacheLock) {
+        sessionSnapshotCache.values.filter { it.envId == env.id }.maxOfOrNull { it.lastServerSeq }
+    } ?: 0L
+    if (resumeSeq <= 0L) return@withLock false
+
+    val startedAt = System.currentTimeMillis()
+    lastSubscription = null
+    if (connectedEnvId != null && connectedEnvId != env.id) parkCurrentSocket()
+    closeSocketInternal()
+    lastSeenServerSeq.set(0L)
+    var ws: WebSocket? = null
+    try {
+        val conn = api.reconnectEnvironment(token, env.id, clientId)
+        ws = openSocketAndJoinGroups(conn)
+        val result = rpcCall(
+            "reconnect",
+            buildJsonObject {
+                put("channel", "ahp-root://")
+                put("clientId", conn.clientId)
+                put("lastSeenServerSeq", resumeSeq)
+                put("subscriptions", buildJsonArray { add(JsonPrimitive("ahp-root://")) })
+            },
+            timeoutMs = 15_000,
+            maxWhileStreamingMs = RECONNECT_MAX_STREAMING_MS
+        ).jsonObject
+        // A host restart is noticed here too; it resets this host's cached seqs so the next open reloads.
+        adoptHostSeqAfterReconnect(result, resumeSeq, env.id)
+        val meta = result["_meta"] as? JsonObject
+        val challenge = ((meta?.get("copilot.authChallenge") as? JsonObject)?.get("challenge") as? JsonPrimitive)?.contentOrNull
+            ?: throw IllegalStateException("reconnect 未返回 authChallenge")
+        // Awaited, unlike after a session reconnect: nothing else holds this socket, and an open session's own
+        // `reconnect` must not overtake it.
+        rpcCall(
+            "authenticate",
+            buildJsonObject {
+                put("channel", "ahp-root://")
+                put("resource", "https://api.github.com")
+                put(
+                    "token",
+                    HpkeSealer.sealAuthToken(
+                        keyId = hpkeKey.keyId,
+                        publicKeyBase64Url = hpkeKey.publicKey,
+                        challenge = challenge,
+                        oauthToken = token
+                    )
+                )
+            },
+            timeoutMs = 12_000
+        )
+        startAhpKeepAliveTimer(
+            (meta?.get("copilot.keepAliveTimeoutMs") as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L } ?: lastKeepAliveTimeoutMs
+        )
+        connectedEnvId = env.id
+        lastReconnectEnvId = env.id
+        lastReconnectClientId = conn.clientId
+        lastAuthToken = token
+        lastAuthEnv = env
+        lastAuthChallenge = challenge
+        _state.update {
+            it.copy(
+                availableModels = profile.availableModels.ifEmpty { it.availableModels },
+                defaultDirectory = profile.defaultDirectory.ifBlank { it.defaultDirectory },
+                localClientId = conn.clientId
+            )
+        }
+        refreshHostActiveSessionsInBackground(env.id)
+        onDiagEvent?.invoke("AhpPerf", "prewarm via fastReconnect env=${env.id} ms=${System.currentTimeMillis() - startedAt}")
+        true
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        runCatching { ws?.close(1000, "prewarm cancelled") }
+        closeSocketInternal()
+        throw ce
+    } catch (t: Throwable) {
+        onDiagEvent?.invoke("AhpPerf", "prewarm fastReconnect fallback env=${env.id} (${t.message})")
+        reconnectTickets.remove(env.id)
+        runCatching { ws?.close(1000, "prewarm fast reconnect fallback") }
+        closeSocketInternal()
+        false
+    }
+}
+
+/**
  * Silently warms the host WebSocket + HPKE handshake while the user is on the foreground session list,
  * so opening any session hits `canHotSwitch = true` and skips steps 1-3.
  */
@@ -2449,6 +2563,7 @@ suspend fun AhpSessionClient.prewarmHostConnection(
     parkSubscribedSession: Boolean = false
 ) {
     if (isConnectedToHost(env.id) || (currentSessionUri != null && !parkSubscribedSession)) return
+    if (runCatchingActive { tryFastPrewarm(token, env) }.getOrDefault(false)) return
     runCatchingActive {
         ensureConnected(
             token = token,

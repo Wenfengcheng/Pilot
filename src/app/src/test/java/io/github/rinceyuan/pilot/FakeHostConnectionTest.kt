@@ -967,6 +967,46 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun prewarmOfAHostLeftEarlier_usesItsClientIdInsteadOfInitialize() {
+        val hostB = FakeAhpHost("b").also { extraHosts += it }
+        hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")
+        attach()
+        attach(hostB)
+        awaitState("on B") { it.phase == ConnectionPhase.CONNECTED && text(it, "b1-m") == "from b" }
+        client.closeAllParkedConnections("screen off")
+        runBlocking { client.prewarmHostConnection("gh-token", host.env.also { routeTo = host }, parkSubscribedSession = true) }
+        assertTrue("A warm", client.isConnectedToHost(host.env.id))
+        assertEquals("no second initialize on A", 1, host.receivedMethods().count { it == "initialize" })
+        assertTrue("B parked", client.hasParkedConnection(hostB.env.id))
+        // The warm socket serves the next open of A as a hot switch.
+        host.emit(host.chatUri, turnStarted("t2", "meanwhile"))
+        attach(host)
+        awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri && st.turns.any { it.id == "t2" } }
+        assertEquals(1, host.receivedMethods().count { it == "initialize" })
+        val sent = client.sendUserMessage("next", sendAsSteering = false)
+        assertNull(runBlocking { client.awaitUserMessageAck(sent.pendingAck, timeoutMs = 5_000) })
+    }
+
+    @Test
+    fun slowReconnect_explainsThatTheHostMayBeWakingTheSession() {
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        attach()
+        attach(sessionUri = second.sessionUri)
+        awaitState("on session 2") { it.phase == ConnectionPhase.CONNECTED && text(it, "s2-m") == "second" }
+        host.beforeAnswer = { method, _ ->
+            if (method == "reconnect") Thread.sleep(4_500)
+            false
+        }
+        val attachThread = Thread { attach() }.apply { start() }
+        val waiting = awaitState("hint shown") { st ->
+            st.phase == ConnectionPhase.CONNECTING && st.connectionProgress.steps.any { it.detail.contains("唤醒休眠") }
+        }
+        assertEquals(host.sessionUri, waiting.sessionUri)
+        attachThread.join(15_000)
+        awaitState("connected") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri }
+    }
+
+    @Test
     fun prewarmFromTheSessionList_parksTheChatLeftSubscribed() {
         val hostB = FakeAhpHost("b").also { extraHosts += it }
         attach()

@@ -1114,10 +1114,18 @@ class AhpSessionClient(
                 }
             }
             if (joinAckDeferreds.isNotEmpty()) {
-                try {
-                    withTimeoutOrNull(4_000) { joinAckDeferreds.awaitAll() }
-                } finally {
-                    joinAckIds.forEach(pendingAcks::remove)
+                // Not awaited: the service handles one connection's frames in order, so the group is joined before
+                // the host sees the first request sent below (waiting cost a round trip to the relay per connect).
+                // A rejected join fails the socket at once instead of leaving that request to time out.
+                backfillScope.launch {
+                    try {
+                        val rejected = withTimeoutOrNull(4_000) {
+                            runCatching { joinAckDeferreds.awaitAll() }.exceptionOrNull()
+                        }
+                        if (rejected != null) failCurrentSocket(ws, "加入中继分组失败", "joinGroup rejected (${rejected.message})")
+                    } finally {
+                        joinAckIds.forEach(pendingAcks::remove)
+                    }
                 }
             }
             // Negotiate batch envelope support with the host so streaming deltas coalesce per tick
