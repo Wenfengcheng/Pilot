@@ -868,6 +868,40 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun returningToARecentlyHeardParkedHost_doesNotWaitForAPing() {
+        val hostB = FakeAhpHost("b").also { extraHosts += it }
+        hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")
+        attach()
+        attach(hostB)
+        awaitState("on B") { it.phase == ConnectionPhase.CONNECTED && text(it, "b1-m") == "from b" }
+        // Pings go unanswered: the return must not depend on one (it cost ~0.5 s per switch on device).
+        host.beforeAnswer = { method, _ -> method == "ping" }
+        val startedAt = System.currentTimeMillis()
+        attach(host)
+        awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri }
+        assertTrue("took ${System.currentTimeMillis() - startedAt} ms", System.currentTimeMillis() - startedAt < 3_000)
+        assertEquals("parked socket reused", 1, host.connectCount.get())
+    }
+
+    @Test
+    fun restoredParkedSocketWhoseHostWentSilent_failsOverToAFreshConnection() {
+        val hostB = FakeAhpHost("b").also { extraHosts += it }
+        hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")
+        attach()
+        attach(hostB)
+        awaitState("on B") { it.phase == ConnectionPhase.CONNECTED && text(it, "b1-m") == "from b" }
+        // The old socket still looks open, but nothing sent on it is answered any more; a new connection is.
+        host.beforeAnswer = { method, _ ->
+            if (method == "initialize") host.beforeAnswer = null
+            method != "initialize"
+        }
+        attach(host)
+        val s = awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri }
+        assertEquals("hi there", text(s, "t1-m"))
+        assertEquals("fresh connection", 2, host.connectCount.get())
+    }
+
+    @Test
     fun parkedSocketDiesWhileAway_returnConnectsAfresh() {
         val hostB = FakeAhpHost("b").also { extraHosts += it }
         hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")

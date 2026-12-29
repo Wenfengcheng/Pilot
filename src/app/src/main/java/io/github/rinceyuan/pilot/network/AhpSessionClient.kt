@@ -1601,7 +1601,9 @@ class AhpSessionClient(
         val parkedAtMs: Long,
         val pingTimer: java.util.Timer,
         /** Highest AWPS sequence id acknowledged on this socket (continues counting while parked). */
-        val lastSequenceId: java.util.concurrent.atomic.AtomicLong
+        val lastSequenceId: java.util.concurrent.atomic.AtomicLong,
+        /** When this socket last received a frame; the parked keepalive is a request, so a live one hears back. */
+        val lastInboundAtMs: java.util.concurrent.atomic.AtomicLong
     )
 
     /** Parked sockets by host id; at most [maxParkedConnections]. */
@@ -1663,7 +1665,8 @@ class AhpSessionClient(
             defaultDirectory = s.defaultDirectory,
             parkedAtMs = System.currentTimeMillis(),
             pingTimer = timer,
-            lastSequenceId = java.util.concurrent.atomic.AtomicLong(lastAwpsSequenceId)
+            lastSequenceId = java.util.concurrent.atomic.AtomicLong(lastAwpsSequenceId),
+            lastInboundAtMs = java.util.concurrent.atomic.AtomicLong(lastInboundFrameAtMs)
         )
         parkedPool[envId] = conn
         while (parkedPool.size > maxParkedConnections) {
@@ -1684,6 +1687,7 @@ class AhpSessionClient(
                 }
                 val ping = buildJsonObject {
                     put("jsonrpc", "2.0")
+                    put("id", rpcIdGen.getAndIncrement())
                     put("method", "ping")
                     put("params", buildJsonObject { put("channel", "ahp-root://") })
                 }
@@ -1742,13 +1746,18 @@ class AhpSessionClient(
         lastAwpsSequenceId = p.lastSequenceId.get()
         lastSubscription = null
         val startedAt = System.currentTimeMillis()
-        val alive = try {
+        val quietMs = startedAt - p.lastInboundAtMs.get()
+        // The host answered within the last keepalive round: use the socket at once (the awaited ping cost ~0.5 s
+        // per restore and never failed on device) and verify it alongside the caller's first RPCs instead.
+        val heardRecently = quietMs in 0..PARKED_RECENTLY_HEARD_MS
+        val alive = heardRecently || try {
             runCatchingActive { pingWhileReceiving() }.isSuccess
         } catch (ce: kotlinx.coroutines.CancellationException) {
             // Never leave an unverified socket current without its keepalive.
             closeSocketInternal()
             throw ce
         }
+        if (heardRecently) verifyRestoredSocketInBackground(p.ws, envId)
         if (!alive) {
             onDiagEvent?.invoke("AhpPerf", "parked socket env=$envId failed ping after idleMs=$idleMs; reconnecting")
             closeSocketInternal()
@@ -1764,7 +1773,8 @@ class AhpSessionClient(
         }
         onDiagEvent?.invoke(
             "AhpPerf",
-            "restored parked socket env=$envId idleMs=$idleMs pingMs=${System.currentTimeMillis() - startedAt}"
+            "restored parked socket env=$envId idleMs=$idleMs " +
+                if (heardRecently) "quietMs=$quietMs (verified in background)" else "pingMs=${System.currentTimeMillis() - startedAt}"
         )
         // A parked socket only acks frames, so root/activeSessionsChanged was missed: the host's loaded-session
         // list is stale (it decides the hot-replay timeout and the list's running state). Drop it and re-read.
@@ -1778,6 +1788,18 @@ class AhpSessionClient(
             _state.update { it.copy(hostActiveSessionUris = it.hostActiveSessionUris + (envId to uris)) }
         }
         return true
+    }
+
+    /**
+     * A restored socket that was not pinged first: if nothing at all arrives for a few seconds it died since the
+     * host last answered, so it is closed and the caller's pending RPCs fail over to a fresh connection.
+     */
+    private fun verifyRestoredSocketInBackground(ws: WebSocket, envId: String) {
+        backfillScope.launch {
+            if (runCatchingActive { pingWhileReceiving() }.isSuccess || webSocket !== ws) return@launch
+            onDiagEvent?.invoke("AhpPerf", "restored parked socket env=$envId failed background ping; reconnecting")
+            closeSocketInternal()
+        }
     }
 
     private fun closeParked(p: ParkedConnection, reason: String) {
@@ -1803,7 +1825,10 @@ class AhpSessionClient(
         val seqId = runCatching {
             json.parseToJsonElement(raw).jsonObject["sequenceId"]?.jsonPrimitive?.longOrNull
         }.getOrNull() ?: return
-        parkedPool.values.firstOrNull { it.ws === ws }?.lastSequenceId?.accumulateAndGet(seqId) { a, b -> maxOf(a, b) }
+        // Only sequenced group messages come from the host; relay acks prove nothing about it.
+        val conn = parkedPool.values.firstOrNull { it.ws === ws }
+        conn?.lastInboundAtMs?.set(System.currentTimeMillis())
+        conn?.lastSequenceId?.accumulateAndGet(seqId) { a, b -> maxOf(a, b) }
         ws.send(buildJsonObject {
             put("type", "sequenceAck")
             put("sequenceId", seqId)
@@ -3126,6 +3151,8 @@ class AhpSessionClient(
         internal const val MAX_CACHED_TURNS_PER_SESSION = 80
         internal const val MAX_CACHED_SNAPSHOT_TOTAL_BYTES = 8L * 1024 * 1024
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
+        /** A parked socket that heard from its host this recently is restored without an awaited ping. */
+        internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
         internal const val STREAMING_CHUNK_GAP_MS = 20_000L
     }
 }
