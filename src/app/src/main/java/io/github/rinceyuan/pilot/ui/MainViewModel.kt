@@ -4442,8 +4442,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             diagnosticsLog.record("WearRpk", msg.text)
             return
         }
-        val helloVersion = (msg as? io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello)?.version
-        diagnosticsLog.record("Wear", "band -> ${msg::class.simpleName}${helloVersion?.let { " $it" }.orEmpty()}")
+        val hello = msg as? io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello
+        val helloText = listOfNotNull(hello?.version, hello?.info).joinToString(" ").let { if (it.isEmpty()) "" else " $it" }
+        diagnosticsLog.record("Wear", "band -> ${msg::class.simpleName}$helloText")
         fun reply(rid: String, ok: Boolean, text: String) = wearBridge.send(p.resultMessage(rid, ok, text))
         viewModelScope.launch {
             when (msg) {

@@ -35,7 +35,7 @@
 <script>
 import prompt from '@system.prompt'
 import vibrator from '@system.vibrator'
-import { on, send, rid } from '../../common/bridge.js'
+import { on, send, rid, rebind } from '../../common/bridge.js'
 
 const HEARTBEAT_MS = 120000
 const REPLY_TIMEOUT_MS = 20000
@@ -93,6 +93,7 @@ export default {
     this.pendingRid = ''
   },
   openOnPhone() {
+    rebind()
     send({ t: 'open', v: 1, sid: this.sid }, (ok) => {
       if (!ok) this.offline()
     })
@@ -155,6 +156,7 @@ export default {
     this.pendingRid = id
     this.busy = true
     this.hint = '发送中…'
+    rebind()
     send(data, (ok) => {
       if (!ok && this.pendingRid === id) {
         this.clearReplyTimer()

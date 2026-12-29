@@ -2,7 +2,10 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.8'
+export const VERSION = '1.0.9'
+
+// Identifies this copy of the module (pages are bundled separately), for the hello diagnostics.
+const MODULE_ID = Math.floor(Math.random() * 1000)
 
 // Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
 // global object: one interconnect instance for the whole app instead of one per page overwriting the others.
@@ -138,6 +141,20 @@ function connection() {
   S.conn = interconnect.instance()
   bind(S.conn)
   return S.conn
+}
+
+/** Takes the connection's single handler slot for this copy of the module (see bind). */
+export function rebind() {
+  try {
+    bind(connection())
+  } catch (e) {
+    setStatus('创建通道失败 ' + clip(String(e), 60))
+  }
+}
+
+/** Short state for the phone's log: module id, listeners, messages received, link up. */
+export function info() {
+  return 'm' + MODULE_ID + ' L' + S.listeners.length + ' r' + (S.total || 0) + (S.up ? ' up' : '')
 }
 
 export function on(fn) {
