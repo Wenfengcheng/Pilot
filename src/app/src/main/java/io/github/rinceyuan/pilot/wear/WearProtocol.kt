@@ -26,6 +26,8 @@ object WearProtocol {
     const val MAX_PHRASES = 4
     const val MAX_PHRASE_CHARS = 16
     const val MAX_SEND_CHARS = 500
+    /** One page of the full last reply (about 900 bytes of CJK text). */
+    const val PAGE_CHARS = 300
 
     /** Attention, most urgent first; the band sorts and colours by it. */
     const val ATTN_APPROVAL = "approval"
@@ -47,6 +49,8 @@ object WearProtocol {
         data class Send(val sid: String, val text: String, val rid: String) : Incoming
         data class Approve(val sid: String, val allow: Boolean, val rid: String) : Incoming
         data class Stop(val sid: String, val rid: String) : Incoming
+        /** Page [page] (0-based) of the session's full last reply. */
+        data class ReplyPage(val sid: String, val page: Int) : Incoming
         /** A debug line from the band app (received data, JS errors), written to the diagnostics log. */
         data class Debug(val text: String) : Incoming
     }
@@ -78,7 +82,9 @@ object WearProtocol {
         val question: String? = null,
         val phrases: List<String>,
         /** Why actions are unavailable, shown instead of them (e.g. the phone shows another chat). */
-        val blockedReason: String?
+        val blockedReason: String?,
+        /** The last reply is longer than [snippet]: the band can page through it (ReplyPage). */
+        val more: Boolean = false
     )
 
     /**
@@ -113,6 +119,10 @@ object WearProtocol {
                 if (sid.isEmpty()) null else Incoming.Approve(sid, allow, rid)
             }
             "stop" -> if (sid.isEmpty()) null else Incoming.Stop(sid, rid)
+            "page" -> {
+                val page = (obj["page"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+                if (sid.isEmpty()) null else Incoming.ReplyPage(sid, page.coerceAtLeast(0))
+            }
             "dbg" -> Incoming.Debug(str("m").take(300))
             else -> null
         }
@@ -154,6 +164,22 @@ object WearProtocol {
             d.phrases.filter { it.isNotBlank() }.take(MAX_PHRASES).forEach { add(JsonPrimitive(clip(it, MAX_PHRASE_CHARS))) }
         })
         d.blockedReason?.let { put("blocked", it) }
+        if (d.more) put("more", true)
+    }
+
+    /** The full last reply as plain text, split into pages of [PAGE_CHARS]. */
+    fun replyPages(reply: String): List<String> {
+        val plain = clip(reply, Int.MAX_VALUE)
+        return if (plain.isEmpty()) emptyList() else plain.chunked(PAGE_CHARS)
+    }
+
+    fun pageMessage(sid: String, page: Int, pages: List<String>): ByteArray = frame {
+        put("v", VERSION)
+        put("t", "page")
+        put("sid", sid)
+        put("page", page)
+        put("pages", pages.size)
+        put("text", pages.getOrElse(page) { "" })
     }
 
     fun resultMessage(rid: String, ok: Boolean, message: String): ByteArray = frame {

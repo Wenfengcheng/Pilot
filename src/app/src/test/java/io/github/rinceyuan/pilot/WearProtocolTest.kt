@@ -44,6 +44,22 @@ class WearProtocolTest {
     }
 
     @Test
+    fun replyPages_splitTheWholePlainReplyIntoBluetoothSizedPages() {
+        assertEquals(Incoming.ReplyPage("s1", 2), parse("""{"data":{"t":"page","v":1,"sid":"s1","page":2}}"""))
+        assertEquals(Incoming.ReplyPage("s1", 0), parse("""{"t":"page","sid":"s1","page":-3}"""))
+        assertNull(parse("""{"t":"page","page":1}"""))
+
+        val reply = "**开头**" + "字".repeat(WearProtocol.PAGE_CHARS * 2) + "结尾"
+        val pages = WearProtocol.replyPages(reply)
+        assertEquals(3, pages.size)
+        assertTrue(pages[0].startsWith("开头") && pages[2].endsWith("结尾"))
+        val obj = unwrap(WearProtocol.pageMessage("s1", 2, pages))
+        assertEquals(3, obj["pages"]!!.jsonPrimitive.content.toInt())
+        assertEquals(pages[2], obj["text"]!!.jsonPrimitive.content)
+        assertTrue(WearProtocol.pageMessage("s1", 0, pages).size < 2_048)
+    }
+
+    @Test
     fun detailMessage_keepsTheEndOfALongReplyAndFitsBluetooth() {
         val reply = "开头".repeat(400) + "```kotlin\nval x = 1\n```" + " **结论：已完成**"
         val turns = listOf(ChatTurn(id = "t1", userText = "做吧", parts = listOf(ChatPart.Markdown("m", reply))))

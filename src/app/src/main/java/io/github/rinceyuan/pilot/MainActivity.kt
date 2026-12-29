@@ -16,11 +16,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import io.github.rinceyuan.pilot.service.CopilotIslandService
 import io.github.rinceyuan.pilot.ui.AppScreen
@@ -58,7 +58,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             PilotTheme {
-                val vm: MainViewModel = viewModel()
+                // Process-wide (see PilotApplication): the band link must outlive this activity.
+                val vm: MainViewModel = remember { (application as PilotApplication).mainViewModel() }
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 val liveState by vm.liveState.collectAsStateWithLifecycle()
                 val backgroundWaitLabel by vm.backgroundWaitLabel.collectAsStateWithLifecycle()

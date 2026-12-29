@@ -1,8 +1,8 @@
 {
   "package": "io.github.rinceyuan.pilot",
   "name": "Pilot",
-  "versionName": "1.0.15",
-  "versionCode": 16,
+  "versionName": "1.0.16",
+  "versionCode": 17,
   "minPlatformVersion": 1000,
   "minAPILevel": 1,
   "icon": "/common/logo.png",
@@ -10,7 +10,8 @@
   "features": [
     { "name": "system.interconnect" },
     { "name": "system.prompt" },
-    { "name": "system.vibrator" }
+    { "name": "system.vibrator" },
+    { "name": "system.storage" }
   ],
   "config": {
     "logLevel": "log",

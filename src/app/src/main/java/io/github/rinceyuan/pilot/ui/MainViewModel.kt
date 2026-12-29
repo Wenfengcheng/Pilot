@@ -3037,7 +3037,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpSuspendedForScreenOff = false
         refreshBatteryOptimizationStatus()
         // Mi Fitness may have restarted (or the band reconnected) while Pilot was away.
-        if (tokenStore.wearBridgeEnabled && !wearBridge.state.value.listening) viewModelScope.launch { wearBridge.connect() }
+        if (tokenStore.wearBridgeEnabled) {
+            // In the foreground Pilot may (re)start its foreground service, e.g. after the user stopped it.
+            io.github.rinceyuan.pilot.service.BandLinkService.start(getApplication())
+            if (!wearBridge.state.value.listening) viewModelScope.launch { wearBridge.connect() }
+        }
         // Merge any unread pinned-session badges and state baselines detected by WorkManager while away.
         val lastBgAt = tokenStore.getLastPinnedBgRefreshAtMs()
         val bgWorkerRanWhileAway = lastBgAt > lastSyncedBgRefreshAtMs
@@ -4245,7 +4249,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            if (tokenStore.wearBridgeEnabled) wearBridge.connect()
+            if (tokenStore.wearBridgeEnabled) {
+                io.github.rinceyuan.pilot.service.BandLinkService.start(getApplication())
+                wearBridge.connect()
+            }
         }
     }
 
@@ -4259,7 +4266,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tokenStore.wearBridgeEnabled = enabled
         _uiState.update { it.copy(wearBridgeEnabled = enabled) }
         applyBandAlertSink()
-        if (enabled) viewModelScope.launch { wearBridge.connect() } else wearBridge.stop()
+        if (enabled) {
+            io.github.rinceyuan.pilot.service.BandLinkService.start(getApplication())
+            viewModelScope.launch { wearBridge.connect() }
+        } else {
+            wearBridge.stop()
+            io.github.rinceyuan.pilot.service.BandLinkService.stop(getApplication())
+        }
     }
 
     fun setWearNotifyEnabled(enabled: Boolean) {
@@ -4390,12 +4403,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .take(io.github.rinceyuan.pilot.wear.WearProtocol.MAX_LIST_ITEMS)
     }
 
+    /** The session's turns: the live chat's when it is the phone's current one, else its cached snapshot. */
+    private suspend fun wearTurns(session: SessionSummary): List<io.github.rinceyuan.pilot.data.ChatTurn> {
+        val live = liveState.value
+        return if (isWearSessionCurrent(session) && live.turns.isNotEmpty()) live.turns
+        else runCatching { ahpClient.loadCachedSessionSnapshot(session.ahpResourceUri)?.turns }.getOrNull().orEmpty()
+    }
+
     private suspend fun wearDetail(sid: String): io.github.rinceyuan.pilot.wear.WearProtocol.Detail? {
         val session = wearSession(sid) ?: return null
         val live = liveState.value
         val current = isWearSessionCurrent(session)
-        val turns = if (current && live.turns.isNotEmpty()) live.turns
-        else runCatching { ahpClient.loadCachedSessionSnapshot(session.ahpResourceUri)?.turns }.getOrNull().orEmpty()
+        val turns = wearTurns(session)
+        val reply = io.github.rinceyuan.pilot.wear.WearProtocol.lastReplyText(turns)
         val defaultPhrases = listOf("继续") + _uiState.value.quickPhrases.filter { it != "继续" && it != "暂停" }
         val input = if (current) wearPendingInput() else null
         val q = input?.questions?.singleOrNull()
@@ -4424,7 +4444,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connecting = current && live.phase == ConnectionPhase.CONNECTING,
             running = if (current) live.activeTurnId != null else session.state == "in_progress",
             attention = wearAttention(session),
-            snippet = io.github.rinceyuan.pilot.wear.WearProtocol.lastReplyText(turns),
+            snippet = reply,
+            more = io.github.rinceyuan.pilot.wear.WearProtocol.clip(reply, Int.MAX_VALUE).length >
+                io.github.rinceyuan.pilot.wear.WearProtocol.MAX_SNIPPET_CHARS,
             approvalTool = if (current) AhpParser.findPendingApprovalTool(live.turns)?.second?.let { tc ->
                 tc.displayName.ifBlank { tc.toolName }
             } else null,
@@ -4514,6 +4536,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         liveState.value.phase == ConnectionPhase.CONNECTED && liveState.value.activeTurnId != null
                     if (ok) cancelActiveTurn()
                     reply(msg.rid, ok, if (ok) "已请求停止" else "没有正在运行的任务")
+                }
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.ReplyPage -> {
+                    val session = wearSession(msg.sid)
+                    val text = session?.let { p.lastReplyText(wearTurns(it)) }.orEmpty()
+                    val pages = p.replyPages(text)
+                    wearBridge.send(p.pageMessage(msg.sid, msg.page.coerceAtMost((pages.size - 1).coerceAtLeast(0)), pages))
                 }
             }
         }

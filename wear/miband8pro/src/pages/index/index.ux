@@ -4,7 +4,7 @@
       <text class="title">Pilot</text>
       <text class="status" style="color: {{ statusColor }}">{{ status }}</text>
     </div>
-    <list class="list" if="{{ !sid && items.length > 0 }}">
+    <list class="list" id="slist" if="{{ !sid && items.length > 0 }}">
       <list-item type="session" class="row" for="{{ items }}" tid="sid" @click="open($item)">
         <div class="bar" style="background-color: {{ $item.color }}"></div>
         <div class="row-body">
@@ -16,10 +16,9 @@
     <div class="empty" if="{{ !sid && items.length === 0 }}">
       <text class="empty-text">{{ emptyText }}</text>
       <input type="button" class="btn" value="刷新" @click="manualRefresh" />
-      <text class="diag" if="{{ diag }}">{{ diag }}</text>
     </div>
     <!-- The session detail lives on this page too (see open()). list, not scroll: scroll needs API level 2. -->
-    <list class="dlist" if="{{ sid }}">
+    <list class="dlist" if="{{ sid && !reading }}">
       <!-- Every list-item has a fixed height: on the band an item sized only by its text collapses to nothing
            (1.0.13 showed only the buttons). Long texts are wrapped here into one fixed-height item per line. -->
       <list-item type="head" class="dhead">
@@ -28,6 +27,9 @@
       </list-item>
       <list-item type="sline" class="lineitem" for="{{ snippetLines }}">
         <text class="sline">{{ $item }}</text>
+      </list-item>
+      <list-item type="more" class="btn-item" if="{{ more }}">
+        <input type="button" class="dbtn wide stop" value="查看全文" @click="openReader" />
       </list-item>
       <list-item type="bline" class="lineitem" for="{{ blockedLines }}">
         <text class="bline">{{ $item }}</text>
@@ -52,13 +54,30 @@
         <text class="hint">{{ hint }}</text>
       </list-item>
     </list>
+    <!-- The full last reply, a page at a time (swipe back returns to the detail). -->
+    <list class="dlist" if="{{ sid && reading }}">
+      <list-item type="head" class="dhead">
+        <text class="dtitle">{{ dTitle }}</text>
+        <text class="meta" style="color: #8b949e">{{ pageInfo }}</text>
+      </list-item>
+      <list-item type="pline" class="lineitem" for="{{ pageLines }}">
+        <text class="sline">{{ $item }}</text>
+      </list-item>
+      <list-item type="nav" class="btn-item">
+        <div class="pair">
+          <input type="button" class="dbtn half stop" style="opacity: {{ page > 0 ? 1 : 0.4 }}" value="上一页" @click="turnPage(-1)" />
+          <input type="button" class="dbtn half phrase" style="opacity: {{ page + 1 < pages ? 1 : 0.4 }}" value="下一页" @click="turnPage(1)" />
+        </div>
+      </list-item>
+    </list>
   </div>
 </template>
 
 <script>
 import prompt from '@system.prompt'
 import vibrator from '@system.vibrator'
-import { attach, send, check, report, info, rid, status as linkStatus, received, VERSION } from '../../common/bridge.js'
+import storage from '@system.storage'
+import { attach, send, check, report, rid, VERSION } from '../../common/bridge.js'
 
 const ATTN_LABEL = { approval: '待批准', input: '待办', done: '未读' }
 // Same colors as the phone app: 待办 yellow, 未读 purple, running green, idle blue.
@@ -79,6 +98,9 @@ const REPLY_TIMEOUT_MS = 20000
 const SNIPPET_UNITS = 12
 const LINE_UNITS = 13
 const MAX_SNIPPET_LINES = 12
+// The last list, shown at once on the next launch while the link is still opening (up to a minute).
+const CACHE_KEY = 'pilot_list_v1'
+const CACHE_SAVE_MS = 30000
 
 // Timers and counters per page instance, not per module: an old instance being destroyed after a new one was shown
 // (the app reopened quickly) must not stop the new one's timers.
@@ -118,6 +140,15 @@ function wrap(text, units, max, keepEnd) {
   return head
 }
 
+function toRow(item) {
+  return {
+    sid: item.sid,
+    title: item.title,
+    color: (item.attn && ATTN_COLOR[item.attn]) || (item.off ? '#6e7681' : item.run ? '#3fb950' : '#58a6ff'),
+    sub: describe(item)
+  }
+}
+
 function describe(item) {
   const parts = []
   if (item.pin) parts.push('置顶')
@@ -139,7 +170,6 @@ export default {
     status: '连接中…',
     statusColor: '#8b949e',
     emptyText: '正在连接手机 Pilot…',
-    diag: '',
     connected: false,
     // Detail of the session `sid` ('' = showing the list).
     sid: '',
@@ -158,7 +188,14 @@ export default {
     actionPhrases: [],
     busy: false,
     hint: '',
-    pendingRid: ''
+    pendingRid: '',
+    more: false,
+    // Reading the full last reply.
+    reading: false,
+    page: 0,
+    pages: 0,
+    pageInfo: '',
+    pageLines: []
   },
   rt() {
     if (!this.rtId) this.rtId = nextRt++
@@ -171,8 +208,12 @@ export default {
         heartbeat: null,
         tries: 0,
         openTries: 0,
-        shown: false,
-        visible: false
+        visible: false,
+        cacheLoaded: false,
+        savedList: '',
+        savedAt: 0,
+        listIndex: 0,
+        scrollTimer: null
       })
     )
   },
@@ -187,8 +228,9 @@ export default {
     if (!started) {
       started = true
       const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
-      report('app start ' + VERSION + (G.__pilotAppError ? ' after error: ' + G.__pilotAppError : ''))
+      if (G.__pilotAppError) report('app error ' + VERSION + ': ' + G.__pilotAppError)
     }
+    this.loadCachedList()
     if (this.sid) {
       // A hello would switch the phone back to the list; ask for this session instead.
       this.requestDetail()
@@ -205,6 +247,7 @@ export default {
     this.clearWait()
     this.clearOpen()
     this.clearReplyTimer()
+    if (rt.scrollTimer) clearTimeout(rt.scrollTimer)
     delete RT[this.rtId]
   },
   onHide() {
@@ -214,28 +257,20 @@ export default {
   },
   onBackPress() {
     if (!this.sid) return false
-    this.closeDetail()
+    if (this.reading) this.reading = false
+    else this.closeDetail()
     return true
   },
   onMessage(msg) {
     const rt = this.rt()
     if (msg.t === 'list') {
       this.clearWait()
-      this.items = (msg.items || []).map((item) => ({
-        sid: item.sid,
-        title: item.title,
-        color: (item.attn && ATTN_COLOR[item.attn]) || (item.off ? '#6e7681' : item.run ? '#3fb950' : '#58a6ff'),
-        sub: describe(item)
-      }))
+      this.items = (msg.items || []).map(toRow)
       this.connected = true
       this.status = '已连接'
       this.statusColor = '#3fb950'
       this.emptyText = '没有在线会话'
-      this.diag = ''
-      if (!rt.shown) {
-        rt.shown = true
-        report('list shown page ' + this.rtId + ' items ' + this.items.length)
-      }
+      this.saveList(msg.items || [])
       // The detail is open but the phone went back to the list (e.g. it restarted): ask for the session again.
       if (this.sid && !rt.openTimer) this.requestDetail()
     } else if (msg.t === 'session') {
@@ -243,8 +278,8 @@ export default {
       else if (!this.sid && !this.connected) send({ t: 'hello', v: 1, ver: VERSION })
     } else if (msg.t === 'result') {
       if (msg.rid && msg.rid === this.pendingRid) this.showResult(msg)
-    } else if (msg.t === '_status') {
-      if (!this.connected) this.diag = this.diagText()
+    } else if (msg.t === 'page') {
+      if (msg.sid === this.sid && this.reading) this.showPage(msg)
     } else if (msg.t === '_open') {
       if (this.sid) this.requestDetail()
       else if (!this.connected) {
@@ -259,10 +294,6 @@ export default {
       this.refresh()
     }
   },
-  diagText() {
-    const n = received()
-    return linkStatus() + (n ? ' · 已收到手机 ' + n + ' 条' : '')
-  },
   manualRefresh() {
     // A tap proves the page is on screen, even after a spurious onHide.
     this.rt().visible = true
@@ -273,11 +304,10 @@ export default {
     const rt = this.rt()
     rt.tries += 1
     if (!this.connected) {
-      if (rt.tries <= HELLO_TRIES) {
+      if (rt.tries <= HELLO_TRIES && this.status !== '缓存') {
         this.status = '连接中…'
         this.statusColor = '#8b949e'
       }
-      this.diag = this.diagText()
     }
     this.clearWait()
     // Answered by a `list` push; without one, ask again (see SLOW_WAIT_MS).
@@ -290,9 +320,14 @@ export default {
     check(() => {
       // The list answers this hello within ~0.1 s: make sure it is delivered to this page.
       attach((msg) => this.onMessage(msg))
-      // A hello makes the phone show the list again: never send one while a session is open here.
-      if (this.sid) return
-      send({ t: 'hello', v: 1, ver: VERSION, i: 'p' + this.rtId + (rt.visible ? 'v' : 'h') + ' t' + rt.tries + ' ' + info() })
+      // A hello makes the phone show the list again: while a session is open here ask for it instead (a session
+      // opened from the cached list before the link was up).
+      if (this.sid) {
+        rt.openTries = 0
+        if (!rt.openTimer) this.requestDetail()
+        return
+      }
+      send({ t: 'hello', v: 1, ver: VERSION })
     })
   },
   showOffline() {
@@ -309,7 +344,15 @@ export default {
     rt.waitTimer = null
   },
   open(item) {
-    this.clearWait()
+    // Not connected yet (opened from the cached list): the retry loop keeps going and asks for the session.
+    if (this.connected) this.clearWait()
+    let index = 0
+    this.items.forEach((row, i) => {
+      if (row.sid === item.sid) index = i
+    })
+    this.rt().listIndex = index
+    this.reading = false
+    this.more = false
     this.sid = item.sid
     this.dTitle = item.title
     this.meta = '读取中…'
@@ -329,7 +372,6 @@ export default {
     this.hint = ''
     this.pendingRid = ''
     this.rt().openTries = 0
-    this.rt().detailShown = false
     this.requestDetail()
   },
   /** Asks the phone for (and to switch to) session `sid`; repeated until a `session` message arrives. */
@@ -356,11 +398,23 @@ export default {
     this.clearOpen()
     this.clearReplyTimer()
     this.sid = ''
+    this.reading = false
     this.busy = false
     this.pendingRid = ''
     // The phone keeps pushing the session until told the band is back on the list.
     send({ t: 'list', v: 1 })
     const rt = this.rt()
+    // The list is rebuilt from the top: scroll back to the session that was opened once it is rendered.
+    if (rt.scrollTimer) clearTimeout(rt.scrollTimer)
+    rt.scrollTimer = setTimeout(() => {
+      rt.scrollTimer = null
+      if (this.sid || !rt.listIndex) return
+      try {
+        this.$element('slist').scrollTo({ index: rt.listIndex, smooth: false })
+      } catch (e) {
+        report('scrollTo failed ' + e)
+      }
+    }, 150)
     if (!this.connected) {
       rt.tries = 0
       this.refresh()
@@ -382,10 +436,7 @@ export default {
     this.snippetLines = wrap(this.snippet, SNIPPET_UNITS, MAX_SNIPPET_LINES, true)
     this.questionLines = wrap(this.question, LINE_UNITS, 6, false)
     this.blockedLines = wrap(this.blocked, LINE_UNITS, 3, false)
-    if (!rt.detailShown) {
-      rt.detailShown = true
-      report('detail shown snippet ' + this.snippet.length + ' lines ' + this.snippetLines.length)
-    }
+    this.more = !!msg.more
     // While Copilot waits on a question the phone sends its answers (none: answer it on the phone).
     const phrases = msg.q ? msg.phrases || [] : msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
     this.actionPhrases = this.blocked ? [] : phrases
@@ -408,6 +459,73 @@ export default {
       this.meta = host + (msg.live ? '空闲' : '未连接')
       this.metaColor = msg.live ? '#58a6ff' : '#8b949e'
     }
+  },
+  /** Shows the cached list (if any) until the phone answers; only before the first real list. */
+  loadCachedList() {
+    const rt = this.rt()
+    if (rt.cacheLoaded || this.connected || this.items.length > 0) return
+    rt.cacheLoaded = true
+    try {
+      storage.get({
+        key: CACHE_KEY,
+        success: (data) => {
+          if (!data || this.connected || this.items.length > 0) return
+          let items
+          try {
+            items = JSON.parse(data)
+          } catch (e) {
+            return
+          }
+          if (!items || !items.length) return
+          rt.savedList = data
+          this.items = items.map(toRow)
+          this.status = '缓存'
+          this.statusColor = '#8b949e'
+        }
+      })
+    } catch (e) {
+      report('cache read failed ' + e)
+    }
+  },
+  /** Keeps the latest list for the next launch (at most every CACHE_SAVE_MS while it changes). */
+  saveList(items) {
+    const rt = this.rt()
+    const data = JSON.stringify(items)
+    const now = Date.now()
+    if (data === rt.savedList || (rt.savedAt && now - rt.savedAt < CACHE_SAVE_MS)) return
+    rt.savedList = data
+    rt.savedAt = now
+    try {
+      storage.set({ key: CACHE_KEY, value: data })
+    } catch (e) {
+      report('cache write failed ' + e)
+    }
+  },
+  openReader() {
+    this.reading = true
+    this.page = 0
+    this.pages = 0
+    this.pageLines = []
+    this.pageInfo = '加载中…'
+    this.requestPage(0)
+  },
+  turnPage(delta) {
+    const next = this.page + delta
+    if (next < 0 || (this.pages && next >= this.pages)) return
+    this.pageInfo = '加载中…'
+    this.requestPage(next)
+  },
+  requestPage(page) {
+    attach((msg) => this.onMessage(msg))
+    send({ t: 'page', v: 1, sid: this.sid, page: page }, (ok) => {
+      if (!ok && this.reading) this.pageInfo = '加载失败，请重试'
+    })
+  },
+  showPage(msg) {
+    this.page = msg.page || 0
+    this.pages = msg.pages || 0
+    this.pageLines = wrap(msg.text || '', SNIPPET_UNITS, 200, false)
+    this.pageInfo = this.pages ? '第 ' + (this.page + 1) + ' / ' + this.pages + ' 页' : '没有内容'
   },
   showResult(msg) {
     this.clearReplyTimer()
@@ -561,13 +679,6 @@ export default {
   background-color: #1f6feb;
   color: #ffffff;
   font-size: 26px;
-}
-.diag {
-  width: 280px;
-  margin-top: 20px;
-  font-size: 18px;
-  color: #6e7681;
-  text-align: center;
 }
 .dlist {
   width: 336px;
