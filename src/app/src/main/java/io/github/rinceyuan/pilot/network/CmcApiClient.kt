@@ -29,6 +29,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -144,6 +145,7 @@ class CmcApiClient(
             is JsonObject -> json.decodeFromString<EnvironmentsEnvelope>(raw).environments
             else -> emptyList()
         }.also { environmentsFetchedAtMs = System.currentTimeMillis() }
+            .let { withoutRecentlyRemoved(it, removedEnvironmentAtMs, System.currentTimeMillis()) }
     }
 
     suspend fun listSessions(token: String, pageSize: Int = 50): List<SessionSummary> {
@@ -208,6 +210,35 @@ class CmcApiClient(
         val el = json.parseToJsonElement(raw)
         return if (el is JsonObject) json.decodeFromString<SessionSummary>(raw) else null
     }
+
+    /**
+     * Removes a host from the account's environment list (what CLI `/environments` > Outgoing connections shows;
+     * that screen can only delete direct connections). Its machine registers again when remote control is turned
+     * on there. A host already gone (404) counts as removed. Not retried: a delete is not idempotent to the caller.
+     */
+    suspend fun deleteEnvironment(token: String, environmentId: String) {
+        val url = "https://api.github.com/cmc_internal/api/agents/environments".toHttpUrl().newBuilder()
+            .addPathSegment(environmentId)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .githubHeaders(token)
+            .delete()
+            .build()
+        try {
+            executeJson(req)
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("HTTP 404") != true) throw e
+        }
+        removedEnvironmentAtMs[environmentId] = System.currentTimeMillis()
+    }
+
+    /** Hosts just removed: a host list requested before the removal must not bring them back for a while. */
+    private val removedEnvironmentAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** For a host list that was fetched before a removal finished and is applied only now. */
+    fun dropRecentlyRemoved(envs: List<EnvironmentInfo>): List<EnvironmentInfo> =
+        withoutRecentlyRemoved(envs, removedEnvironmentAtMs, System.currentTimeMillis())
 
     suspend fun connectEnvironment(token: String, environmentId: String): ConnectResponse {
         val encodedEnvId = Uri.encode(environmentId)
@@ -521,6 +552,18 @@ class CmcApiClient(
     companion object {
         private val historyJson = Json { ignoreUnknownKeys = true }
         internal val GET_RETRY_DELAYS_MS = listOf(350L, 900L)
+        internal const val REMOVED_ENVIRONMENT_HIDE_MS = 2 * 60_000L
+
+        /** Leaves out hosts removed within [REMOVED_ENVIRONMENT_HIDE_MS], unless one is online again (re-registered). */
+        internal fun withoutRecentlyRemoved(
+            envs: List<EnvironmentInfo>,
+            removedAtMs: MutableMap<String, Long>,
+            nowMs: Long
+        ): List<EnvironmentInfo> {
+            removedAtMs.entries.removeIf { nowMs - it.value > REMOVED_ENVIRONMENT_HIDE_MS }
+            if (removedAtMs.isEmpty()) return envs
+            return envs.filter { it.id !in removedAtMs || it.status == "online" }
+        }
 
         internal fun isTransientRetryableIoException(e: java.io.IOException): Boolean =
             e is java.net.UnknownHostException ||

@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
                             onRefresh = { vm.refreshDashboard(forceHostDiscovery = true) },
                             onSelectFilter = vm::setFilter,
                             onToggleHostFilter = vm::toggleHostFilter,
+                            onRemoveOfflineHost = vm::removeOfflineHost,
                             onOpenSession = vm::openSession,
                             onCreateSession = vm::createNewRemoteSession,
                             onLoadCheckoutBranches = vm::loadCheckoutBranches,

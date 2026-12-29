@@ -1714,6 +1714,14 @@ class AhpSessionClient(
 
     internal fun hasParkedConnection(envId: String): Boolean = parkedPool.containsKey(envId)
 
+    /** Drops what is remembered about a host removed from the account. */
+    fun forgetHost(envId: String) {
+        reconnectTickets.remove(envId)
+        hostProfiles.remove(envId)
+        parkedPool[envId]?.let { closeParked(it, "host removed") }
+        _state.update { it.copy(hostActiveSessionUris = it.hostActiveSessionUris - envId) }
+    }
+
     /** Detaches the current authenticated socket into [parkedPool] instead of closing it. */
     internal fun parkCurrentSocket(): Boolean {
         val ws = webSocket ?: return false

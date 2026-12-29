@@ -130,6 +130,8 @@ fun SessionListScreen(
     onRefresh: () -> Unit,
     onSelectFilter: (SessionFilter) -> Unit,
     onToggleHostFilter: (String?) -> Unit,
+    /** Removes an offline host from the account; the callback gets whether the host left the offline list. */
+    onRemoveOfflineHost: (String, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
     onOpenSession: (SessionSummary) -> Unit,
     onCreateSession: (
         targetEnvId: String?,
@@ -748,7 +750,8 @@ fun SessionListScreen(
                 HostStatusBanner(
                     state = state,
                     runningCounts = runningCounts,
-                    onToggleHostFilter = onToggleHostFilter
+                    onToggleHostFilter = onToggleHostFilter,
+                    onRemoveOfflineHost = onRemoveOfflineHost
                 )
 
                 // Filter row: default Live first
@@ -952,12 +955,50 @@ internal fun groupSessionsByProject(sessions: List<SessionSummary>): List<Pair<S
 private fun HostStatusBanner(
     state: MainUiState,
     runningCounts: Map<String, Int>,
-    onToggleHostFilter: (String?) -> Unit
+    onToggleHostFilter: (String?) -> Unit,
+    onRemoveOfflineHost: (String, (Boolean) -> Unit) -> Unit
 ) {
     val hosts = state.onlineHosts
     val offlineHosts = state.recentlyOfflineHosts
     var offlineInfo by remember { mutableStateOf<EnvironmentInfo?>(null) }
-    offlineInfo?.let { host ->
+    var confirmRemove by remember { mutableStateOf<EnvironmentInfo?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    confirmRemove?.let { host ->
+        AlertDialog(
+            onDismissRequest = { if (!removing) confirmRemove = null },
+            containerColor = GhColors.Surface,
+            title = { Text("从账号移除 ${host.shortHostName}？", color = GhColors.TextPrimary) },
+            text = {
+                Text(
+                    "只删除账号里这条宿主机记录（电脑端 /environments 的 Outgoing connections 也会随之消失），" +
+                        "那台电脑上的 Copilot CLI 和会话都不受影响。\n\n" +
+                        "它已同步到云端的会话仍可作为历史查看；只在宿主机上的会话会从列表中消失。\n\n" +
+                        "那台电脑以后重新开启远程控制，会自动重新出现。",
+                    color = GhColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !removing,
+                    onClick = {
+                        removing = true
+                        onRemoveOfflineHost(host.id) { closeInfo ->
+                            removing = false
+                            confirmRemove = null
+                            if (closeInfo) offlineInfo = null
+                        }
+                    }
+                ) { Text(if (removing) "移除中…" else "移除", color = GhColors.Red) }
+            },
+            dismissButton = {
+                TextButton(enabled = !removing, onClick = { confirmRemove = null }) {
+                    Text("取消", color = GhColors.Primary)
+                }
+            }
+        )
+    }
+    offlineInfo?.takeIf { confirmRemove == null }?.let { host ->
         AlertDialog(
             onDismissRequest = { offlineInfo = null },
             containerColor = GhColors.Surface,
@@ -973,7 +1014,10 @@ private fun HostStatusBanner(
                     style = MaterialTheme.typography.bodySmall
                 )
             },
-            confirmButton = { TextButton(onClick = { offlineInfo = null }) { Text("知道了", color = GhColors.Primary) } }
+            confirmButton = { TextButton(onClick = { offlineInfo = null }) { Text("知道了", color = GhColors.Primary) } },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = host }) { Text("从账号移除", color = GhColors.Red) }
+            }
         )
     }
     Surface(

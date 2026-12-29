@@ -1660,7 +1660,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val refreshStartedAtMs = System.currentTimeMillis()
             _uiState.update { it.copy(isLoadingSessions = true, sessionsError = null) }
             try {
-                val (envs, sessions, fetchedPins, fetchedActiveTasks) = coroutineScope {
+                val (fetchedEnvs, sessions, fetchedPins, fetchedActiveTasks) = coroutineScope {
                     val envsDeferred = async { api.listEnvironments(token) }
                     inFlightEnvsDeferred = envsDeferred
                     val sessionsDeferred = async { api.listSessions(token, pageSize = 50) }
@@ -1688,6 +1688,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                // A host removed while the other requests were still running must not come back with this list.
+                val envs = api.dropRecentlyRemoved(fetchedEnvs)
                 // Without the task list, sessions of archived / deleted tasks cannot be filtered out; a single
                 // failed /tasks call made them all reappear (and persisted them into the snapshot).
                 if (fetchedActiveTasks != null) {
@@ -4183,6 +4185,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun isSessionGoneOnHost(t: Throwable): Boolean =
         t is io.github.rinceyuan.pilot.network.SessionNotFoundOnHostException ||
             io.github.rinceyuan.pilot.network.isSessionNotFoundRpcError(t.message)
+
+    /**
+     * Removes an offline host from the account's host list (CLI `/environments` > Outgoing connections cannot).
+     * Its cloud-synced sessions stay as history; sessions known only from that host go with it. [onFinished] gets
+     * whether the host left the offline list (removed, or found online again), i.e. its dialog no longer applies.
+     */
+    fun removeOfflineHost(envId: String, onFinished: (Boolean) -> Unit = {}) {
+        val token = tokenStore.token
+        val st = _uiState.value
+        val host = st.environments.firstOrNull { it.id == envId }
+        val refusal = when {
+            token == null -> "未登录"
+            st.isNetworkOffline -> "当前无网络"
+            host?.status == "online" -> "这台宿主机已重新上线，不能移除"
+            else -> null
+        }
+        if (refusal != null || token == null) {
+            _uiState.update { it.copy(toastMessage = "移除失败：$refusal") }
+            onFinished(host?.status == "online")
+            return
+        }
+        val name = host?.shortHostName ?: envId
+        viewModelScope.launch {
+            try {
+                // The list on screen may be minutes old: never remove a host that came back online meanwhile.
+                val fresh = api.listEnvironments(token)
+                if (fresh.any { it.id == envId && it.status == "online" }) {
+                    _uiState.update { it.copy(environments = fresh, toastMessage = "$name 已重新上线，未移除") }
+                    onFinished(true)
+                    return@launch
+                }
+                api.deleteEnvironment(token, envId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                diagnosticsLog.record(CONN_LOG_TAG, "host remove failed env=$envId: ${e.message}")
+                _uiState.update { it.copy(toastMessage = "移除失败：${e.message}") }
+                onFinished(false)
+                return@launch
+            }
+            hostDiscoveryJobs.remove(envId)?.cancel()
+            discoveredHostSessions.remove(envId)
+            hostListFetchedAtMs.remove(envId)
+            lastHostDiscoveryAtMs.remove(envId)
+            lastPrewarmAtByHost.remove(envId)
+            synchronized(recentlyOpenedHostIds) { recentlyOpenedHostIds.remove(envId) }
+            if (readOnlyAwaitingHostId == envId) readOnlyAwaitingHostId = null
+            ahpClient.forgetHost(envId)
+            _uiState.update { s ->
+                s.copy(
+                    environments = s.environments.filterNot { it.id == envId },
+                    sessions = s.sessions.filterNot { it.environmentId == envId && it.taskId.isNullOrBlank() },
+                    selectedHostFilterId = s.selectedHostFilterId?.takeIf { it != envId },
+                    toastMessage = "已从账号移除 $name"
+                )
+            }
+            val after = _uiState.value
+            tokenStore.saveDashboardSnapshot(after.environments, after.sessions, after.pinnedTaskIds)
+            diagnosticsLog.record(CONN_LOG_TAG, "host removed env=$envId name=$name")
+            onFinished(true)
+        }
+    }
 
     fun deleteSession(session: SessionSummary) {
         val token = tokenStore.token ?: return
