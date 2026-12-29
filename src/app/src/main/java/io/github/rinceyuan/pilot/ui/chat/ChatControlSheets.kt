@@ -1098,16 +1098,16 @@ internal fun QuickSessionSwitcherBottomSheet(
                             Text("当前", fontSize = 11.sp, color = GhColors.Primary, fontWeight = FontWeight.SemiBold)
                         } else if (attention != null) {
                             val isNeedsAction = attention == SessionAttention.NEEDS_ATTENTION
-                            val pillColor = if (isNeedsAction) GhColors.Yellow else GhColors.Green
+                            // Same look as the session list badges: yellow 待办, solid purple 未读.
                             Surface(
-                                color = pillColor.copy(alpha = 0.20f),
+                                color = if (isNeedsAction) GhColors.Yellow.copy(alpha = 0.20f) else GhColors.Purple,
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
                                     text = if (isNeedsAction) "待办" else "未读",
                                     fontSize = 10.5.sp,
-                                    color = pillColor,
-                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isNeedsAction) GhColors.Yellow else GhColors.Bg,
+                                    fontWeight = if (isNeedsAction) FontWeight.SemiBold else FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }

@@ -779,7 +779,7 @@ fun ChatScreen(
                                 }
                                 if (otherAttentionCount > 0) {
                                     Spacer(Modifier.width(4.dp))
-                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Green
+                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Purple
                                     Surface(
                                         color = badgeColor.copy(alpha = 0.22f),
                                         shape = RoundedCornerShape(999.dp),
@@ -904,7 +904,7 @@ fun ChatScreen(
                                 }
                                 if (otherAttentionCount > 0) {
                                     Spacer(Modifier.width(4.dp))
-                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Green
+                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Purple
                                     Surface(
                                         color = badgeColor.copy(alpha = 0.22f),
                                         shape = RoundedCornerShape(999.dp),
