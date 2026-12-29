@@ -423,6 +423,10 @@ class AhpSessionClient(
     @Volatile
     internal var awpsSessionLostAtMs = 0L
 
+    /** A background re-authentication after `reconnect` was rejected (the host's keys may have changed). */
+    @Volatile
+    var onReauthFailed: (() -> Unit)? = null
+
     internal fun awpsResumeWindowOpen(): Boolean =
         awpsSessionLostAtMs == 0L || System.currentTimeMillis() - awpsSessionLostAtMs <= AWPS_RESUME_WINDOW_MS
 
@@ -1875,13 +1879,26 @@ class AhpSessionClient(
     }
 
     /**
-     * A restored socket that was not pinged first: if nothing at all arrives for a few seconds it died since the
-     * host last answered, so it is closed and the caller's pending RPCs fail over to a fresh connection.
+     * A restored socket that was not pinged first: a ping is sent with a relay ack requested. Without that ack the
+     * socket died since the host last answered, so it is closed and the caller's pending RPCs fail over to a fresh
+     * connection. Only the relay is asked: the caller's `reconnect` may make the host wake a dormant session
+     * (10-20 s) during which it may answer nothing, and a dead host is left to that request's own timeout.
      */
     private fun verifyRestoredSocketInBackground(ws: WebSocket, envId: String) {
+        val group = toHostGroup ?: return
+        val ping = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("id", rpcIdGen.getAndIncrement())
+            put("method", "ping")
+            put("params", buildJsonObject { put("channel", "ahp-root://") })
+        }
+        val acks = sendRpcEnvelopes(ws, group, ping, trackAcks = true)
         backfillScope.launch {
-            if (runCatchingActive { pingWhileReceiving() }.isSuccess) return@launch
-            failCurrentSocket(ws, "宿主机无响应", "restored parked socket env=$envId failed background ping")
+            val acked = acks != null && withTimeoutOrNull(RESTORED_SOCKET_ACK_TIMEOUT_MS) {
+                runCatching { acks.map { it.second }.awaitAll() }.isSuccess
+            } == true
+            acks?.forEach { pendingAcks.remove(it.first) }
+            if (!acked) failCurrentSocket(ws, "中继连接已失效", "restored parked socket env=$envId: no relay ack")
         }
     }
 
@@ -3252,6 +3269,8 @@ class AhpSessionClient(
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
         /** A parked socket that heard from its host this recently is restored without an awaited ping. */
         internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
+        /** A relay ack takes one round trip to the relay (well under a second on device); allow for a weak network. */
+        internal const val RESTORED_SOCKET_ACK_TIMEOUT_MS = 6_000L
         /** A host's client id older than this is not offered to `reconnect` (its host state may be gone). */
         internal const val RECONNECT_TICKET_MAX_AGE_MS = 3 * 60 * 60_000L
         /** Azure Web PubSub keeps a dropped reliable connection's session for about a minute. */

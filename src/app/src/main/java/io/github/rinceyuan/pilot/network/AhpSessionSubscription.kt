@@ -434,6 +434,9 @@ internal fun AhpSessionClient.reauthenticateAfterReconnect(
                 timeoutMs = 12_000
             )
         }.exceptionOrNull() ?: return@launch
+        // The attach already succeeded, so its failure path (which re-reads the host's keys before the next
+        // reconnect, e.g. after a host restart with new keys) never runs: report it, or every retry fails alike.
+        if (webSocket === authWs) onReauthFailed?.invoke()
         failCurrentSocket(authWs, "重新认证失败", "$path authenticate failed (${failure.message})")
     }
 }

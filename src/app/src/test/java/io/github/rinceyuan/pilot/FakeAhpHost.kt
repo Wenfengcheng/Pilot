@@ -77,6 +77,8 @@ class FakeAhpHost(val name: String = "fake") : Closeable {
     @Volatile var withholdAcks = false
     /** The relay refuses client `sendToGroup` frames (`success: false`) and does not forward them. */
     @Volatile var rejectSends = false
+    /** Answers `authenticate` with an error (e.g. the host restarted with new keys). */
+    @Volatile var rejectAuthenticate = false
     /** Responses larger than this are split into chunk envelopes. */
     @Volatile var chunkBytes: Int? = null
     @Volatile var shuffleChunks = false
@@ -217,6 +219,7 @@ class FakeAhpHost(val name: String = "fake") : Closeable {
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (blackholedSockets.contains(webSocket)) return
             val frame = json.parseToJsonElement(text) as? JsonObject ?: return
             when (frame["type"]?.jsonPrimitive?.contentOrNull) {
                 "sequenceAck" -> synchronized(lock) {
@@ -275,6 +278,14 @@ class FakeAhpHost(val name: String = "fake") : Closeable {
         // The client sends unsubscribe as a notification (no id).
         if (method == "unsubscribe") params["channel"]?.jsonPrimitive?.contentOrNull?.let { conn.subscribed -= it }
         if (id == null) return
+        if (method == "authenticate" && rejectAuthenticate) {
+            sendRpc(conn, buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("id", id)
+                putJsonObject("error") { put("code", -32001); put("message", "authentication failed") }
+            })
+            return
+        }
         if (method == "resourceRequest") params["uri"]?.jsonPrimitive?.contentOrNull?.let { grantedUris += it }
         if (method == "resourceMkdir" || method == "resourceWrite") {
             val uri = params["uri"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -563,6 +574,13 @@ class FakeAhpHost(val name: String = "fake") : Closeable {
 
     /** The host process is gone: the relay still answers, but no JSON-RPC is answered or echoed. */
     @Volatile var hostDown = false
+
+    private val blackholedSockets = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<WebSocket, Boolean>())
+
+    /** The current socket's TCP connection died silently: whatever the client sends there gets no answer, not even a relay ack. */
+    fun blackholeCurrentSocket() = synchronized(lock) {
+        current?.socket?.let { blackholedSockets += it }
+    }
 
     /** Relay tells the client the host side went away. */
     fun sendRelayClosed(reason: String) {

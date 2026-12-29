@@ -699,6 +699,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             diagnosticsLog.record(tag, msg)
         }
         ahpClient.onPendingMessageHandedOff = { id -> onPendingMessageHandedOff(id) }
+        ahpClient.onReauthFailed = {
+            envKeysSuspect = true
+            diagnosticsLog.record("AhpPerf", "reauth failed: host keys re-read before the next reconnect")
+        }
         ahpClient.onCredentialPinFailure = { send ->
             viewModelScope.launch { resendAfterCredentialPinFailure(send) }
         }

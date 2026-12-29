@@ -402,6 +402,20 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun backgroundReauthenticationRejected_isReportedAndDropsTheSocket() {
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        val reported = java.util.concurrent.atomic.AtomicInteger()
+        client.onReauthFailed = { reported.incrementAndGet() }
+        attach()
+        attach(sessionUri = second.sessionUri)
+        awaitState("on session 2") { it.phase == ConnectionPhase.CONNECTED && text(it, "s2-m") == "second" }
+        host.rejectAuthenticate = true
+        attach()
+        awaitState("dropped") { it.phase == ConnectionPhase.ERROR }
+        assertEquals("keys reported suspect", 1, reported.get())
+    }
+
+    @Test
     fun sameHostSessionSwitch_reconnectSnapshotIsAppliedWithoutResubscribing() {
         val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
         attach()
@@ -892,6 +906,23 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun restoredParkedSocket_isNotDroppedWhileTheHostIsSlowToAnswer() {
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        val hostB = FakeAhpHost("b").also { extraHosts += it }
+        attach()
+        attach(sessionUri = second.sessionUri)
+        attach(hostB)
+        // Back on A's first session: the host takes 5 s to wake it and answers nothing meanwhile.
+        host.beforeAnswer = { method, _ ->
+            if (method == "reconnect" || method == "ping") Thread.sleep(5_000)
+            false
+        }
+        attach(host)
+        awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri }
+        assertEquals("parked socket kept", 1, host.connectCount.get())
+    }
+
+    @Test
     fun returningToARecentlyHeardParkedHost_doesNotWaitForAPing() {
         val hostB = FakeAhpHost("b").also { extraHosts += it }
         hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")
@@ -908,17 +939,14 @@ class FakeHostConnectionTest {
     }
 
     @Test
-    fun restoredParkedSocketWhoseHostWentSilent_failsOverToAFreshConnection() {
+    fun restoredParkedSocketThatDiedSilently_failsOverToAFreshConnection() {
         val hostB = FakeAhpHost("b").also { extraHosts += it }
         hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")
         attach()
         attach(hostB)
         awaitState("on B") { it.phase == ConnectionPhase.CONNECTED && text(it, "b1-m") == "from b" }
-        // The old socket still looks open, but nothing sent on it is answered any more; a new connection is.
-        host.beforeAnswer = { method, _ ->
-            if (method == "initialize") host.beforeAnswer = null
-            method != "initialize"
-        }
+        // The parked socket still looks open, but nothing sent on it arrives any more (not even at the relay).
+        host.blackholeCurrentSocket()
         attach(host)
         val s = awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri }
         assertEquals("hi there", text(s, "t1-m"))
