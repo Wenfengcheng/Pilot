@@ -1538,17 +1538,30 @@ class AhpSessionClient(
         currentSessionUri = null
     }
 
+    /** Our pending messages or our latest send in the current chat may still wait in the host queue. */
+    private fun currentChatMayHoldQueuedSend(): Boolean {
+        val chatUri = currentChatUri ?: return false
+        val s = _state.value
+        if (s.chatUri == chatUri && s.pendingMessages.any { !it.handedOff }) return true
+        val send = lastSend?.takeIf { it.chatUri == chatUri && !it.started } ?: return false
+        if (System.currentTimeMillis() - send.atMs >= LINGER_MAX_MS) return false
+        // Started and finished, e.g. seen only in a snapshot after a reconnect.
+        return s.chatUri != chatUri || s.turns.none { it.id == send.id && !it.isActive }
+    }
+
+    /**
+     * A send of ours may still wait in a host queue (a kept chat, or the current one): closing the sockets now
+     * (screen-off sleep) would make the host drop it, like leaving the chat did.
+     */
+    fun holdsQueuedSend(): Boolean = lingering.isNotEmpty() || currentChatMayHoldQueuedSend()
+
     /** Keeps the current chat attached (see [Lingering]) when our latest send there may still be queued. */
     private fun lingerIfSendQueued(): Boolean {
         val chatUri = currentChatUri ?: return false
         val sessionUri = currentSessionUri ?: return false
         val ws = webSocket ?: return false
         val group = toHostGroup ?: return false
-        val s = _state.value
-        val ownPending = s.chatUri == chatUri && s.pendingMessages.any { !it.handedOff }
-        val send = lastSend?.takeIf { it.chatUri == chatUri }
-        val unstarted = send != null && !send.started && System.currentTimeMillis() - send.atMs < LINGER_MAX_MS
-        if (!ownPending && !unstarted) return false
+        if (!currentChatMayHoldQueuedSend()) return false
         val entry = Lingering(sessionUri, chatUri, ws, group, currentClientId)
         lingering[chatUri] = entry
         lingerTimer.schedule(object : java.util.TimerTask() {

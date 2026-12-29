@@ -5146,12 +5146,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * (low-volume status changes) so completion / attention notifications still arrive, and the foreground
      * service stays alive in a "paused" state so the process is not frozen and can resume on unlock.
      */
-    private fun enterScreenOffSleep() {
+    /** [force]: sleep even if a send may still be queued (that wait already ran out). */
+    private fun enterScreenOffSleep(force: Boolean = false) {
         if (ahpSuspendedForScreenOff) return
         // Cancelling a create would strand the chat screen with no session to resume (and may orphan the new
         // host session); sleep once it finishes instead.
         if (creatingRemoteSession && attachJob?.isActive == true) {
             diagnosticsLog.record("Lifecycle", "screen-off sleep deferred: creating session")
+            return
+        }
+        // Closing the sockets makes the host drop a message still queued for us ("The queued message's sponsor
+        // is no longer available"): sleep once it started, for at most LINGER_MAX_MS.
+        if (!force && ahpClient.holdsQueuedSend()) {
+            diagnosticsLog.record("Lifecycle", "screen-off sleep deferred: a send may still be queued on the host")
+            screenOffSuspendJob?.cancel()
+            screenOffSuspendJob = viewModelScope.launch {
+                val until = System.currentTimeMillis() + io.github.rinceyuan.pilot.network.AhpSessionClient.LINGER_MAX_MS
+                while (ahpClient.holdsQueuedSend() && System.currentTimeMillis() < until) delay(15_000L)
+                if (checkScreenInteractive()) return@launch
+                // Not a second deferral: the queue had its time.
+                if (ahpClient.holdsQueuedSend()) diagnosticsLog.record("Lifecycle", "screen-off sleep: queued send still waiting")
+                enterScreenOffSleep(force = true)
+            }
             return
         }
         ahpSuspendedForScreenOff = true

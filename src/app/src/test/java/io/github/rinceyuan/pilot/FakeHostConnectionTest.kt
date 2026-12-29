@@ -124,9 +124,11 @@ class FakeHostConnectionTest {
         fun detaches() = host.receivedMethods().count { it == "unsubscribe" } + host.receivedActions("session/activeClientRemoved").size
         // The host queued our latest send (its turn has not started): leaving must not drop its sponsor.
         client.lastSend = AhpSessionClient.LastSend(host.chatUri, "m-queued", System.currentTimeMillis())
+        assertTrue("screen-off sleep must wait for it", client.holdsQueuedSend())
         client.unsubscribeCurrent()
         Thread.sleep(300)
         assertEquals(0, detaches())
+        assertTrue(client.holdsQueuedSend())
 
         host.emit(host.chatUri, buildJsonObject {
             put("type", "chat/turnStarted"); put("turnId", "t-queued"); put("queuedMessageId", "m-queued")
@@ -136,6 +138,7 @@ class FakeHostConnectionTest {
         while (host.receivedActions("session/activeClientRemoved").isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20)
         assertEquals(1, host.receivedActions("session/activeClientRemoved").size)
         assertEquals(2, host.receivedMethods().count { it == "unsubscribe" })
+        assertFalse(client.holdsQueuedSend())
 
         // A send the host already started does not hold the next leave.
         attach()
