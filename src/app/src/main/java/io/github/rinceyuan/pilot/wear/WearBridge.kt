@@ -166,7 +166,16 @@ class WearBridge(
             _state.update { it.copy(wearAppInstalled = appInstalled) }
             if (listenerNodeId != node.id) {
                 listenerNodeId?.let { old -> runCatching { messageApi.removeListener(old) } }
-                withTimeout(SDK_TIMEOUT_MS) { messageApi.addListener(node.id, listener).await() }
+                // After Mi Fitness restarts it has dropped the listener, but the SDK still remembers it and refuses
+                // a new one ("IllegalStateException: you have registered"): clear the SDK's record first.
+                runCatching { withTimeout(SDK_TIMEOUT_MS) { messageApi.removeListener(node.id).await() } }
+                try {
+                    withTimeout(SDK_TIMEOUT_MS) { messageApi.addListener(node.id, listener).await() }
+                } catch (e: IllegalStateException) {
+                    diag("band listener still registered in the SDK; removing and adding again")
+                    runCatching { messageApi.removeListener(node.id) }
+                    withTimeout(SDK_TIMEOUT_MS) { messageApi.addListener(node.id, listener).await() }
+                }
                 listenerNodeId = node.id
                 diag("band listener added node=${node.name} appInstalled=$appInstalled")
             }
