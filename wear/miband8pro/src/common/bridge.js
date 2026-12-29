@@ -2,12 +2,12 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.7'
+export const VERSION = '1.0.8'
 
 // Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
 // global object: one interconnect instance for the whole app instead of one per page overwriting the others.
 const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
-const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, listeners: [], rid: 1, rx: 0, dbg: 0, status: '', up: false, held: [] })
+const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, listeners: [], rid: 1, rx: 0, dbg: 0, status: '', up: false, held: [], total: 0 })
 
 function clip(s, n) {
   s = String(s)
@@ -31,6 +31,11 @@ function setStatus(text) {
 
 export function status() {
   return S.status
+}
+
+/** How many messages from the phone arrived and parsed (shown on screen while not connected). */
+export function received() {
+  return S.total || 0
 }
 
 function emit(msg) {
@@ -108,7 +113,10 @@ function bind(conn) {
       S.rx += 1
       report('rx ' + typeof raw + ' ' + (msg ? 't=' + msg.t : 'UNPARSED') + ' ' + clip(describe(raw), 120))
     }
-    if (msg) emit(msg)
+    if (msg) {
+      S.total = (S.total || 0) + 1
+      emit(msg)
+    }
   }
   conn.onopen = (res) => {
     setStatus('通道已打开')

@@ -23,7 +23,7 @@
 
 <script>
 import router from '@system.router'
-import { on, send, check, report, status as linkStatus, VERSION } from '../../common/bridge.js'
+import { on, send, check, report, status as linkStatus, received, VERSION } from '../../common/bridge.js'
 
 const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成' }
 const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
@@ -36,11 +36,10 @@ const WAIT_MS = 2000
 const SLOW_WAIT_MS = 10000
 const HELLO_TRIES = 10
 
-// Not page data: the framework observes data, and these are only bookkeeping.
-let off = null
-let waitTimer = null
-let heartbeat = null
-let tries = 0
+// Listener, timers and counters per page instance, not per module: an old instance being destroyed after a new one
+// was shown (the app reopened quickly) must not remove the new one's listener and timers.
+const RT = {}
+let nextRt = 1
 let started = false
 
 function describe(item) {
@@ -55,6 +54,7 @@ function describe(item) {
 
 export default {
   private: {
+    rtId: 0,
     items: [],
     status: '连接中…',
     statusColor: '#8b949e',
@@ -62,30 +62,38 @@ export default {
     diag: '',
     connected: false
   },
+  rt() {
+    if (!this.rtId) this.rtId = nextRt++
+    return RT[this.rtId] || (RT[this.rtId] = { off: null, waitTimer: null, heartbeat: null, tries: 0, shown: false })
+  },
   onShow() {
     // Waking the screen can call onShow again; never stack listeners or timers.
     this.onHide()
-    off = on((msg) => this.onMessage(msg))
+    const rt = this.rt()
+    rt.off = on((msg) => this.onMessage(msg))
     if (!started) {
       started = true
       const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
       report('app start ' + VERSION + (G.__pilotAppError ? ' after error: ' + G.__pilotAppError : ''))
     }
-    tries = 0
+    rt.tries = 0
     this.refresh()
-    heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
+    rt.heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
   },
   onDestroy() {
     this.onHide()
+    delete RT[this.rtId]
   },
   onHide() {
-    if (off) off()
-    off = null
-    if (heartbeat) clearInterval(heartbeat)
-    heartbeat = null
+    const rt = this.rt()
+    if (rt.off) rt.off()
+    rt.off = null
+    if (rt.heartbeat) clearInterval(rt.heartbeat)
+    rt.heartbeat = null
     this.clearWait()
   },
   onMessage(msg) {
+    const rt = this.rt()
     if (msg.t === 'list') {
       this.clearWait()
       this.items = (msg.items || []).map((item) => ({
@@ -99,42 +107,53 @@ export default {
       this.statusColor = '#3fb950'
       this.emptyText = '没有在线会话'
       this.diag = ''
+      if (!rt.shown) {
+        rt.shown = true
+        report('list shown page ' + this.rtId + ' items ' + this.items.length)
+      }
     } else if (msg.t === 'session' || msg.t === 'result') {
       // Meant for the session page, but it shows the link works: ask for the list now.
       if (!this.connected) send({ t: 'hello', v: 1, ver: VERSION })
     } else if (msg.t === '_status') {
-      if (!this.connected) this.diag = msg.m
+      if (!this.connected) this.diag = this.diagText()
     } else if (msg.t === '_open') {
       if (!this.connected) {
-        tries = 0
+        rt.tries = 0
         this.refresh()
       }
     } else if (msg.t === '_close' || msg.t === '_error') {
       this.showOffline()
       // Keep asking slowly so the list comes back by itself once the link returns.
-      tries = HELLO_TRIES
+      rt.tries = HELLO_TRIES
       this.refresh()
     }
   },
+  diagText() {
+    const n = received()
+    return linkStatus() + (n ? ' · 已收到手机 ' + n + ' 条' : '')
+  },
   manualRefresh() {
-    tries = 0
+    this.rt().tries = 0
     this.refresh()
   },
   refresh() {
-    tries += 1
-    if (!this.connected && tries <= HELLO_TRIES) {
-      this.status = '连接中…'
-      this.statusColor = '#8b949e'
-      this.diag = linkStatus()
+    const rt = this.rt()
+    rt.tries += 1
+    if (!this.connected) {
+      if (rt.tries <= HELLO_TRIES) {
+        this.status = '连接中…'
+        this.statusColor = '#8b949e'
+      }
+      this.diag = this.diagText()
     }
     this.clearWait()
     // Answered by a `list` push; without one, ask again (see SLOW_WAIT_MS).
-    waitTimer = setTimeout(() => {
-      waitTimer = null
+    rt.waitTimer = setTimeout(() => {
+      rt.waitTimer = null
       if (this.connected) return
-      if (tries >= HELLO_TRIES) this.showOffline()
+      if (rt.tries >= HELLO_TRIES) this.showOffline()
       this.refresh()
-    }, tries < HELLO_TRIES ? WAIT_MS : SLOW_WAIT_MS)
+    }, rt.tries < HELLO_TRIES ? WAIT_MS : SLOW_WAIT_MS)
     check(() => {
       send({ t: 'hello', v: 1, ver: VERSION })
     })
@@ -148,8 +167,9 @@ export default {
     }
   },
   clearWait() {
-    if (waitTimer) clearTimeout(waitTimer)
-    waitTimer = null
+    const rt = this.rt()
+    if (rt.waitTimer) clearTimeout(rt.waitTimer)
+    rt.waitTimer = null
   },
   open(item) {
     router.push({ uri: 'pages/session', params: { sid: item.sid, title: item.title } })

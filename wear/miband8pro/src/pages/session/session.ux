@@ -40,10 +40,10 @@ import { on, send, rid } from '../../common/bridge.js'
 const HEARTBEAT_MS = 120000
 const REPLY_TIMEOUT_MS = 20000
 
-// Not page data: the framework observes data, and these are only bookkeeping.
-let off = null
-let heartbeat = null
-let replyTimer = null
+// Listener and timers per page instance, not per module: an instance destroyed after the next one was shown must
+// not tear down that one's listener and timers.
+const RT = {}
+let nextRt = 1
 
 export default {
   protected: {
@@ -51,6 +51,7 @@ export default {
     title: ''
   },
   private: {
+    rtId: 0,
     meta: '连接中…',
     metaColor: '#8b949e',
     snippet: '',
@@ -63,22 +64,29 @@ export default {
     hint: '',
     pendingRid: ''
   },
+  rt() {
+    if (!this.rtId) this.rtId = nextRt++
+    return RT[this.rtId] || (RT[this.rtId] = { off: null, heartbeat: null, replyTimer: null })
+  },
   onShow() {
     // Waking the screen can call onShow again; never stack listeners or timers.
     this.onHide()
-    off = on((msg) => this.onMessage(msg))
+    const rt = this.rt()
+    rt.off = on((msg) => this.onMessage(msg))
     this.openOnPhone()
     // Only says the band is still here; resending `open` would switch the phone back to this chat.
-    heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
+    rt.heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
   },
   onDestroy() {
     this.onHide()
+    delete RT[this.rtId]
   },
   onHide() {
-    if (off) off()
-    off = null
-    if (heartbeat) clearInterval(heartbeat)
-    heartbeat = null
+    const rt = this.rt()
+    if (rt.off) rt.off()
+    rt.off = null
+    if (rt.heartbeat) clearInterval(rt.heartbeat)
+    rt.heartbeat = null
     this.clearReplyTimer()
     // A reply can no longer reach this page: do not leave its buttons locked for the next visit.
     this.busy = false
@@ -134,8 +142,9 @@ export default {
     this.metaColor = '#f85149'
   },
   clearReplyTimer() {
-    if (replyTimer) clearTimeout(replyTimer)
-    replyTimer = null
+    const rt = this.rt()
+    if (rt.replyTimer) clearTimeout(rt.replyTimer)
+    rt.replyTimer = null
   },
   request(data) {
     if (this.busy || !this.sid) return
@@ -156,8 +165,9 @@ export default {
       }
     })
     this.clearReplyTimer()
-    replyTimer = setTimeout(() => {
-      replyTimer = null
+    const rt = this.rt()
+    rt.replyTimer = setTimeout(() => {
+      rt.replyTimer = null
       if (this.pendingRid === id) {
         this.busy = false
         this.pendingRid = ''
