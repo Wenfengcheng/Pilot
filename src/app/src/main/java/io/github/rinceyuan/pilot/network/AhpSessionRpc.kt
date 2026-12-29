@@ -315,6 +315,7 @@ fun AhpSessionClient.sendUserMessage(
         hostConfirmedSendIds.clear()
     }
     awaitingSendIds += msgId
+    lastSend = AhpSessionClient.LastSend(chatUri, msgId, System.currentTimeMillis())
     val ackEntries = rpcNotifyWithAck("dispatchAction", params)
     if (ackEntries == null) {
         dispatchedSeqs.remove(seq)
@@ -1400,7 +1401,7 @@ suspend fun AhpSessionClient.disposeCurrentSession(expectedSessionUri: String? =
     }
     // Dispose first: unsubscribing before a failed RPC left a chat that looked live but was detached.
     rpcCall("disposeSession", buildJsonObject { put("channel", sessionUri) })
-    unsubscribeCurrent()
+    unsubscribeCurrent(keepQueuedSends = false)
     _state.update {
         it.copy(
             sessionUri = null,

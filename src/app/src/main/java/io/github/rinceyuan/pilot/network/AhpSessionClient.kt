@@ -173,6 +173,28 @@ class AhpSessionClient(
      */
     internal val awaitingSendIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val hostConfirmedSendIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The latest message sent; [started] once the host began a turn for it (see [unsubscribeCurrent]). */
+    internal class LastSend(val chatUri: String, val id: String, val atMs: Long) {
+        @Volatile var started = false
+    }
+    @Volatile internal var lastSend: LastSend? = null
+
+    /**
+     * A chat left while our message may still wait in its host queue. The host runs a queued message with the
+     * credentials of the client that sent it (its "sponsor") and drops it once that client is no longer attached
+     * ("The queued message's sponsor is no longer available"), so such a chat stays subscribed, with us as an
+     * active client, on its socket (current or parked) until the host starts the message or [LINGER_MAX_MS].
+     */
+    private class Lingering(
+        val sessionUri: String,
+        val chatUri: String,
+        val ws: WebSocket,
+        val toHostGroup: String,
+        val clientId: String?
+    )
+    private val lingering = ConcurrentHashMap<String, Lingering>()
+    private val lingerTimer by lazy { java.util.Timer("ahp-linger", true) }
     /** An optimistic session/configChanged (by clientSeq) and the value it replaced, to undo a rejection. */
     internal class ConfigRollback(val key: String, val value: String, val previous: String, val previousEffective: String)
     internal val configRollbacks = LinkedHashMap<Long, ConfigRollback>()
@@ -1493,27 +1515,113 @@ class AhpSessionClient(
         }
     }
 
-    fun unsubscribeCurrent() {
+    /** [keepQueuedSends] = false detaches at once even while a send may wait in the host queue (dispose, logout). */
+    fun unsubscribeCurrent(keepQueuedSends: Boolean = true) {
+        val kept = keepQueuedSends && lingerIfSendQueued()
         discardReplayGate()
         cacheCurrentSessionSnapshot()
         cancelHistoryBackfill()
         lastSubscription = null
         closeChangeset()
-        currentChatUri?.let { uri ->
-            runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
-        }
-        currentSessionUri?.let { uri ->
-            runCatching { withdrawActiveClient(uri) }
-            runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+        if (!kept) {
+            // An older keep of this chat is settled by this detach.
+            currentChatUri?.let { lingering.remove(it) }
+            currentChatUri?.let { uri ->
+                runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+            }
+            currentSessionUri?.let { uri ->
+                runCatching { withdrawActiveClient(uri) }
+                runCatching { rpcNotify("unsubscribe", buildJsonObject { put("channel", uri) }) }
+            }
         }
         currentChatUri = null
         currentSessionUri = null
     }
 
+    /** Keeps the current chat attached (see [Lingering]) when our latest send there may still be queued. */
+    private fun lingerIfSendQueued(): Boolean {
+        val chatUri = currentChatUri ?: return false
+        val sessionUri = currentSessionUri ?: return false
+        val ws = webSocket ?: return false
+        val group = toHostGroup ?: return false
+        val s = _state.value
+        val ownPending = s.chatUri == chatUri && s.pendingMessages.any { !it.handedOff }
+        val send = lastSend?.takeIf { it.chatUri == chatUri }
+        val unstarted = send != null && !send.started && System.currentTimeMillis() - send.atMs < LINGER_MAX_MS
+        if (!ownPending && !unstarted) return false
+        val entry = Lingering(sessionUri, chatUri, ws, group, currentClientId)
+        lingering[chatUri] = entry
+        lingerTimer.schedule(object : java.util.TimerTask() {
+            override fun run() = releaseLingering(entry, "timeout")
+        }, LINGER_MAX_MS)
+        onDiagEvent?.invoke("AhpPerf", "keeping $sessionUri attached until its queued send starts")
+        return true
+    }
+
+    /**
+     * Follows actions of the current chat (marks [lastSend] started) and of kept chats (releases them once the
+     * host started, dropped or failed the queued message).
+     */
+    internal fun observeChatAction(channel: String, action: JsonObject) {
+        val type = action["type"]?.jsonPrimitive?.contentOrNull ?: return
+        if (type == "chat/turnStarted") {
+            val send = lastSend
+            if (send != null && send.chatUri == channel && listOf("turnId", "queuedMessageId", "steeringMessageId")
+                    .any { action[it]?.jsonPrimitive?.contentOrNull == send.id }
+            ) {
+                send.started = true
+            }
+        }
+        if (lingering.isEmpty() || channel == currentChatUri) return
+        val entry = lingering[channel] ?: return
+        if (type in LINGER_RELEASE_ACTIONS) releaseLingering(entry, type)
+    }
+
+    /** Parked sockets are not parsed; a kept chat on one is released when a frame names it with such an action. */
+    private fun observeParkedFrame(ws: WebSocket, raw: String) {
+        if (lingering.isEmpty()) return
+        for (entry in lingering.values) {
+            if (entry.ws !== ws || !raw.contains(entry.chatUri)) continue
+            // The relay may carry the RPC as a JSON string (escaped quotes): match the bare names.
+            val type = LINGER_RELEASE_ACTIONS.firstOrNull { raw.contains(it) } ?: continue
+            releaseLingering(entry, "$type (parked)")
+        }
+    }
+
+    private fun releaseLingering(entry: Lingering, reason: String) {
+        if (!lingering.remove(entry.chatUri, entry)) return
+        // Reopened meanwhile: it is the live subscription again.
+        if (currentChatUri == entry.chatUri) return
+        if (entry.ws === webSocket || isParkedSocket(entry.ws)) {
+            fun notify(method: String, params: JsonObject) {
+                val rpc = buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("method", method)
+                    put("params", params)
+                }
+                runCatching { sendRpcEnvelopes(entry.ws, entry.toHostGroup, rpc, trackAcks = false) }
+            }
+            notify("unsubscribe", buildJsonObject { put("channel", entry.chatUri) })
+            entry.clientId?.takeIf { it.isNotBlank() }?.let { cid ->
+                notify("dispatchAction", buildJsonObject {
+                    put("channel", entry.sessionUri)
+                    put("clientSeq", nextTrackedClientSeq())
+                    putJsonObject("action") {
+                        put("type", "session/activeClientRemoved")
+                        put("clientId", cid)
+                    }
+                })
+            }
+            notify("unsubscribe", buildJsonObject { put("channel", entry.sessionUri) })
+        }
+        onDiagEvent?.invoke("AhpPerf", "released kept session ${entry.sessionUri}: $reason")
+    }
+
     /** [clearDiskCache] = false keeps the encrypted snapshots for the next app start (only logout wipes them). */
     fun disconnect(clearDiskCache: Boolean = true) {
         closeAllParkedConnections("disconnect")
-        unsubscribeCurrent()
+        unsubscribeCurrent(keepQueuedSends = false)
+        lingering.clear()
         cancelCloudHistoryDownload()
         clearSessionSnapshotCache(clearDisk = clearDiskCache)
         closeSocketInternal()
@@ -1970,6 +2078,7 @@ class AhpSessionClient(
 
     /** Parked sockets only acknowledge reliable-protocol sequence ids; their messages are not processed. */
     private fun ackParkedFrame(ws: WebSocket, raw: String) {
+        observeParkedFrame(ws, raw)
         val seqId = runCatching {
             json.parseToJsonElement(raw).jsonObject["sequenceId"]?.jsonPrimitive?.longOrNull
         }.getOrNull() ?: return
@@ -2448,6 +2557,7 @@ class AhpSessionClient(
                             localClientId = currentClientId,
                             trackedClientSeqs = dispatchedSeqs
                         )
+                        observeChatAction(channel, action)
                         pendingChatBatch.add(params to action)
                     } else {
                         flushChatBatch()
@@ -2794,6 +2904,7 @@ class AhpSessionClient(
         val channel = params["channel"]?.jsonPrimitive?.contentOrNull ?: return
         val action = params["action"] as? JsonObject ?: return
         val rejectionReason = params["rejectionReason"]?.jsonPrimitive?.contentOrNull
+        if (rejectionReason.isNullOrBlank()) observeChatAction(channel, action)
 
         if (!rejectionReason.isNullOrBlank()) {
             val isOurs = AhpParser.isRejectionFromClient(
@@ -3301,6 +3412,12 @@ class AhpSessionClient(
         internal const val MAX_CACHED_TURNS_PER_SESSION = 80
         internal const val MAX_CACHED_SNAPSHOT_TOTAL_BYTES = 8L * 1024 * 1024
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
+        /** How long a left chat stays attached for a send that may still be queued (see Lingering). */
+        internal const val LINGER_MAX_MS = 10 * 60_000L
+        /** Actions after which a kept chat's queued send no longer needs us: started, removed or failed. */
+        internal val LINGER_RELEASE_ACTIONS = listOf(
+            "chat/turnStarted", "chat/pendingMessageRemoved", "chat/turnCancelled", "chat/turnError", "chat/error"
+        )
         /** A parked socket that heard from its host this recently is restored without an awaited ping. */
         internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
         /** A relay ack takes one round trip to the relay (well under a second on device); allow for a weak network. */

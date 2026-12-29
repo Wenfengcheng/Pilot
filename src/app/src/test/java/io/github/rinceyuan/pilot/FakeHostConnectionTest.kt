@@ -118,6 +118,37 @@ class FakeHostConnectionTest {
     private fun complete(turn: String) = buildJsonObject { put("type", "chat/turnComplete"); put("turnId", turn) }
 
     @Test
+    fun leavingAChatWithAQueuedSend_staysAttachedUntilTheHostStartsIt() {
+        attach()
+        awaitState("connected") { it.phase == ConnectionPhase.CONNECTED }
+        fun detaches() = host.receivedMethods().count { it == "unsubscribe" } + host.receivedActions("session/activeClientRemoved").size
+        // The host queued our latest send (its turn has not started): leaving must not drop its sponsor.
+        client.lastSend = AhpSessionClient.LastSend(host.chatUri, "m-queued", System.currentTimeMillis())
+        client.unsubscribeCurrent()
+        Thread.sleep(300)
+        assertEquals(0, detaches())
+
+        host.emit(host.chatUri, buildJsonObject {
+            put("type", "chat/turnStarted"); put("turnId", "t-queued"); put("queuedMessageId", "m-queued")
+            putJsonObject("message") { put("text", "继续") }
+        })
+        val deadline = System.currentTimeMillis() + 5_000
+        while (host.receivedActions("session/activeClientRemoved").isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(1, host.receivedActions("session/activeClientRemoved").size)
+        assertEquals(2, host.receivedMethods().count { it == "unsubscribe" })
+
+        // A send the host already started does not hold the next leave.
+        attach()
+        awaitState("reattached") { it.phase == ConnectionPhase.CONNECTED }
+        client.lastSend = AhpSessionClient.LastSend(host.chatUri, "m-run", System.currentTimeMillis()).also { it.started = true }
+        val before = detaches()
+        client.unsubscribeCurrent()
+        val deadline2 = System.currentTimeMillis() + 5_000
+        while (detaches() < before + 3 && System.currentTimeMillis() < deadline2) Thread.sleep(20)
+        assertEquals(before + 3, detaches())
+    }
+
+    @Test
     fun attach_loadsSnapshotAndConnects() {
         attach()
         val s = awaitState("connected with snapshot") { it.phase == ConnectionPhase.CONNECTED && it.turns.isNotEmpty() }
