@@ -66,12 +66,13 @@ class WearBridge(
      * Mi Fitness keeps message listeners in its own process, so they vanish when it restarts (force stop, update,
      * the band-app installer asks for that) and the band's messages are dropped ("registeredCallbackCount:0") until
      * Pilot adds its listener again. The SDK rebinds on its own; re-add the listener when it does, and keep retrying
-     * for a while in case the rebind notification never comes.
+     * (every 5 s, then every minute) while the band is not back with Mi Fitness or the notification never comes.
      */
     private val serviceListener = object : OnServiceConnectionListener {
         override fun onServiceConnected() {
             if (!wanted || listenerNodeId != null) return
             diag("Mi Fitness service connected; re-adding band listener")
+            // The retry loop started on disconnect keeps going if the band is not back with Mi Fitness yet.
             scope.launch { connect() }
         }
 
@@ -82,10 +83,16 @@ class WearBridge(
             if (!wanted) return
             rebindJob?.cancel()
             rebindJob = scope.launch {
-                repeat(REBIND_ATTEMPTS) {
-                    delay(REBIND_INTERVAL_MS)
+                // Fast at first (Mi Fitness restarting), then slowly for as long as the band stays away from it.
+                var attempt = 0
+                while (wanted && listenerNodeId == null) {
+                    delay(if (attempt < REBIND_FAST_ATTEMPTS) REBIND_INTERVAL_MS else REBIND_SLOW_INTERVAL_MS)
+                    attempt++
                     if (!wanted || listenerNodeId != null) return@launch
-                    if (connect()) return@launch
+                    if (connect()) {
+                        diag("band listener restored after $attempt attempt(s)")
+                        return@launch
+                    }
                 }
             }
         }
@@ -224,6 +231,7 @@ class WearBridge(
         const val PERMISSION_TIMEOUT_MS = 120_000L
         const val BAND_ACTIVE_MS = 5 * 60_000L
         const val REBIND_INTERVAL_MS = 5_000L
-        const val REBIND_ATTEMPTS = 24
+        const val REBIND_FAST_ATTEMPTS = 24
+        const val REBIND_SLOW_INTERVAL_MS = 60_000L
     }
 }

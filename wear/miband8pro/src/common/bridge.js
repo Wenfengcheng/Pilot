@@ -2,13 +2,12 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.3'
+export const VERSION = '1.0.4'
 
-let conn = null
-let nextRid = 1
-let rxReports = 0
-let dbgSent = 0
-const listeners = []
+// Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
+// global object: one interconnect instance for the whole app instead of one per page overwriting the others.
+const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
+const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, listeners: [], rid: 1, rx: 0, dbg: 0, status: '' })
 
 function clip(s, n) {
   s = String(s)
@@ -24,29 +23,47 @@ function describe(value) {
   }
 }
 
-/**
- * Debug line for the phone: Pilot writes it to its diagnostics log as `[WearRpk]`, so the band's
- * behaviour can be read with adb (the band itself has no reachable console). Capped per launch.
- */
-export function report(text) {
-  if (dbgSent >= 30) return
-  dbgSent += 1
-  console.log('dbg ' + text)
-  try {
-    connection().send({ data: { t: 'dbg', v: 1, m: clip(text, 300) } })
-  } catch (e) {
-    console.log('dbg send error ' + e)
-  }
+/** Short state of the link for the screen (shown while not connected) and the phone's log. */
+function setStatus(text) {
+  S.status = text
+  emit({ t: '_status', m: text })
+}
+
+export function status() {
+  return S.status
 }
 
 function emit(msg) {
-  listeners.slice().forEach((fn) => {
+  S.listeners.slice().forEach((fn) => {
     try {
       fn(msg)
     } catch (e) {
       report('listener error ' + msg.t + ': ' + e)
     }
   })
+}
+
+function rawSend(data, done) {
+  try {
+    connection().send({
+      data: data,
+      success: () => done && done(true),
+      fail: (res, code) => done && done(false, code !== undefined ? code : res && res.code, res)
+    })
+  } catch (e) {
+    if (done) done(false, 'exception', String(e))
+  }
+}
+
+/**
+ * Debug line for the phone: Pilot writes it to its diagnostics log as `[WearRpk]`, so the band's behaviour can be
+ * read with adb (the band itself has no reachable console). Capped per launch.
+ */
+export function report(text) {
+  console.log('dbg ' + text)
+  if (S.dbg >= 30) return
+  S.dbg += 1
+  rawSend({ t: 'dbg', v: 1, m: clip(text, 300) })
 }
 
 function parse(raw) {
@@ -69,53 +86,107 @@ function parse(raw) {
 }
 
 function connection() {
-  if (conn) return conn
-  conn = interconnect.instance()
+  if (S.conn) return S.conn
+  const conn = interconnect.instance()
   conn.onmessage = (res) => {
     const raw = res && res.data
     const msg = parse(raw)
-    if (rxReports < 3 || !msg) {
-      rxReports += 1
+    if (S.rx < 3 || !msg) {
+      S.rx += 1
       report('rx ' + typeof raw + ' ' + (msg ? 't=' + msg.t : 'UNPARSED') + ' ' + clip(describe(raw), 120))
     }
     if (msg) emit(msg)
   }
-  conn.onopen = () => emit({ t: '_open' })
+  conn.onopen = () => {
+    setStatus('通道已打开')
+    emit({ t: '_open' })
+  }
   conn.onclose = (res) => {
-    report('close ' + describe(res))
+    setStatus('通道关闭 ' + clip(describe(res), 40))
     emit({ t: '_close', code: res && res.code })
   }
   conn.onerror = (res) => {
-    report('error ' + describe(res))
+    setStatus('通道错误 ' + clip(describe(res), 40))
     emit({ t: '_error', code: res && res.code, msg: res && res.data })
   }
+  S.conn = conn
   return conn
 }
 
 export function on(fn) {
-  connection()
-  listeners.push(fn)
+  try {
+    connection()
+  } catch (e) {
+    setStatus('创建通道失败 ' + clip(String(e), 60))
+  }
+  S.listeners.push(fn)
   return () => {
-    const i = listeners.indexOf(fn)
-    if (i >= 0) listeners.splice(i, 1)
+    const i = S.listeners.indexOf(fn)
+    if (i >= 0) S.listeners.splice(i, 1)
   }
 }
 
 /** Sends a message; `done(ok, code)` reports whether it reached the phone. */
 export function send(data, done) {
-  connection().send({
-    data: data,
-    success: () => done && done(true),
-    fail: (res, code) => {
-      const c = code !== undefined ? code : res && res.code
-      report('send ' + data.t + ' failed ' + c + ' ' + describe(res))
-      if (done) done(false, c)
+  rawSend(data, (ok, code, res) => {
+    if (!ok) {
+      setStatus('发送 ' + data.t + ' 失败 ' + code + (res ? ' ' + clip(describe(res), 40) : ''))
+      if (data.t !== 'dbg') report('send ' + data.t + ' failed ' + code + ' ' + describe(res))
     }
+    if (done) done(ok, code)
   })
+}
+
+/**
+ * Checks the link before talking: getReadyState (1 = connected, 2 = failed) and, when not connected, the
+ * diagnosis code; both shown on screen. `done(connected)`.
+ */
+export function check(done) {
+  let finished = false
+  const finish = (ok) => {
+    if (finished) return
+    finished = true
+    done(ok)
+  }
+  try {
+    connection().getReadyState({
+      success: (res) => {
+        const st = res && res.status
+        setStatus('通道状态 ' + st)
+        if (st === 1) {
+          finish(true)
+          return
+        }
+        try {
+          connection().diagnosis({
+            timeout: 3000,
+            success: (d) => {
+              setStatus('通道状态 ' + st + ' 诊断 ' + (d && d.status))
+              finish(false)
+            },
+            fail: (r, c) => {
+              setStatus('通道状态 ' + st + ' 诊断失败 ' + c)
+              finish(false)
+            }
+          })
+        } catch (e) {
+          finish(false)
+        }
+      },
+      fail: (res, code) => {
+        setStatus('读取通道状态失败 ' + code)
+        finish(false)
+      }
+    })
+  } catch (e) {
+    setStatus('读取通道状态异常 ' + clip(String(e), 60))
+    finish(false)
+  }
+  setTimeout(() => finish(false), 4000)
 }
 
 /** A request id to match Pilot's `result` reply. */
 export function rid() {
-  nextRid += 1
-  return 'r' + Date.now() + '-' + nextRid
+  S.rid += 1
+  return 'r' + Date.now() + '-' + S.rid
 }

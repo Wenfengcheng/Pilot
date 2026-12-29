@@ -1,12 +1,13 @@
 <script>
-import { report, VERSION } from './common/bridge.js'
-
 export default {
   onCreate() {
-    report('app start ' + VERSION)
+    console.log('pilot band app created')
   },
   onError(e) {
-    report('app error ' + (e && (e.stack || e.message) ? e.stack || e.message : e))
+    // Pages report it to the phone (app.ux keeps no link of its own; see common/bridge.js).
+    const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
+    G.__pilotAppError = String(e && (e.stack || e.message) ? e.stack || e.message : e)
+    console.log('app error ' + G.__pilotAppError)
   },
   onDestroy() {
     console.log('pilot band app destroyed')
