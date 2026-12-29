@@ -67,9 +67,11 @@ export default {
     return RT[this.rtId] || (RT[this.rtId] = { waitTimer: null, heartbeat: null, tries: 0, shown: false, visible: false })
   },
   onShow() {
-    // Waking the screen can call onShow again; never stack listeners or timers.
-    this.onHide()
+    // Waking the screen can call onShow again; never stack timers.
     const rt = this.rt()
+    if (rt.heartbeat) clearInterval(rt.heartbeat)
+    rt.heartbeat = null
+    this.clearWait()
     rt.visible = true
     attach((msg) => this.onMessage(msg))
     if (!started) {
@@ -82,16 +84,17 @@ export default {
     rt.heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
   },
   onDestroy() {
-    this.onHide()
-    delete RT[this.rtId]
-  },
-  onHide() {
     const rt = this.rt()
-    // Timers only: the band also calls onHide while the page stays on screen, so it keeps receiving.
-    rt.visible = false
     if (rt.heartbeat) clearInterval(rt.heartbeat)
     rt.heartbeat = null
     this.clearWait()
+    delete RT[this.rtId]
+  },
+  onHide() {
+    // Nothing is stopped here: the band also calls onHide while the page stays on screen, and the link often opens
+    // only ~50 s after launch, so the hello retries must keep going. They only run while not connected, and a session
+    // (another page) can only be opened once connected, so they never compete with that page. onDestroy cleans up.
+    this.rt().visible = false
   },
   onMessage(msg) {
     const rt = this.rt()
@@ -153,8 +156,7 @@ export default {
     // Answered by a `list` push; without one, ask again (see SLOW_WAIT_MS).
     rt.waitTimer = setTimeout(() => {
       rt.waitTimer = null
-      // A hidden instance must not keep asking (and take the handler away from the visible one).
-      if (this.connected || !rt.visible) return
+      if (this.connected) return
       if (rt.tries >= HELLO_TRIES) this.showOffline()
       this.refresh()
     }, rt.tries < HELLO_TRIES ? WAIT_MS : SLOW_WAIT_MS)
