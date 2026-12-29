@@ -1584,7 +1584,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hostSeenAtMs = live.environmentId?.let { hostListFetchedAtMs[it] }
                 )
                 cur.copy(
-                    name = resolveBestSessionTitle(cur.name, live.name),
+                    // A rename on the PC (or from here) reaches the host's list at once; the cloud record keeps the
+                    // old name (device: renamed for hours, cloud name unchanged), so the host's own title wins.
+                    name = resolveBestSessionTitle(live.name, cur.name),
                     state = nextState,
                     lastUpdatedAt = listOfNotNull(cur.lastUpdatedAt, live.lastUpdatedAt)
                         .maxByOrNull { io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(it)?.toEpochMilli() ?: 0L }
@@ -1858,6 +1860,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val hostSessions = runCatchingActive {
                                 ahpClient.discoverHostSessions(token, host)
                             }.getOrNull() ?: return@launch
+                            // This reading is newer than a title remembered from an earlier visit of the chat, which
+                            // would otherwise keep showing the name the session had before a rename on the PC.
+                            hostSessions.forEach { hs ->
+                                if (!isPlaceholderSessionTitle(hs.name)) liveTitleCache[hs.id] = hs.name.trim()
+                            }
                             val hydratedInitially = hostSessions.map {
                                 applyHydratedCloudMetadata(it, hydratedCloudSessionCache[it.id])
                             }
