@@ -2,7 +2,7 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.11'
+export const VERSION = '1.0.12'
 
 // Identifies this copy of the module (pages are bundled separately), for the hello diagnostics.
 const MODULE_ID = Math.floor(Math.random() * 1000)

@@ -1,10 +1,10 @@
 <template>
   <div class="page">
-    <div class="header">
+    <div class="header" if="{{ !sid }}">
       <text class="title">Pilot</text>
       <text class="status" style="color: {{ statusColor }}">{{ status }}</text>
     </div>
-    <list class="list" if="{{ items.length > 0 }}">
+    <list class="list" if="{{ !sid && items.length > 0 }}">
       <list-item type="session" class="row" for="{{ items }}" tid="sid" @click="open($item)">
         <div class="bar" style="background-color: {{ $item.color }}"></div>
         <div class="row-body">
@@ -13,20 +13,51 @@
         </div>
       </list-item>
     </list>
-    <div class="empty" else>
+    <div class="empty" if="{{ !sid && items.length === 0 }}">
       <text class="empty-text">{{ emptyText }}</text>
       <input type="button" class="btn" value="刷新" @click="manualRefresh" />
       <text class="diag" if="{{ diag }}">{{ diag }}</text>
     </div>
+    <!-- The session detail lives on this page too (see open()). list, not scroll: scroll needs API level 2. -->
+    <list class="dlist" if="{{ sid }}">
+      <list-item type="head" class="ditem">
+        <text class="dtitle">{{ dTitle }}</text>
+        <text class="meta" style="color: {{ metaColor }}">{{ meta }}</text>
+      </list-item>
+      <list-item type="snippet" class="ditem" if="{{ snippet }}">
+        <text class="snippet">{{ snippet }}</text>
+      </list-item>
+      <list-item type="blocked" class="ditem" if="{{ blocked }}">
+        <text class="blocked">{{ blocked }}</text>
+      </list-item>
+      <list-item type="approval" class="ditem" if="{{ showApproval }}">
+        <text class="tool">待批准：{{ tool }}</text>
+        <div class="pair">
+          <input type="button" class="dbtn half allow" style="opacity: {{ busy ? 0.5 : 1 }}" value="批准" @click="approve(true)" />
+          <input type="button" class="dbtn half deny" style="opacity: {{ busy ? 0.5 : 1 }}" value="拒绝" @click="approve(false)" />
+        </div>
+      </list-item>
+      <list-item type="phrase" class="btn-item" for="{{ actionPhrases }}">
+        <input type="button" class="dbtn wide phrase" style="opacity: {{ busy ? 0.5 : 1 }}" value="{{ $item }}" @click="sendText($item)" />
+      </list-item>
+      <list-item type="stop" class="btn-item" if="{{ showStop }}">
+        <input type="button" class="dbtn wide stop" style="opacity: {{ busy ? 0.5 : 1 }}" value="停止" @click="stop" />
+      </list-item>
+      <list-item type="hint" class="ditem" if="{{ hint }}">
+        <text class="hint">{{ hint }}</text>
+      </list-item>
+    </list>
   </div>
 </template>
 
 <script>
-import router from '@system.router'
-import { attach, send, check, report, info, status as linkStatus, received, VERSION } from '../../common/bridge.js'
+import prompt from '@system.prompt'
+import vibrator from '@system.vibrator'
+import { attach, send, check, report, info, rid, status as linkStatus, received, VERSION } from '../../common/bridge.js'
 
-const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成' }
-const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
+const ATTN_LABEL = { approval: '待批准', input: '待办', done: '未读' }
+// Same colors as the phone app: 待办 yellow, 未读 purple, running green, idle blue.
+const ATTN_COLOR = { approval: '#d29922', input: '#d29922', done: '#a371f7' }
 // Pilot keeps pushing updates only while it heard from the band within a few minutes.
 const HEARTBEAT_MS = 120000
 // The band drops what the app sends before its link is really up (seconds after launch; up to a minute right after
@@ -35,9 +66,13 @@ const HEARTBEAT_MS = 120000
 const WAIT_MS = 2000
 const SLOW_WAIT_MS = 10000
 const HELLO_TRIES = 10
+// `open` is answered with the session within ~0.1 s; ask again if it got lost.
+const OPEN_WAIT_MS = 3000
+const OPEN_TRIES = 4
+const REPLY_TIMEOUT_MS = 20000
 
-// Listener, timers and counters per page instance, not per module: an old instance being destroyed after a new one
-// was shown (the app reopened quickly) must not remove the new one's listener and timers.
+// Timers and counters per page instance, not per module: an old instance being destroyed after a new one was shown
+// (the app reopened quickly) must not stop the new one's timers.
 const RT = {}
 let nextRt = 1
 let started = false
@@ -52,6 +87,9 @@ function describe(item) {
   return parts.join(' · ')
 }
 
+// One page for both the list and a session's detail: on the Band 8 Pro a second page never got its sends out (1.0.11
+// logs: no `open` ever reached Mi Fitness from pages/session while this page's hellos did), so everything goes
+// through this page's link. A swipe back in the detail returns to the list (onBackPress).
 export default {
   private: {
     rtId: 0,
@@ -60,11 +98,37 @@ export default {
     statusColor: '#8b949e',
     emptyText: '正在连接手机 Pilot…',
     diag: '',
-    connected: false
+    connected: false,
+    // Detail of the session `sid` ('' = showing the list).
+    sid: '',
+    dTitle: '',
+    meta: '',
+    metaColor: '#8b949e',
+    snippet: '',
+    tool: '',
+    blocked: '',
+    showApproval: false,
+    showStop: false,
+    actionPhrases: [],
+    busy: false,
+    hint: '',
+    pendingRid: ''
   },
   rt() {
     if (!this.rtId) this.rtId = nextRt++
-    return RT[this.rtId] || (RT[this.rtId] = { waitTimer: null, heartbeat: null, tries: 0, shown: false, visible: false })
+    return (
+      RT[this.rtId] ||
+      (RT[this.rtId] = {
+        waitTimer: null,
+        openTimer: null,
+        replyTimer: null,
+        heartbeat: null,
+        tries: 0,
+        openTries: 0,
+        shown: false,
+        visible: false
+      })
+    )
   },
   onShow() {
     // Waking the screen can call onShow again; never stack timers.
@@ -79,8 +143,13 @@ export default {
       const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
       report('app start ' + VERSION + (G.__pilotAppError ? ' after error: ' + G.__pilotAppError : ''))
     }
-    rt.tries = 0
-    this.refresh()
+    if (this.sid) {
+      // A hello would switch the phone back to the list; ask for this session instead.
+      this.requestDetail()
+    } else {
+      rt.tries = 0
+      this.refresh()
+    }
     rt.heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
   },
   onDestroy() {
@@ -88,13 +157,19 @@ export default {
     if (rt.heartbeat) clearInterval(rt.heartbeat)
     rt.heartbeat = null
     this.clearWait()
+    this.clearOpen()
+    this.clearReplyTimer()
     delete RT[this.rtId]
   },
   onHide() {
     // Nothing is stopped here: the band also calls onHide while the page stays on screen, and the link often opens
-    // only ~50 s after launch, so the hello retries must keep going. They only run while not connected, and a session
-    // (another page) can only be opened once connected, so they never compete with that page. onDestroy cleans up.
+    // only ~50 s after launch, so the hello retries must keep going (they stop once connected). onDestroy cleans up.
     this.rt().visible = false
+  },
+  onBackPress() {
+    if (!this.sid) return false
+    this.closeDetail()
+    return true
   },
   onMessage(msg) {
     const rt = this.rt()
@@ -103,7 +178,7 @@ export default {
       this.items = (msg.items || []).map((item) => ({
         sid: item.sid,
         title: item.title,
-        color: (item.attn && ATTN_COLOR[item.attn]) || (item.run ? '#58a6ff' : '#30363d'),
+        color: (item.attn && ATTN_COLOR[item.attn]) || (item.run ? '#3fb950' : '#58a6ff'),
         sub: describe(item)
       }))
       this.connected = true
@@ -115,18 +190,24 @@ export default {
         rt.shown = true
         report('list shown page ' + this.rtId + ' items ' + this.items.length)
       }
-    } else if (msg.t === 'session' || msg.t === 'result') {
-      // Meant for the session page, but it shows the link works: ask for the list now.
-      if (!this.connected) send({ t: 'hello', v: 1, ver: VERSION })
+      // The detail is open but the phone went back to the list (e.g. it restarted): ask for the session again.
+      if (this.sid && !rt.openTimer) this.requestDetail()
+    } else if (msg.t === 'session') {
+      if (msg.sid === this.sid) this.showDetail(msg)
+      else if (!this.sid && !this.connected) send({ t: 'hello', v: 1, ver: VERSION })
+    } else if (msg.t === 'result') {
+      if (msg.rid && msg.rid === this.pendingRid) this.showResult(msg)
     } else if (msg.t === '_status') {
       if (!this.connected) this.diag = this.diagText()
     } else if (msg.t === '_open') {
-      if (!this.connected) {
+      if (this.sid) this.requestDetail()
+      else if (!this.connected) {
         rt.tries = 0
         this.refresh()
       }
     } else if (msg.t === '_close' || msg.t === '_error') {
       this.showOffline()
+      if (this.sid) this.detailOffline()
       // Keep asking slowly so the list comes back by itself once the link returns.
       rt.tries = HELLO_TRIES
       this.refresh()
@@ -163,6 +244,8 @@ export default {
     check(() => {
       // The list answers this hello within ~0.1 s: make sure it is delivered to this page.
       attach((msg) => this.onMessage(msg))
+      // A hello makes the phone show the list again: never send one while a session is open here.
+      if (this.sid) return
       send({ t: 'hello', v: 1, ver: VERSION, i: 'p' + this.rtId + (rt.visible ? 'v' : 'h') + ' t' + rt.tries + ' ' + info() })
     })
   },
@@ -180,7 +263,147 @@ export default {
     rt.waitTimer = null
   },
   open(item) {
-    router.push({ uri: 'pages/session', params: { sid: item.sid, title: item.title } })
+    this.clearWait()
+    this.sid = item.sid
+    this.dTitle = item.title
+    this.meta = '读取中…'
+    this.metaColor = '#8b949e'
+    this.snippet = ''
+    this.tool = ''
+    this.blocked = ''
+    this.showApproval = false
+    this.showStop = false
+    // No buttons until the phone confirms the session (it may be blocked or offline).
+    this.actionPhrases = []
+    this.busy = false
+    this.hint = ''
+    this.pendingRid = ''
+    this.rt().openTries = 0
+    this.requestDetail()
+  },
+  /** Asks the phone for (and to switch to) session `sid`; repeated until a `session` message arrives. */
+  requestDetail() {
+    const rt = this.rt()
+    this.clearOpen()
+    if (!this.sid) return
+    rt.openTries += 1
+    attach((msg) => this.onMessage(msg))
+    send({ t: 'open', v: 1, sid: this.sid })
+    rt.openTimer = setTimeout(() => {
+      rt.openTimer = null
+      if (!this.sid) return
+      if (rt.openTries < OPEN_TRIES) this.requestDetail()
+      else this.detailOffline()
+    }, OPEN_WAIT_MS)
+  },
+  clearOpen() {
+    const rt = this.rt()
+    if (rt.openTimer) clearTimeout(rt.openTimer)
+    rt.openTimer = null
+  },
+  closeDetail() {
+    this.clearOpen()
+    this.clearReplyTimer()
+    this.sid = ''
+    this.busy = false
+    this.pendingRid = ''
+    // The phone keeps pushing the session until told the band is back on the list.
+    send({ t: 'list', v: 1 })
+    const rt = this.rt()
+    if (!this.connected) {
+      rt.tries = 0
+      this.refresh()
+    }
+  },
+  showDetail(msg) {
+    const rt = this.rt()
+    this.clearOpen()
+    rt.openTries = 0
+    this.clearWait()
+    this.connected = true
+    this.status = '已连接'
+    this.statusColor = '#3fb950'
+    this.dTitle = msg.title || this.dTitle
+    this.snippet = msg.snippet || ''
+    this.tool = msg.tool || ''
+    this.blocked = msg.blocked || ''
+    const phrases = msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
+    this.actionPhrases = this.blocked ? [] : phrases
+    this.showApproval = !this.blocked && !!this.tool
+    this.showStop = !this.blocked && !!msg.run
+    const host = msg.host ? msg.host + ' · ' : ''
+    if (msg.connecting) {
+      this.meta = host + '连接中…'
+      this.metaColor = '#d29922'
+    } else if (msg.tool) {
+      this.meta = host + '等待批准'
+      this.metaColor = '#d29922'
+    } else if (msg.run) {
+      this.meta = host + '运行中'
+      this.metaColor = '#3fb950'
+    } else {
+      this.meta = host + (msg.live ? '空闲' : '未连接')
+      this.metaColor = msg.live ? '#58a6ff' : '#8b949e'
+    }
+  },
+  showResult(msg) {
+    this.clearReplyTimer()
+    this.busy = false
+    this.pendingRid = ''
+    this.hint = msg.msg || (msg.ok ? '完成' : '失败')
+    prompt.showToast({ message: this.hint })
+    vibrator.vibrate({ mode: msg.ok ? 'short' : 'long' })
+  },
+  detailOffline() {
+    this.clearReplyTimer()
+    this.busy = false
+    this.pendingRid = ''
+    this.meta = '手机未响应，右滑返回后重试'
+    this.metaColor = '#f85149'
+  },
+  clearReplyTimer() {
+    const rt = this.rt()
+    if (rt.replyTimer) clearTimeout(rt.replyTimer)
+    rt.replyTimer = null
+  },
+  request(data) {
+    if (this.busy || !this.sid) return
+    const id = rid()
+    data.v = 1
+    data.sid = this.sid
+    data.rid = id
+    this.pendingRid = id
+    this.busy = true
+    this.hint = '发送中…'
+    attach((msg) => this.onMessage(msg))
+    send(data, (ok) => {
+      if (!ok && this.pendingRid === id) {
+        this.clearReplyTimer()
+        this.busy = false
+        this.pendingRid = ''
+        this.hint = '发送失败：手机未连接'
+        vibrator.vibrate({ mode: 'long' })
+      }
+    })
+    this.clearReplyTimer()
+    const rt = this.rt()
+    rt.replyTimer = setTimeout(() => {
+      rt.replyTimer = null
+      if (this.pendingRid === id) {
+        this.busy = false
+        this.pendingRid = ''
+        this.hint = '手机未回复，请在手机上查看'
+      }
+    }, REPLY_TIMEOUT_MS)
+  },
+  sendText(text) {
+    this.request({ t: 'send', text: text })
+  },
+  approve(allow) {
+    this.request({ t: 'approve', allow: allow })
+  },
+  stop() {
+    this.request({ t: 'stop' })
   }
 }
 </script>
@@ -282,5 +505,96 @@ export default {
   font-size: 18px;
   color: #6e7681;
   text-align: center;
+}
+.dlist {
+  width: 336px;
+  height: 480px;
+}
+.ditem {
+  width: 336px;
+  padding: 12px 20px 0 20px;
+  flex-direction: column;
+}
+.btn-item {
+  width: 336px;
+  height: 80px;
+  padding: 8px 20px 8px 20px;
+  flex-direction: column;
+}
+.dtitle {
+  width: 296px;
+  font-size: 28px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.meta {
+  width: 296px;
+  font-size: 22px;
+  margin-top: 6px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.snippet {
+  width: 296px;
+  font-size: 22px;
+  color: #c9d1d9;
+  padding: 12px;
+  background-color: #161b22;
+}
+.blocked {
+  width: 296px;
+  font-size: 22px;
+  color: #d29922;
+}
+.tool {
+  width: 296px;
+  font-size: 22px;
+  color: #d29922;
+  margin-bottom: 8px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.pair {
+  width: 296px;
+  flex-direction: row;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.dbtn {
+  height: 64px;
+  border-width: 1px;
+  border-radius: 32px;
+  font-size: 26px;
+  color: #ffffff;
+}
+.half {
+  width: 142px;
+}
+.wide {
+  width: 296px;
+}
+.allow {
+  background-color: #238636;
+  border-color: #238636;
+}
+.deny {
+  background-color: #da3633;
+  border-color: #da3633;
+}
+.phrase {
+  background-color: #1f6feb;
+  border-color: #1f6feb;
+}
+.stop {
+  background-color: #30363d;
+  border-color: #30363d;
+}
+.hint {
+  width: 296px;
+  font-size: 20px;
+  color: #8b949e;
+  padding-bottom: 24px;
 }
 </style>
