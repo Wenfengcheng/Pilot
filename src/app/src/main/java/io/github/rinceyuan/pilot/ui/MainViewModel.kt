@@ -402,6 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var bandViewingSid: String? = null
     private var lastWearPush: String? = null
+    @Volatile private var lastWearHelloAtMs = 0L
     @Volatile
     private var inFlightEnvsDeferred: kotlinx.coroutines.Deferred<List<EnvironmentInfo>>? = null
     /** A live attach failed since the host list was last read: the next forced reconnect re-reads it first. */
@@ -4283,6 +4284,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = wearBridge.launchWearApp()
             diagnosticsLog.record("Wear", "launch band app -> ${result.exceptionOrNull()?.message ?: "ok"}")
             _uiState.update { it.copy(toastMessage = result.exceptionOrNull()?.let { e -> "打开失败：${e.message}" } ?: "已在手环上打开 Pilot") }
+            if (result.isSuccess) pushToLaunchedBandApp()
+        }
+    }
+
+    /**
+     * The band drops what its app sends before the link is fully up, so its first hellos may never arrive, while
+     * phone-to-band messages go through at once. After launching it, push the list for a while until it says hello.
+     */
+    private suspend fun pushToLaunchedBandApp() {
+        val launchedAt = System.currentTimeMillis()
+        bandViewingSid = null
+        repeat(WEAR_LAUNCH_PUSH_TRIES) {
+            if (lastWearHelloAtMs >= launchedAt) return
+            wearBridge.markActive()
+            pushWearUpdate(force = true)
+            delay(WEAR_LAUNCH_PUSH_INTERVAL_MS)
         }
     }
 
@@ -4433,6 +4450,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping,
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Debug -> Unit
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello -> {
+                    lastWearHelloAtMs = System.currentTimeMillis()
                     msg.version?.takeIf { it != tokenStore.wearBandAppVersion }?.let { v ->
                         tokenStore.wearBandAppVersion = v
                         _uiState.update { it.copy(bandAppVersion = v) }
@@ -5234,6 +5252,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREWARM_AFTER_BACK_MS = 10_000L
         /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
         private const val WEAR_PUSH_INTERVAL_MS = 1_500L
+        /** After launching the band app: push the list every interval, at most this often, until it says hello. */
+        private const val WEAR_LAUNCH_PUSH_INTERVAL_MS = 3_000L
+        private const val WEAR_LAUNCH_PUSH_TRIES = 20
         private const val MAX_RECENT_PREWARM_HOSTS = 2
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L

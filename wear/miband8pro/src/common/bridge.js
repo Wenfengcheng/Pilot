@@ -2,7 +2,7 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.5'
+export const VERSION = '1.0.6'
 
 // Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
 // global object: one interconnect instance for the whole app instead of one per page overwriting the others.
@@ -85,9 +85,10 @@ function parse(raw) {
   return null
 }
 
-function connection() {
-  if (S.conn) return S.conn
-  const conn = interconnect.instance()
+// interconnect.instance() is one object for the whole app with a single onmessage/onopen/... slot. Pages are bundled
+// separately, so a page that installs its handlers can cut the previous page off (BandPilot hit exactly this: back on
+// the first page nothing arrived any more). bind() is run on every on() (each page's onShow) to take the slot back.
+function bind(conn) {
   conn.onmessage = (res) => {
     const raw = res && res.data
     const msg = parse(raw)
@@ -97,9 +98,9 @@ function connection() {
     }
     if (msg) emit(msg)
   }
-  conn.onopen = () => {
+  conn.onopen = (res) => {
     setStatus('通道已打开')
-    emit({ t: '_open' })
+    emit({ t: '_open', re: !!(res && res.isReconnected) })
   }
   conn.onclose = (res) => {
     setStatus('通道关闭 ' + clip(describe(res), 40))
@@ -109,13 +110,18 @@ function connection() {
     setStatus('通道错误 ' + clip(describe(res), 40))
     emit({ t: '_error', code: res && res.code, msg: res && res.data })
   }
-  S.conn = conn
-  return conn
+}
+
+function connection() {
+  if (S.conn) return S.conn
+  S.conn = interconnect.instance()
+  bind(S.conn)
+  return S.conn
 }
 
 export function on(fn) {
   try {
-    connection()
+    bind(connection())
   } catch (e) {
     setStatus('创建通道失败 ' + clip(String(e), 60))
   }
@@ -125,7 +131,6 @@ export function on(fn) {
     if (i >= 0) S.listeners.splice(i, 1)
   }
 }
-
 /** Sends a message; `done(ok, code)` reports whether it reached the phone. */
 export function send(data, done) {
   rawSend(data, (ok, code, res) => {

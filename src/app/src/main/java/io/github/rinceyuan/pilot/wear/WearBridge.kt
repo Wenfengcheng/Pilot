@@ -108,6 +108,11 @@ class WearBridge(
         scope.launch(Dispatchers.Main) { onMessage(msg) }
     }
 
+    /** Treat the band app as open (Pilot just launched it) so updates are pushed before it is heard from. */
+    fun markActive() {
+        _state.update { it.copy(lastHeardAtMs = System.currentTimeMillis()) }
+    }
+
     /** The band app was heard from recently, i.e. it is probably open and worth pushing updates to. */
     fun bandActive(withinMs: Long = BAND_ACTIVE_MS): Boolean =
         System.currentTimeMillis() - _state.value.lastHeardAtMs < withinMs

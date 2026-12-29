@@ -29,11 +29,12 @@ const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成
 const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
 // Pilot keeps pushing updates only while it heard from the band within a few minutes.
 const HEARTBEAT_MS = 120000
-// The link often opens tens of seconds after launch and drops what was sent before: a few quick tries, then
-// keep asking every SLOW_WAIT_MS (quietly, already showing 未连接) until the phone answers.
-const WAIT_MS = 8000
-const SLOW_WAIT_MS = 15000
-const HELLO_TRIES = 3
+// The band drops what the app sends before its link is really up (seconds after launch; up to a minute right after
+// Mi Fitness reconnected). So hello repeats quickly at first, then every SLOW_WAIT_MS (already showing 未连接)
+// until the phone answers with a list; any message from the phone also proves the link and triggers a hello.
+const WAIT_MS = 2000
+const SLOW_WAIT_MS = 10000
+const HELLO_TRIES = 10
 
 // Not page data: the framework observes data, and these are only bookkeeping.
 let off = null
@@ -98,6 +99,9 @@ export default {
       this.statusColor = '#3fb950'
       this.emptyText = '没有在线会话'
       this.diag = ''
+    } else if (msg.t === 'session' || msg.t === 'result') {
+      // Meant for the session page, but it shows the link works: ask for the list now.
+      if (!this.connected) send({ t: 'hello', v: 1, ver: VERSION })
     } else if (msg.t === '_status') {
       if (!this.connected) this.diag = msg.m
     } else if (msg.t === '_open') {
