@@ -2,7 +2,7 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.4'
+export const VERSION = '1.0.5'
 
 // Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
 // global object: one interconnect instance for the whole app instead of one per page overwriting the others.
@@ -142,6 +142,20 @@ export function send(data, done) {
  * diagnosis code; both shown on screen. `done(connected)`.
  */
 export function check(done) {
+  let conn
+  try {
+    conn = connection()
+  } catch (e) {
+    setStatus('创建通道失败 ' + clip(String(e), 60))
+    done(false)
+    return
+  }
+  // The Band 8 Pro firmware has no getReadyState/diagnosis ("not a function"): just try sending.
+  if (typeof conn.getReadyState !== 'function') {
+    setStatus('等待手环与手机的通道打开…')
+    done(true)
+    return
+  }
   let finished = false
   const finish = (ok) => {
     if (finished) return
@@ -149,29 +163,25 @@ export function check(done) {
     done(ok)
   }
   try {
-    connection().getReadyState({
+    conn.getReadyState({
       success: (res) => {
         const st = res && res.status
         setStatus('通道状态 ' + st)
-        if (st === 1) {
-          finish(true)
+        if (st === 1 || typeof conn.diagnosis !== 'function') {
+          finish(st === 1)
           return
         }
-        try {
-          connection().diagnosis({
-            timeout: 3000,
-            success: (d) => {
-              setStatus('通道状态 ' + st + ' 诊断 ' + (d && d.status))
-              finish(false)
-            },
-            fail: (r, c) => {
-              setStatus('通道状态 ' + st + ' 诊断失败 ' + c)
-              finish(false)
-            }
-          })
-        } catch (e) {
-          finish(false)
-        }
+        conn.diagnosis({
+          timeout: 3000,
+          success: (d) => {
+            setStatus('通道状态 ' + st + ' 诊断 ' + (d && d.status))
+            finish(false)
+          },
+          fail: (r, c) => {
+            setStatus('通道状态 ' + st + ' 诊断失败 ' + c)
+            finish(false)
+          }
+        })
       },
       fail: (res, code) => {
         setStatus('读取通道状态失败 ' + code)
@@ -184,7 +194,6 @@ export function check(done) {
   }
   setTimeout(() => finish(false), 4000)
 }
-
 /** A request id to match Pilot's `result` reply. */
 export function rid() {
   S.rid += 1

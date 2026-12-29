@@ -29,7 +29,10 @@ const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成
 const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
 // Pilot keeps pushing updates only while it heard from the band within a few minutes.
 const HEARTBEAT_MS = 120000
+// The link often opens tens of seconds after launch and drops what was sent before: a few quick tries, then
+// keep asking every SLOW_WAIT_MS (quietly, already showing 未连接) until the phone answers.
 const WAIT_MS = 8000
+const SLOW_WAIT_MS = 15000
 const HELLO_TRIES = 3
 
 // Not page data: the framework observes data, and these are only bookkeeping.
@@ -112,23 +115,21 @@ export default {
   },
   refresh() {
     tries += 1
-    if (!this.connected) {
+    if (!this.connected && tries <= HELLO_TRIES) {
       this.status = '连接中…'
       this.statusColor = '#8b949e'
       this.diag = linkStatus()
     }
     this.clearWait()
-    // Answered by a `list` push; without one, ask again a few times before giving up.
+    // Answered by a `list` push; without one, ask again (see SLOW_WAIT_MS).
     waitTimer = setTimeout(() => {
       waitTimer = null
       if (this.connected) return
-      if (tries < HELLO_TRIES) this.refresh()
-      else this.showOffline()
-    }, WAIT_MS)
+      if (tries >= HELLO_TRIES) this.showOffline()
+      this.refresh()
+    }, tries < HELLO_TRIES ? WAIT_MS : SLOW_WAIT_MS)
     check(() => {
-      send({ t: 'hello', v: 1, ver: VERSION }, (ok) => {
-        if (!ok && tries >= HELLO_TRIES) this.showOffline()
-      })
+      send({ t: 'hello', v: 1, ver: VERSION })
     })
   },
   showOffline() {
