@@ -111,6 +111,9 @@ export default {
       }
     } else if (msg.t === '_close' || msg.t === '_error') {
       this.showOffline()
+      // Keep asking slowly so the list comes back by itself once the link returns.
+      tries = HELLO_TRIES
+      this.refresh()
     }
   },
   manualRefresh() {

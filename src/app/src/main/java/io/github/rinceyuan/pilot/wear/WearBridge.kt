@@ -61,6 +61,7 @@ class WearBridge(
     @Volatile private var wanted = false
     private var serviceListenerRegistered = false
     private var rebindJob: Job? = null
+    @Volatile private var sendFailures = 0
 
     /**
      * Mi Fitness keeps message listeners in its own process, so they vanish when it restarts (force stop, update,
@@ -100,6 +101,7 @@ class WearBridge(
 
     private val listener = OnMessageReceivedListener { _, bytes ->
         val msg = WearProtocol.parse(bytes)
+        sendFailures = 0
         _state.update { it.copy(lastHeardAtMs = System.currentTimeMillis()) }
         if (msg == null) {
             diag("band message not understood: ${bytes.decodeToString().take(120)}")
@@ -200,7 +202,16 @@ class WearBridge(
         if (listenerNodeId == null) return
         scope.launch {
             runCatching { withTimeout(SDK_TIMEOUT_MS) { messageApi.sendMessage(id, bytes).await() } }
-                .onFailure { diag("band send failed (${bytes.size} B): ${it.javaClass.simpleName}: ${it.message}") }
+                .onSuccess { sendFailures = 0 }
+                .onFailure {
+                    // The band app was closed: stop pushing (and logging) until it speaks again.
+                    if (++sendFailures == SEND_FAILURES_INACTIVE) {
+                        _state.update { s -> s.copy(lastHeardAtMs = 0L) }
+                        diag("band send failed ${sendFailures}x (${it.javaClass.simpleName}: ${it.message}); band app treated as closed")
+                    } else if (sendFailures < SEND_FAILURES_INACTIVE) {
+                        diag("band send failed (${bytes.size} B): ${it.javaClass.simpleName}: ${it.message}")
+                    }
+                }
         }
     }
 
@@ -221,6 +232,10 @@ class WearBridge(
     fun stop() {
         wanted = false
         rebindJob?.cancel()
+        if (serviceListenerRegistered) {
+            runCatching { serviceApi.unregisterServiceConnectionListener(serviceListener) }
+            serviceListenerRegistered = false
+        }
         listenerNodeId?.let { id -> runCatching { messageApi.removeListener(id) } }
         listenerNodeId = null
         _state.update { it.copy(listening = false) }
@@ -247,5 +262,6 @@ class WearBridge(
         const val REBIND_INTERVAL_MS = 5_000L
         const val REBIND_FAST_ATTEMPTS = 24
         const val REBIND_SLOW_INTERVAL_MS = 60_000L
+        const val SEND_FAILURES_INACTIVE = 3
     }
 }

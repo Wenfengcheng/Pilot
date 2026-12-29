@@ -2,12 +2,12 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.6'
+export const VERSION = '1.0.7'
 
 // Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
 // global object: one interconnect instance for the whole app instead of one per page overwriting the others.
 const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
-const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, listeners: [], rid: 1, rx: 0, dbg: 0, status: '' })
+const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, listeners: [], rid: 1, rx: 0, dbg: 0, status: '', up: false, held: [] })
 
 function clip(s, n) {
   s = String(s)
@@ -63,7 +63,18 @@ export function report(text) {
   console.log('dbg ' + text)
   if (S.dbg >= 30) return
   S.dbg += 1
-  rawSend({ t: 'dbg', v: 1, m: clip(text, 300) })
+  const data = { t: 'dbg', v: 1, m: clip(text, 300) }
+  // Before the link is up (no message from the phone yet) a send is dropped: hold the line until it is.
+  if (S.up) rawSend(data)
+  else if (S.held.length < 10) S.held.push(data)
+}
+
+function linkUp() {
+  if (S.up) return
+  S.up = true
+  const held = S.held
+  S.held = []
+  held.forEach((data) => rawSend(data))
 }
 
 function parse(raw) {
@@ -92,6 +103,7 @@ function bind(conn) {
   conn.onmessage = (res) => {
     const raw = res && res.data
     const msg = parse(raw)
+    linkUp()
     if (S.rx < 3 || !msg) {
       S.rx += 1
       report('rx ' + typeof raw + ' ' + (msg ? 't=' + msg.t : 'UNPARSED') + ' ' + clip(describe(raw), 120))
@@ -103,6 +115,7 @@ function bind(conn) {
     emit({ t: '_open', re: !!(res && res.isReconnected) })
   }
   conn.onclose = (res) => {
+    S.up = false
     setStatus('通道关闭 ' + clip(describe(res), 40))
     emit({ t: '_close', code: res && res.code })
   }
