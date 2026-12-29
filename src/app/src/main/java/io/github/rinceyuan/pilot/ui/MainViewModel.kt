@@ -4436,14 +4436,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun pushWearUpdate(force: Boolean = false) {
         val sid = bandViewingSid
-        val bytes = if (sid != null) {
-            wearDetail(sid)?.let { io.github.rinceyuan.pilot.wear.WearProtocol.detailMessage(it) }
-        } else null
+        val detail = sid?.let { wearDetail(it) }
+        val bytes = detail?.let { io.github.rinceyuan.pilot.wear.WearProtocol.detailMessage(it) }
         val payload = bytes ?: io.github.rinceyuan.pilot.wear.WearProtocol.listMessage(wearListItems())
         val key = payload.decodeToString()
         if (!force && key == lastWearPush) return
         lastWearPush = key
-        if (force) diagnosticsLog.record("Wear", "push ${if (bytes != null) "detail" else "list"} ${payload.size} B")
+        if (force) {
+            val what = detail?.let { "detail snippet=${it.snippet.length} current=${it.live || it.connecting}" } ?: "list"
+            diagnosticsLog.record("Wear", "push $what ${payload.size} B")
+        }
         wearBridge.send(payload)
     }
 

@@ -20,20 +20,22 @@
     </div>
     <!-- The session detail lives on this page too (see open()). list, not scroll: scroll needs API level 2. -->
     <list class="dlist" if="{{ sid }}">
-      <list-item type="head" class="ditem">
+      <!-- Every list-item has a fixed height: on the band an item sized only by its text collapses to nothing
+           (1.0.13 showed only the buttons). Long texts are wrapped here into one fixed-height item per line. -->
+      <list-item type="head" class="dhead">
         <text class="dtitle">{{ dTitle }}</text>
         <text class="meta" style="color: {{ metaColor }}">{{ meta }}</text>
       </list-item>
-      <list-item type="snippet" class="ditem" if="{{ snippet }}">
-        <text class="snippet">{{ snippet }}</text>
+      <list-item type="sline" class="lineitem" for="{{ snippetLines }}">
+        <text class="sline">{{ $item }}</text>
       </list-item>
-      <list-item type="blocked" class="ditem" if="{{ blocked }}">
-        <text class="blocked">{{ blocked }}</text>
+      <list-item type="bline" class="lineitem" for="{{ blockedLines }}">
+        <text class="bline">{{ $item }}</text>
       </list-item>
-      <list-item type="question" class="ditem" if="{{ question }}">
-        <text class="question">{{ question }}</text>
+      <list-item type="qline" class="lineitem" for="{{ questionLines }}">
+        <text class="qline">{{ $item }}</text>
       </list-item>
-      <list-item type="approval" class="ditem" if="{{ showApproval }}">
+      <list-item type="approval" class="approval" if="{{ showApproval }}">
         <text class="tool">待批准：{{ tool }}</text>
         <div class="pair">
           <input type="button" class="dbtn half allow" style="opacity: {{ busy ? 0.5 : 1 }}" value="批准" @click="approve(true)" />
@@ -46,7 +48,7 @@
       <list-item type="stop" class="btn-item" if="{{ showStop }}">
         <input type="button" class="dbtn wide stop" style="opacity: {{ busy ? 0.5 : 1 }}" value="停止" @click="stop" />
       </list-item>
-      <list-item type="hint" class="ditem" if="{{ hint }}">
+      <list-item type="hint" class="hintitem" if="{{ hint }}">
         <text class="hint">{{ hint }}</text>
       </list-item>
     </list>
@@ -73,12 +75,48 @@ const HELLO_TRIES = 10
 const OPEN_WAIT_MS = 3000
 const OPEN_TRIES = 4
 const REPLY_TIMEOUT_MS = 20000
+// Text wrapping for the detail (22 px font): a CJK character is about one font size wide, Latin about half.
+const SNIPPET_UNITS = 12
+const LINE_UNITS = 13
+const MAX_SNIPPET_LINES = 12
 
 // Timers and counters per page instance, not per module: an old instance being destroyed after a new one was shown
 // (the app reopened quickly) must not stop the new one's timers.
 const RT = {}
 let nextRt = 1
 let started = false
+
+/**
+ * Splits `text` into lines of at most `units` (CJK = 1, ASCII = 0.55). With `keepEnd`, more than `max` lines keep
+ * the last ones (a reply ends with its conclusion), otherwise the first ones.
+ */
+function wrap(text, units, max, keepEnd) {
+  const lines = []
+  let cur = ''
+  let w = 0
+  const s = String(text || '')
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s.charAt(i)
+    const cw = s.charCodeAt(i) < 256 ? 0.55 : 1
+    if (w + cw > units && cur) {
+      lines.push(cur)
+      cur = ''
+      w = 0
+    }
+    cur += ch
+    w += cw
+  }
+  if (cur) lines.push(cur)
+  if (lines.length <= max) return lines
+  if (keepEnd) {
+    const tail = lines.slice(lines.length - max)
+    tail[0] = '…' + tail[0].slice(1)
+    return tail
+  }
+  const head = lines.slice(0, max)
+  head[max - 1] = head[max - 1].slice(0, -1) + '…'
+  return head
+}
 
 function describe(item) {
   const parts = []
@@ -112,6 +150,9 @@ export default {
     tool: '',
     question: '',
     blocked: '',
+    snippetLines: [],
+    questionLines: [],
+    blockedLines: [],
     showApproval: false,
     showStop: false,
     actionPhrases: [],
@@ -277,6 +318,9 @@ export default {
     this.tool = ''
     this.question = ''
     this.blocked = ''
+    this.snippetLines = []
+    this.questionLines = []
+    this.blockedLines = []
     this.showApproval = false
     this.showStop = false
     // No buttons until the phone confirms the session (it may be blocked or offline).
@@ -285,6 +329,7 @@ export default {
     this.hint = ''
     this.pendingRid = ''
     this.rt().openTries = 0
+    this.rt().detailShown = false
     this.requestDetail()
   },
   /** Asks the phone for (and to switch to) session `sid`; repeated until a `session` message arrives. */
@@ -334,6 +379,13 @@ export default {
     this.tool = msg.tool || ''
     this.blocked = msg.blocked || ''
     this.question = msg.q || ''
+    this.snippetLines = wrap(this.snippet, SNIPPET_UNITS, MAX_SNIPPET_LINES, true)
+    this.questionLines = wrap(this.question, LINE_UNITS, 6, false)
+    this.blockedLines = wrap(this.blocked, LINE_UNITS, 3, false)
+    if (!rt.detailShown) {
+      rt.detailShown = true
+      report('detail shown snippet ' + this.snippet.length + ' lines ' + this.snippetLines.length)
+    }
     // While Copilot waits on a question the phone sends its answers (none: answer it on the phone).
     const phrases = msg.q ? msg.phrases || [] : msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
     this.actionPhrases = this.blocked ? [] : phrases
@@ -521,10 +573,27 @@ export default {
   width: 336px;
   height: 480px;
 }
-.ditem {
+.dhead {
   width: 336px;
+  height: 128px;
   padding: 12px 20px 0 20px;
   flex-direction: column;
+}
+.lineitem {
+  width: 336px;
+  height: 30px;
+  padding: 0 20px;
+}
+.approval {
+  width: 336px;
+  height: 118px;
+  padding: 8px 20px 0 20px;
+  flex-direction: column;
+}
+.hintitem {
+  width: 336px;
+  height: 56px;
+  padding: 4px 20px 0 20px;
 }
 .btn-item {
   width: 336px;
@@ -534,6 +603,7 @@ export default {
 }
 .dtitle {
   width: 296px;
+  height: 72px;
   font-size: 28px;
   color: #ffffff;
   font-weight: bold;
@@ -542,30 +612,38 @@ export default {
 }
 .meta {
   width: 296px;
+  height: 30px;
   font-size: 22px;
   margin-top: 6px;
   lines: 1;
   text-overflow: ellipsis;
 }
-.snippet {
+.sline {
   width: 296px;
+  height: 30px;
+  padding: 0 12px;
   font-size: 22px;
   color: #c9d1d9;
-  padding: 12px;
   background-color: #161b22;
+  lines: 1;
 }
-.question {
+.qline {
   width: 296px;
+  height: 30px;
   font-size: 22px;
   color: #d29922;
+  lines: 1;
 }
-.blocked {
+.bline {
   width: 296px;
+  height: 30px;
   font-size: 22px;
   color: #d29922;
+  lines: 1;
 }
 .tool {
   width: 296px;
+  height: 30px;
   font-size: 22px;
   color: #d29922;
   margin-bottom: 8px;
@@ -609,8 +687,10 @@ export default {
 }
 .hint {
   width: 296px;
+  height: 28px;
   font-size: 20px;
   color: #8b949e;
-  padding-bottom: 24px;
+  lines: 1;
+  text-overflow: ellipsis;
 }
 </style>
