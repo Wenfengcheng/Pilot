@@ -23,20 +23,16 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 
-# Strip verbose / debug / info logging from release builds (AHP payloads may include
-# tool inputs and local file paths). Warnings and errors are kept for diagnostics.
--assumenosideeffects class android.util.Log {
-    public static int v(...);
-    public static int d(...);
-    public static int i(...);
-}
-
 # OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Room (WorkManager's WorkDatabase_Impl) is created reflectively through its no-arg constructor;
+# R8 full mode drops it otherwise and the app crashes at startup in WorkManagerInitializer.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
 
 # WorkManager workers instantiated via reflection
 -keep class io.github.rinceyuan.pilot.service.PinnedSessionRefreshWorker {

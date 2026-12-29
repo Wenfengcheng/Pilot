@@ -62,6 +62,19 @@ android {
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                "proguard-release.pro"
+            )
+        }
+        // Debug (debuggable, debug-signed, installs over a debug build keeping its data) shrunk by R8:
+        // ~3 MB instead of ~35 MB, for installs over slow links such as the remote adb tunnel.
+        create("lite") {
+            initWith(getByName("debug"))
+            isMinifyEnabled = true
+            isShrinkResources = true
+            matchingFallbacks += "debug"
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
@@ -87,6 +100,14 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+// Incremental packaging rewrites the APK in place and leaves replaced entries behind as dead bytes
+// (8.5 MB of content grew to 11.8 MB); lite exists to be small, so always package it from scratch.
+tasks.matching { it.name == "packageLite" }.configureEach {
+    // A plain File (not the project/script) so the configuration cache can store the action.
+    val apkDir = layout.buildDirectory.dir("outputs/apk/lite").get().asFile
+    doFirst { apkDir.deleteRecursively() }
 }
 
 dependencies {
