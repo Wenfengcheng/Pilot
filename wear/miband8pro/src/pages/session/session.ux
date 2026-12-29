@@ -1,0 +1,277 @@
+<template>
+  <div class="page">
+    <!-- list, not scroll: scroll needs API level 2, which the Band 8 Pro may not have. -->
+    <list class="list">
+      <list-item type="head" class="item">
+        <text class="title">{{ title }}</text>
+        <text class="meta" style="color: {{ metaColor }}">{{ meta }}</text>
+      </list-item>
+      <list-item type="snippet" class="item" if="{{ snippet }}">
+        <text class="snippet">{{ snippet }}</text>
+      </list-item>
+      <list-item type="blocked" class="item" if="{{ blocked }}">
+        <text class="blocked">{{ blocked }}</text>
+      </list-item>
+      <list-item type="approval" class="item" if="{{ showApproval }}">
+        <text class="tool">待批准：{{ tool }}</text>
+        <div class="pair">
+          <input type="button" class="btn half allow" style="opacity: {{ busy ? 0.5 : 1 }}" value="批准" @click="approve(true)" />
+          <input type="button" class="btn half deny" style="opacity: {{ busy ? 0.5 : 1 }}" value="拒绝" @click="approve(false)" />
+        </div>
+      </list-item>
+      <list-item type="phrase" class="btn-item" for="{{ actionPhrases }}">
+        <input type="button" class="btn wide phrase" style="opacity: {{ busy ? 0.5 : 1 }}" value="{{ $item }}" @click="sendText($item)" />
+      </list-item>
+      <list-item type="stop" class="btn-item" if="{{ showStop }}">
+        <input type="button" class="btn wide stop" style="opacity: {{ busy ? 0.5 : 1 }}" value="停止" @click="stop" />
+      </list-item>
+      <list-item type="hint" class="item" if="{{ hint }}">
+        <text class="hint">{{ hint }}</text>
+      </list-item>
+    </list>
+  </div>
+</template>
+
+<script>
+import prompt from '@system.prompt'
+import vibrator from '@system.vibrator'
+import { on, send, rid } from '../../common/bridge.js'
+
+const HEARTBEAT_MS = 120000
+const REPLY_TIMEOUT_MS = 20000
+
+// Not page data: the framework observes data, and these are only bookkeeping.
+let off = null
+let heartbeat = null
+let replyTimer = null
+
+export default {
+  protected: {
+    sid: '',
+    title: ''
+  },
+  private: {
+    meta: '连接中…',
+    metaColor: '#8b949e',
+    snippet: '',
+    tool: '',
+    blocked: '',
+    showApproval: false,
+    showStop: false,
+    actionPhrases: ['继续'],
+    busy: false,
+    hint: '',
+    pendingRid: ''
+  },
+  onShow() {
+    // Waking the screen can call onShow again; never stack listeners or timers.
+    this.onHide()
+    off = on((msg) => this.onMessage(msg))
+    this.openOnPhone()
+    // Only says the band is still here; resending `open` would switch the phone back to this chat.
+    heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
+  },
+  onDestroy() {
+    this.onHide()
+  },
+  onHide() {
+    if (off) off()
+    off = null
+    if (heartbeat) clearInterval(heartbeat)
+    heartbeat = null
+    this.clearReplyTimer()
+    // A reply can no longer reach this page: do not leave its buttons locked for the next visit.
+    this.busy = false
+    this.pendingRid = ''
+  },
+  openOnPhone() {
+    send({ t: 'open', v: 1, sid: this.sid }, (ok) => {
+      if (!ok) this.offline()
+    })
+  },
+  onMessage(msg) {
+    if (msg.t === 'session' && msg.sid === this.sid) {
+      this.title = msg.title || this.title
+      this.snippet = msg.snippet || ''
+      this.tool = msg.tool || ''
+      this.blocked = msg.blocked || ''
+      const phrases = msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
+      this.actionPhrases = this.blocked ? [] : phrases
+      this.showApproval = !this.blocked && !!this.tool
+      this.showStop = !this.blocked && !!msg.run
+      const host = msg.host ? msg.host + ' · ' : ''
+      if (msg.connecting) {
+        this.meta = host + '连接中…'
+        this.metaColor = '#d29922'
+      } else if (msg.tool) {
+        this.meta = host + '等待批准'
+        this.metaColor = '#f0883e'
+      } else if (msg.run) {
+        this.meta = host + '运行中'
+        this.metaColor = '#58a6ff'
+      } else {
+        this.meta = host + (msg.live ? '空闲' : '未连接')
+        this.metaColor = msg.live ? '#3fb950' : '#8b949e'
+      }
+    } else if (msg.t === 'result' && msg.rid && msg.rid === this.pendingRid) {
+      this.clearReplyTimer()
+      this.busy = false
+      this.pendingRid = ''
+      this.hint = msg.msg || (msg.ok ? '完成' : '失败')
+      prompt.showToast({ message: this.hint })
+      vibrator.vibrate({ mode: msg.ok ? 'short' : 'long' })
+    } else if (msg.t === '_open') {
+      this.openOnPhone()
+    } else if (msg.t === '_close' || msg.t === '_error') {
+      this.offline()
+    }
+  },
+  offline() {
+    this.clearReplyTimer()
+    this.busy = false
+    this.pendingRid = ''
+    this.meta = '手机未连接'
+    this.metaColor = '#f85149'
+  },
+  clearReplyTimer() {
+    if (replyTimer) clearTimeout(replyTimer)
+    replyTimer = null
+  },
+  request(data) {
+    if (this.busy || !this.sid) return
+    const id = rid()
+    data.v = 1
+    data.sid = this.sid
+    data.rid = id
+    this.pendingRid = id
+    this.busy = true
+    this.hint = '发送中…'
+    send(data, (ok) => {
+      if (!ok && this.pendingRid === id) {
+        this.clearReplyTimer()
+        this.busy = false
+        this.pendingRid = ''
+        this.hint = '发送失败：手机未连接'
+        vibrator.vibrate({ mode: 'long' })
+      }
+    })
+    this.clearReplyTimer()
+    replyTimer = setTimeout(() => {
+      replyTimer = null
+      if (this.pendingRid === id) {
+        this.busy = false
+        this.pendingRid = ''
+        this.hint = '手机未回复，请在手机上查看'
+      }
+    }, REPLY_TIMEOUT_MS)
+  },
+  sendText(text) {
+    this.request({ t: 'send', text: text })
+  },
+  approve(allow) {
+    this.request({ t: 'approve', allow: allow })
+  },
+  stop() {
+    this.request({ t: 'stop' })
+  }
+}
+</script>
+
+<style>
+.page {
+  width: 336px;
+  height: 480px;
+  background-color: #000000;
+}
+.list {
+  width: 336px;
+  height: 480px;
+}
+.item {
+  width: 336px;
+  padding: 12px 20px 0 20px;
+  flex-direction: column;
+}
+.btn-item {
+  width: 336px;
+  height: 80px;
+  padding: 8px 20px 8px 20px;
+  flex-direction: column;
+}
+.title {
+  width: 296px;
+  font-size: 28px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.meta {
+  width: 296px;
+  font-size: 22px;
+  margin-top: 6px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.snippet {
+  width: 296px;
+  font-size: 22px;
+  color: #c9d1d9;
+  padding: 12px;
+  background-color: #161b22;
+}
+.blocked {
+  width: 296px;
+  font-size: 22px;
+  color: #d29922;
+}
+.tool {
+  width: 296px;
+  font-size: 22px;
+  color: #f0883e;
+  margin-bottom: 8px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.pair {
+  width: 296px;
+  flex-direction: row;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.btn {
+  height: 64px;
+  border-width: 1px;
+  border-radius: 32px;
+  font-size: 26px;
+  color: #ffffff;
+}
+.half {
+  width: 142px;
+}
+.wide {
+  width: 296px;
+}
+.allow {
+  background-color: #238636;
+  border-color: #238636;
+}
+.deny {
+  background-color: #da3633;
+  border-color: #da3633;
+}
+.phrase {
+  background-color: #1f6feb;
+  border-color: #1f6feb;
+}
+.stop {
+  background-color: #30363d;
+  border-color: #30363d;
+}
+.hint {
+  width: 296px;
+  font-size: 20px;
+  color: #8b949e;
+  padding-bottom: 24px;
+}
+</style>

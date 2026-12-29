@@ -42,3 +42,7 @@
 -keep class io.github.rinceyuan.pilot.service.PinnedSessionRefreshWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+
+# Xiaomi wearable SDK: AIDL stubs and parcelables are bound by Mi Fitness across processes.
+-keep class com.xiaomi.xms.wearable.** { *; }
+-dontwarn com.xiaomi.xms.wearable.**

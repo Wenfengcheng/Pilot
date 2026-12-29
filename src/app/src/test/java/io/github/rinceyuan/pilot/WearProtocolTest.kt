@@ -1,0 +1,67 @@
+package io.github.rinceyuan.pilot
+
+import io.github.rinceyuan.pilot.data.ChatPart
+import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.wear.WearProtocol
+import io.github.rinceyuan.pilot.wear.WearProtocol.Incoming
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WearProtocolTest {
+    private fun parse(s: String) = WearProtocol.parse(s.encodeToByteArray())
+
+    @Test
+    fun parse_acceptsThePlainObjectAndBothWrappedForms() {
+        val expected = Incoming.Send("s1", "继续", "r1")
+        assertEquals(expected, parse("""{"t":"send","sid":"s1","text":"继续","rid":"r1"}"""))
+        assertEquals(expected, parse("""{"data":{"t":"send","sid":"s1","text":"继续","rid":"r1"}}"""))
+        assertEquals(expected, parse("""{"data":"{\"t\":\"send\",\"sid\":\"s1\",\"text\":\"继续\",\"rid\":\"r1\"}"}"""))
+        assertEquals(Incoming.Hello, parse("""{"t":"hello","v":1}"""))
+        assertEquals(Incoming.Ping, parse("""{"t":"ping","v":1}"""))
+        assertEquals(Incoming.Approve("s1", false, "r2"), parse("""{"t":"approve","sid":"s1","allow":false,"rid":"r2"}"""))
+    }
+
+    @Test
+    fun parse_rejectsIncompleteOrUnknownMessages() {
+        assertNull(parse("not json"))
+        assertNull(parse("""{"t":"send","sid":"s1","text":"  "}"""))
+        assertNull(parse("""{"t":"approve","sid":"s1"}"""))
+        assertNull(parse("""{"t":"open"}"""))
+        assertNull(parse("""{"t":"format-disk"}"""))
+        val long = parse("""{"t":"send","sid":"s1","text":"${"字".repeat(900)}"}""") as Incoming.Send
+        assertEquals(WearProtocol.MAX_SEND_CHARS, long.text.length)
+    }
+
+    @Test
+    fun detailMessage_keepsTheEndOfALongReplyAndFitsBluetooth() {
+        val reply = "开头".repeat(400) + "```kotlin\nval x = 1\n```" + " **结论：已完成**"
+        val turns = listOf(ChatTurn(id = "t1", userText = "做吧", parts = listOf(ChatPart.Markdown("m", reply))))
+        val bytes = WearProtocol.detailMessage(
+            WearProtocol.Detail(
+                sid = "s1", title = "标题".repeat(50), host = "NAS", live = true, connecting = false, running = false,
+                attention = null, snippet = WearProtocol.lastReplyText(turns), approvalTool = null,
+                phrases = listOf("继续", "好", "可以", "再看看"), blockedReason = null
+            )
+        )
+        val obj = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+        val snippet = obj["snippet"]!!.jsonPrimitive.content
+        assertTrue(snippet, snippet.endsWith("结论：已完成") && snippet.startsWith("…") && "[代码]" in snippet)
+        assertEquals(WearProtocol.MAX_SNIPPET_CHARS, snippet.length)
+        assertEquals(WearProtocol.MAX_TITLE_CHARS, obj["title"]!!.jsonPrimitive.content.length)
+        assertEquals(WearProtocol.MAX_PHRASES, (obj["phrases"] as JsonArray).size)
+        assertTrue("${bytes.size} bytes", bytes.size < 2_048)
+    }
+
+    @Test
+    fun listMessage_sendsAtMostTheListLimit() {
+        val items = (1..20).map { WearProtocol.ListItem("s$it", "会话 $it", "PC", running = false, attention = null, updatedMinutesAgo = 3) }
+        val obj = Json.parseToJsonElement(WearProtocol.listMessage(items).decodeToString()).jsonObject
+        assertEquals(WearProtocol.MAX_LIST_ITEMS, (obj["items"] as JsonArray).size)
+    }
+}

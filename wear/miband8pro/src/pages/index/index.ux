@@ -1,0 +1,201 @@
+<template>
+  <div class="page">
+    <div class="header">
+      <text class="title">Pilot</text>
+      <text class="status" style="color: {{ statusColor }}">{{ status }}</text>
+    </div>
+    <list class="list" if="{{ items.length > 0 }}">
+      <list-item type="session" class="row" for="{{ items }}" tid="sid" @click="open($item)">
+        <div class="bar" style="background-color: {{ $item.color }}"></div>
+        <div class="row-body">
+          <text class="row-title">{{ $item.title }}</text>
+          <text class="row-sub">{{ $item.sub }}</text>
+        </div>
+      </list-item>
+    </list>
+    <div class="empty" else>
+      <text class="empty-text">{{ emptyText }}</text>
+      <input type="button" class="btn" value="刷新" @click="refresh" />
+    </div>
+  </div>
+</template>
+
+<script>
+import router from '@system.router'
+import { on, send } from '../../common/bridge.js'
+
+const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成' }
+const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
+// Pilot keeps pushing updates only while it heard from the band within a few minutes.
+const HEARTBEAT_MS = 120000
+
+// Not page data: the framework observes data, and these are only bookkeeping.
+let off = null
+let waitTimer = null
+let heartbeat = null
+
+function describe(item) {
+  const parts = []
+  if (item.host) parts.push(item.host)
+  parts.push(item.attn ? ATTN_LABEL[item.attn] || '' : item.run ? '运行中' : '空闲')
+  if (item.ago !== undefined) {
+    parts.push(item.ago < 1 ? '刚刚' : item.ago < 60 ? item.ago + '分钟前' : Math.floor(item.ago / 60) + '小时前')
+  }
+  return parts.join(' · ')
+}
+
+export default {
+  private: {
+    items: [],
+    status: '连接中…',
+    statusColor: '#8b949e',
+    emptyText: '正在向手机 Pilot 请求会话…'
+  },
+  onShow() {
+    // Waking the screen can call onShow again; never stack listeners or timers.
+    this.onHide()
+    off = on((msg) => this.onMessage(msg))
+    this.refresh()
+    heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
+  },
+  onDestroy() {
+    this.onHide()
+  },
+  onHide() {
+    if (off) off()
+    off = null
+    if (heartbeat) clearInterval(heartbeat)
+    heartbeat = null
+    this.clearWait()
+  },
+  onMessage(msg) {
+    if (msg.t === 'list') {
+      this.clearWait()
+      this.items = (msg.items || []).map((item) => ({
+        sid: item.sid,
+        title: item.title,
+        color: (item.attn && ATTN_COLOR[item.attn]) || (item.run ? '#58a6ff' : '#30363d'),
+        sub: describe(item)
+      }))
+      this.status = '已连接'
+      this.statusColor = '#3fb950'
+      this.emptyText = '没有在线会话'
+    } else if (msg.t === '_open') {
+      if (this.status !== '已连接') this.refresh()
+    } else if (msg.t === '_close' || msg.t === '_error') {
+      this.showOffline()
+    }
+  },
+  refresh() {
+    this.status = '连接中…'
+    this.statusColor = '#8b949e'
+    send({ t: 'hello', v: 1 }, (ok) => {
+      if (!ok) this.showOffline()
+    })
+    this.clearWait()
+    waitTimer = setTimeout(() => {
+      waitTimer = null
+      if (this.status !== '已连接') this.showOffline()
+    }, 8000)
+  },
+  showOffline() {
+    this.status = '未连接'
+    this.statusColor = '#f85149'
+    if (this.items.length === 0) {
+      this.emptyText = '手机 Pilot 未响应：请打开手机 Pilot，在「手环联动」中开启并授权'
+    }
+  },
+  clearWait() {
+    if (waitTimer) clearTimeout(waitTimer)
+    waitTimer = null
+  },
+  open(item) {
+    router.push({ uri: 'pages/session', params: { sid: item.sid, title: item.title } })
+  }
+}
+</script>
+
+<style>
+.page {
+  width: 336px;
+  height: 480px;
+  flex-direction: column;
+  background-color: #000000;
+}
+.header {
+  width: 336px;
+  height: 64px;
+  padding: 0 24px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+.title {
+  font-size: 32px;
+  color: #ffffff;
+  font-weight: bold;
+}
+.status {
+  font-size: 22px;
+}
+.list {
+  width: 336px;
+  height: 416px;
+}
+.row {
+  width: 336px;
+  height: 96px;
+  padding: 8px 16px;
+  flex-direction: row;
+  align-items: center;
+}
+.bar {
+  width: 8px;
+  height: 64px;
+  margin-right: 14px;
+}
+.row-body {
+  width: 282px;
+  flex-direction: column;
+  justify-content: center;
+}
+.row-title {
+  width: 282px;
+  font-size: 26px;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.row-sub {
+  width: 282px;
+  font-size: 20px;
+  color: #8b949e;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.empty {
+  width: 336px;
+  height: 416px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 0 28px;
+}
+.empty-text {
+  width: 280px;
+  font-size: 24px;
+  color: #8b949e;
+  text-align: center;
+  margin-bottom: 24px;
+}
+.btn {
+  width: 200px;
+  height: 64px;
+  border-width: 1px;
+  border-color: #1f6feb;
+  border-radius: 32px;
+  background-color: #1f6feb;
+  color: #ffffff;
+  font-size: 26px;
+}
+</style>

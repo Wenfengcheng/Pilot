@@ -90,6 +90,9 @@ android {
 }
 
 dependencies {
+    // Xiaomi wearable SDK (band app <-> phone messaging through Mi Fitness), from Xiaomi's public
+    // interconnect demo: https://cdn.cnbj3-fusion.fds.api.mi-img.com/quickapp-vela/interconnect_dev_test_demo.zip
+    implementation(files("libs/xms-wearable-lib_1.4_release.aar"))
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

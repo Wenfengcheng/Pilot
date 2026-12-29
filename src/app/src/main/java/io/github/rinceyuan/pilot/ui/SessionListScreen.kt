@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Nightlight
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -157,6 +158,11 @@ fun SessionListScreen(
     onSetParkedConnectionConfig: (Int, Int) -> Unit = { _, _ -> },
     onSetEyeComfortConfig: (EyeComfortConfig) -> Unit = {},
     onPreviewEyeComfort: (EyeComfortConfig?) -> Unit = {},
+    onSetWearBridgeEnabled: (Boolean) -> Unit = {},
+    onSetWearNotifyEnabled: (Boolean) -> Unit = {},
+    onAuthorizeWear: () -> Unit = {},
+    onLaunchBandApp: () -> Unit = {},
+    onTestBandNotify: () -> Unit = {},
     onSetPinnedAutoRefreshConfig: (Boolean, Int, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onExportDiagnosticLogs: () -> Unit = {},
     onSendDiagnosticLogsToHost: () -> Unit = {},
@@ -183,6 +189,7 @@ fun SessionListScreen(
     var showQuickPhrasesDialog by remember { mutableStateOf(false) }
     var showParkingDialog by remember { mutableStateOf(false) }
     var showEyeComfortDialog by remember { mutableStateOf(false) }
+    var showWearDialog by remember { mutableStateOf(false) }
     var showPinnedRefreshDialog by remember { mutableStateOf(false) }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
 
@@ -300,6 +307,10 @@ fun SessionListScreen(
                 showAccountSheet = false
                 showEyeComfortDialog = true
             },
+            onOpenWearSettings = {
+                showAccountSheet = false
+                showWearDialog = true
+            },
             onOpenPinnedRefreshSettings = {
                 showAccountSheet = false
                 showPinnedRefreshDialog = true
@@ -338,6 +349,18 @@ fun SessionListScreen(
                 onSetParkedConnectionConfig(limit, minutes)
             },
             onDismiss = { showParkingDialog = false }
+        )
+    }
+
+    if (showWearDialog) {
+        WearSettingsDialog(
+            state = state,
+            onSetEnabled = onSetWearBridgeEnabled,
+            onSetNotifyEnabled = onSetWearNotifyEnabled,
+            onAuthorize = onAuthorizeWear,
+            onLaunchBandApp = onLaunchBandApp,
+            onTestNotify = onTestBandNotify,
+            onDismiss = { showWearDialog = false }
         )
     }
 
@@ -2202,6 +2225,78 @@ private fun eyeComfortSummary(c: EyeComfortConfig): String = when {
     else -> "强度${c.level.label} · 定时 ${formatMinuteOfDay(c.startMinute)}–${formatMinuteOfDay(c.endMinute)}"
 }
 
+private fun wearSummary(state: MainUiState): String {
+    val w = state.wearState
+    return when {
+        !state.wearBridgeEnabled -> "已关闭"
+        !w.miFitnessInstalled -> "需要小米运动健康"
+        w.listening -> "已连接 ${w.nodeName.orEmpty()}".trim() + if (w.wearAppInstalled == false) " · 手环未装 Pilot" else ""
+        w.permitted == false -> "待授权"
+        else -> w.error ?: "未连接"
+    }
+}
+
+@Composable
+private fun WearSettingsDialog(
+    state: MainUiState,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetNotifyEnabled: (Boolean) -> Unit,
+    onAuthorize: () -> Unit,
+    onLaunchBandApp: () -> Unit,
+    onTestNotify: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val w = state.wearState
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text("手环联动", color = GhColors.TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "在小米手环上查看需要处理的会话，并发送「继续」、快捷短语、批准或停止。手环应用通过小米运动健康与 Pilot 通信，" +
+                        "安装方法见仓库 wear/miband8pro/README.md。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("开启手环联动", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Switch(checked = state.wearBridgeEnabled, onCheckedChange = onSetEnabled)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("手环单独提醒", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                        Text(
+                            "小米运动健康已转发 Pilot 通知时不必开启，否则会重复提醒",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhColors.TextSecondary
+                        )
+                    }
+                    Switch(checked = state.wearNotifyEnabled, enabled = state.wearBridgeEnabled, onCheckedChange = onSetNotifyEnabled)
+                }
+                Text(
+                    buildString {
+                        append("小米运动健康：").append(if (w.miFitnessInstalled) "已安装" else "未安装").append('\n')
+                        append("手环：").append(w.nodeName ?: "未连接").append('\n')
+                        append("授权：").append(when (w.permitted) { true -> "已授权"; false -> "未授权"; null -> "未知" }).append('\n')
+                        append("手环应用：").append(when (w.wearAppInstalled) { true -> "已安装"; false -> "未安装"; null -> "未知" }).append('\n')
+                        append("消息通道：").append(if (w.listening) "已连接" else "未连接")
+                        w.error?.takeIf { !w.listening }?.let { append("（").append(it).append("）") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(enabled = state.wearBridgeEnabled, onClick = onAuthorize) { Text("授权 / 重连", color = GhColors.Primary) }
+                    TextButton(enabled = state.wearBridgeEnabled, onClick = onLaunchBandApp) { Text("在手环上打开", color = GhColors.Primary) }
+                    TextButton(enabled = state.wearBridgeEnabled, onClick = onTestNotify) { Text("测试提醒", color = GhColors.Primary) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成", color = GhColors.Primary) } }
+    )
+}
+
 @Composable
 private fun EyeComfortSettingsDialog(
     config: EyeComfortConfig,
@@ -2473,6 +2568,7 @@ private fun AccountMenuBottomSheet(
     onOpenQuickPhrases: () -> Unit,
     onOpenParkingSettings: () -> Unit,
     onOpenEyeComfortSettings: () -> Unit,
+    onOpenWearSettings: () -> Unit,
     onOpenPinnedRefreshSettings: () -> Unit,
     onClearLocalCache: () -> Unit,
     onExportDiagnosticLogs: () -> Unit,
@@ -2677,6 +2773,14 @@ private fun AccountMenuBottomSheet(
                         title = "护眼模式（防蓝光）",
                         subtitle = eyeComfortSummary(state.eyeComfort),
                         onClick = onOpenEyeComfortSettings
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Watch,
+                        iconTint = GhColors.Primary,
+                        title = "手环联动",
+                        subtitle = wearSummary(state),
+                        onClick = onOpenWearSettings
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
                     AccountMenuRow(

@@ -107,6 +107,10 @@ data class MainUiState(
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
     /** A reply sent while the chat was still connecting; it goes out as soon as the chat is connected. */
     val deferredSend: DeferredSend? = null,
+    /** Band link (Xiaomi band app through Mi Fitness). */
+    val wearState: io.github.rinceyuan.pilot.wear.WearBridgeState = io.github.rinceyuan.pilot.wear.WearBridgeState(),
+    val wearBridgeEnabled: Boolean = true,
+    val wearNotifyEnabled: Boolean = false,
     val eyeComfort: EyeComfortConfig = EyeComfortConfig(),
     /** Unsaved settings shown while the eye-comfort dialog is open. */
     val eyeComfortPreview: EyeComfortConfig? = null,
@@ -385,6 +389,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var prewarmRetryJob: Job? = null
     /** Hosts of the latest opened sessions, newest first: prewarmed after the pinned ones. */
     private val recentlyOpenedHostIds = ArrayDeque<String>()
+    private val wearBridge = io.github.rinceyuan.pilot.wear.WearBridge(
+        context = application,
+        scope = viewModelScope,
+        diag = { msg -> diagnosticsLog.record("Wear", msg) },
+        onMessage = { msg -> handleWearMessage(msg) }
+    )
+    /** Session the band app shows (null = its list); updates are pushed for it. */
+    @Volatile
+    private var bandViewingSid: String? = null
+    private var lastWearPush: String? = null
     @Volatile
     private var inFlightEnvsDeferred: kotlinx.coroutines.Deferred<List<EnvironmentInfo>>? = null
     /** A live attach failed since the host list was last read: the next forced reconnect re-reads it first. */
@@ -806,6 +820,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        startWearBridge()
         val savedToken = tokenStore.token
         val savedClientId = tokenStore.clientId
         if (!savedToken.isNullOrBlank()) {
@@ -3016,6 +3031,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val wasAhpSuspended = ahpSuspendedForScreenOff
         ahpSuspendedForScreenOff = false
         refreshBatteryOptimizationStatus()
+        // Mi Fitness may have restarted (or the band reconnected) while Pilot was away.
+        if (tokenStore.wearBridgeEnabled && !wearBridge.state.value.listening) viewModelScope.launch { wearBridge.connect() }
         // Merge any unread pinned-session badges and state baselines detected by WorkManager while away.
         val lastBgAt = tokenStore.getLastPinnedBgRefreshAtMs()
         val bgWorkerRanWhileAway = lastBgAt > lastSyncedBgRefreshAtMs
@@ -4193,6 +4210,261 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         t is io.github.rinceyuan.pilot.network.SessionNotFoundOnHostException ||
             io.github.rinceyuan.pilot.network.isSessionNotFoundRpcError(t.message)
 
+    // --- Band app (wear/miband8pro) ---
+
+    private fun startWearBridge() {
+        _uiState.update { it.copy(wearBridgeEnabled = tokenStore.wearBridgeEnabled, wearNotifyEnabled = tokenStore.wearNotifyEnabled) }
+        applyBandAlertSink()
+        // Dispatched (not immediate): this runs from the constructor, before later properties are initialized.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            launch { wearBridge.state.collect { s -> _uiState.update { it.copy(wearState = s) } } }
+            launch {
+                // Keep the open band app current (the list, or the session it shows), at most once per interval:
+                // a streaming reply changes the state many times a second and identical payloads are not resent.
+                var pending: Job? = null
+                combine(_uiState, liveState) { _, _ -> Unit }.collect {
+                    if (pending?.isActive == true || !wearBridge.bandActive()) return@collect
+                    pending = launch {
+                        delay(WEAR_PUSH_INTERVAL_MS)
+                        if (wearBridge.bandActive()) pushWearUpdate()
+                    }
+                }
+            }
+            if (tokenStore.wearBridgeEnabled) wearBridge.connect()
+        }
+    }
+
+    private fun applyBandAlertSink() {
+        CopilotIslandService.bandAlertSink = if (tokenStore.wearBridgeEnabled && tokenStore.wearNotifyEnabled) {
+            { title, body -> viewModelScope.launch { wearBridge.notify(title, body) } }
+        } else null
+    }
+
+    fun setWearBridgeEnabled(enabled: Boolean) {
+        tokenStore.wearBridgeEnabled = enabled
+        _uiState.update { it.copy(wearBridgeEnabled = enabled) }
+        applyBandAlertSink()
+        if (enabled) viewModelScope.launch { wearBridge.connect() } else wearBridge.stop()
+    }
+
+    fun setWearNotifyEnabled(enabled: Boolean) {
+        tokenStore.wearNotifyEnabled = enabled
+        _uiState.update { it.copy(wearNotifyEnabled = enabled) }
+        applyBandAlertSink()
+    }
+
+    /** Asks Mi Fitness for Pilot's band permission (it shows its own consent screen) and starts listening. */
+    fun authorizeWear() {
+        viewModelScope.launch {
+            val ok = wearBridge.connect(requestPermission = true)
+            _uiState.update { it.copy(toastMessage = if (ok) "手环已连接" else "手环未连接：${wearBridge.state.value.error ?: "未知原因"}") }
+        }
+    }
+
+    fun launchBandApp() {
+        viewModelScope.launch {
+            if (!wearBridge.state.value.listening && !wearBridge.connect()) {
+                _uiState.update { it.copy(toastMessage = "手环未连接：${wearBridge.state.value.error ?: "未知原因"}") }
+                return@launch
+            }
+            val result = wearBridge.launchWearApp()
+            diagnosticsLog.record("Wear", "launch band app -> ${result.exceptionOrNull()?.message ?: "ok"}")
+            _uiState.update { it.copy(toastMessage = result.exceptionOrNull()?.let { e -> "打开失败：${e.message}" } ?: "已在手环上打开 Pilot") }
+        }
+    }
+
+    fun testBandNotify() {
+        viewModelScope.launch {
+            if (!wearBridge.state.value.listening) wearBridge.connect()
+            val result = wearBridge.notify("Pilot", "这是一条手环测试提醒")
+            _uiState.update { it.copy(toastMessage = result.exceptionOrNull()?.let { e -> "发送失败：${e.message}" } ?: "已发送测试提醒") }
+        }
+    }
+
+    private fun wearSession(sid: String): SessionSummary? {
+        val st = _uiState.value
+        return st.sessions.firstOrNull { it.id == sid } ?: st.activeSessionSummary?.takeIf { it.id == sid }
+    }
+
+    /** The phone's chat is this session (it may still be connecting). */
+    private fun isWearSessionCurrent(session: SessionSummary): Boolean =
+        _uiState.value.activeSessionSummary?.id == session.id && liveState.value.sessionUri == session.ahpResourceUri
+
+    /** Someone looking at another chat on the phone is not switched away from it by the band. */
+    private fun wearBlockedReason(sid: String): String? {
+        val st = _uiState.value
+        return if (isAppInForeground && st.screen == AppScreen.CHAT && st.activeSessionSummary?.id != sid) {
+            "手机正在查看其他会话"
+        } else null
+    }
+
+    private fun wearAttention(session: SessionSummary): String? {
+        val live = liveState.value
+        if (isWearSessionCurrent(session)) {
+            if (AhpParser.findPendingApprovalTool(live.turns) != null) return io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_APPROVAL
+            if (AhpParser.findPendingInputRequest(live.turns) != null) return io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT
+        }
+        return when (_uiState.value.attentionSessions[session.id]) {
+            SessionAttention.NEEDS_ATTENTION -> io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT
+            SessionAttention.COMPLETED -> io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_DONE
+            null -> null
+        }
+    }
+
+    private fun wearListItems(): List<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem> {
+        val st = _uiState.value
+        val now = System.currentTimeMillis()
+        val rank = mapOf(
+            io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_APPROVAL to 0,
+            io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_INPUT to 1,
+            io.github.rinceyuan.pilot.wear.WearProtocol.ATTN_DONE to 2
+        )
+        return st.sessions
+            .filter { it.isLiveCapable && (it.state == "in_progress" || it.state == "idle") }
+            .map { s ->
+                val running = s.state == "in_progress" || (isWearSessionCurrent(s) && liveState.value.activeTurnId != null)
+                val updatedMs = io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(s.lastUpdatedAt)?.toEpochMilli()
+                io.github.rinceyuan.pilot.wear.WearProtocol.ListItem(
+                    sid = s.id,
+                    title = s.displayTitle,
+                    host = st.hostShortNameFor(s.environmentId),
+                    running = running,
+                    attention = wearAttention(s),
+                    updatedMinutesAgo = updatedMs?.let { ((now - it) / 60_000L).coerceAtLeast(0L) }
+                ) to (updatedMs ?: 0L)
+            }
+            .sortedWith(compareBy<Pair<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem, Long>> { (item, _) ->
+                rank[item.attention] ?: if (item.running) 3 else 4
+            }.thenByDescending { it.second })
+            .map { it.first }
+            .take(io.github.rinceyuan.pilot.wear.WearProtocol.MAX_LIST_ITEMS)
+    }
+
+    private suspend fun wearDetail(sid: String): io.github.rinceyuan.pilot.wear.WearProtocol.Detail? {
+        val session = wearSession(sid) ?: return null
+        val live = liveState.value
+        val current = isWearSessionCurrent(session)
+        val turns = if (current && live.turns.isNotEmpty()) live.turns
+        else runCatching { ahpClient.loadCachedSessionSnapshot(session.ahpResourceUri)?.turns }.getOrNull().orEmpty()
+        return io.github.rinceyuan.pilot.wear.WearProtocol.Detail(
+            sid = sid,
+            title = session.displayTitle,
+            host = _uiState.value.hostShortNameFor(session.environmentId),
+            live = current && live.phase == ConnectionPhase.CONNECTED,
+            connecting = current && live.phase == ConnectionPhase.CONNECTING,
+            running = if (current) live.activeTurnId != null else session.state == "in_progress",
+            attention = wearAttention(session),
+            snippet = io.github.rinceyuan.pilot.wear.WearProtocol.lastReplyText(turns),
+            approvalTool = if (current) AhpParser.findPendingApprovalTool(live.turns)?.second?.let { tc ->
+                tc.displayName.ifBlank { tc.toolName }
+            } else null,
+            phrases = listOf("继续") + _uiState.value.quickPhrases.filter { it != "继续" && it != "暂停" },
+            blockedReason = wearBlockedReason(sid) ?: if (!session.isLiveCapable) "会话不在线" else null
+        )
+    }
+
+    private suspend fun pushWearUpdate(force: Boolean = false) {
+        val sid = bandViewingSid
+        val bytes = if (sid != null) {
+            wearDetail(sid)?.let { io.github.rinceyuan.pilot.wear.WearProtocol.detailMessage(it) }
+        } else null
+        val payload = bytes ?: io.github.rinceyuan.pilot.wear.WearProtocol.listMessage(wearListItems())
+        val key = payload.decodeToString()
+        if (!force && key == lastWearPush) return
+        lastWearPush = key
+        wearBridge.send(payload)
+    }
+
+    /** Makes [session] the phone's live chat (resuming it after screen-off sleep) so band actions reach it. */
+    private fun ensureWearSessionLive(session: SessionSummary) {
+        val live = liveState.value
+        val current = isWearSessionCurrent(session)
+        if (current && !ahpSuspendedForScreenOff &&
+            (live.phase == ConnectionPhase.CONNECTED || live.phase == ConnectionPhase.CONNECTING)
+        ) return
+        if (current) {
+            ahpSuspendedForScreenOff = false
+            autoReconnectAttempts = 0
+            autoReconnectJob?.cancel()
+            openSession(session, forceReconnect = true, fromAutoReconnect = true)
+        } else {
+            openSession(session)
+        }
+    }
+
+    private fun handleWearMessage(msg: io.github.rinceyuan.pilot.wear.WearProtocol.Incoming) {
+        val p = io.github.rinceyuan.pilot.wear.WearProtocol
+        if (msg is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping) return
+        diagnosticsLog.record("Wear", "band -> ${msg::class.simpleName}")
+        fun reply(rid: String, ok: Boolean, text: String) = wearBridge.send(p.resultMessage(rid, ok, text))
+        viewModelScope.launch {
+            when (msg) {
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping -> Unit
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello,
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.ListRequest -> {
+                    bandViewingSid = null
+                    pushWearUpdate(force = true)
+                }
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Open -> {
+                    bandViewingSid = msg.sid
+                    val session = wearSession(msg.sid)
+                    if (session != null && session.isLiveCapable && wearBlockedReason(msg.sid) == null) ensureWearSessionLive(session)
+                    pushWearUpdate(force = true)
+                }
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Send -> {
+                    val (ok, text) = wearSend(msg.sid, msg.text)
+                    reply(msg.rid, ok, text)
+                }
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Approve -> {
+                    val (ok, text) = wearApprove(msg.sid, msg.allow)
+                    reply(msg.rid, ok, text)
+                }
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Stop -> {
+                    val session = wearSession(msg.sid)
+                    val ok = session != null && wearBlockedReason(msg.sid) == null && isWearSessionCurrent(session) &&
+                        liveState.value.phase == ConnectionPhase.CONNECTED && liveState.value.activeTurnId != null
+                    if (ok) cancelActiveTurn()
+                    reply(msg.rid, ok, if (ok) "已请求停止" else "没有正在运行的任务")
+                }
+            }
+        }
+    }
+
+    private fun wearSend(sid: String, text: String): Pair<Boolean, String> {
+        val session = wearSession(sid) ?: return false to "找不到会话"
+        wearBlockedReason(sid)?.let { return false to it }
+        if (!session.isLiveCapable) return false to "会话不在线"
+        val live = liveState.value
+        if (isWearSessionCurrent(session) && live.phase == ConnectionPhase.CONNECTED && !ahpSuspendedForScreenOff) {
+            AhpParser.findPendingInputRequest(live.turns)?.let { request ->
+                // A question is waiting: answer it (a chat message would queue behind the blocked turn).
+                val answers = answerInputRequestFromText(request, text) ?: return false to "这个问题需要在手机上选择"
+                return if (completeInputRequest(request.id, "accept", answers)) true to "已回答" else false to "发送失败"
+            }
+            // The composer's pending images belong to the phone's draft, not to this band reply.
+            val attachments = _uiState.value.pendingImages
+            if (attachments.isNotEmpty()) _uiState.update { it.copy(pendingImages = emptyList()) }
+            val sent = sendReply(text, sendAsSteering = false)
+            if (attachments.isNotEmpty()) _uiState.update { it.copy(pendingImages = attachments) }
+            return if (sent) true to "已发送" else false to "发送失败"
+        }
+        if (_uiState.value.deferredSend != null) return false to "已有一条消息等待发送"
+        ensureWearSessionLive(session)
+        _uiState.update { it.copy(deferredSend = DeferredSend(session.id, session.ahpResourceUri, text, steer = false)) }
+        diagnosticsLog.record("Wear", "band send deferred until connected session=${session.ahpResourceUri}")
+        return true to "连接后自动发送"
+    }
+
+    private fun wearApprove(sid: String, allow: Boolean): Pair<Boolean, String> {
+        val session = wearSession(sid) ?: return false to "找不到会话"
+        wearBlockedReason(sid)?.let { return false to it }
+        val live = liveState.value
+        if (!isWearSessionCurrent(session) || live.phase != ConnectionPhase.CONNECTED) return false to "会话未连接，请稍候"
+        val (turnId, tool) = AhpParser.findPendingApprovalTool(live.turns) ?: return false to "没有待批准的操作"
+        if (tool.status != ToolCallStatus.PENDING_CONFIRMATION) return false to "请在手机上确认"
+        return if (confirmToolCall(turnId, tool.id, allow)) true to (if (allow) "已批准" else "已拒绝") else false to "发送失败"
+    }
+
     /**
      * Removes an offline host from the account's host list (CLI `/environments` > Outgoing connections cannot).
      * Its cloud-synced sessions stay as history; sessions known only from that host go with it. [onFinished] gets
@@ -4865,6 +5137,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         networkChangeJob?.cancel()
         CopilotIslandService.approvalActionHandler = null
         CopilotIslandService.directReplyHandler = null
+        CopilotIslandService.bandAlertSink = null
+        wearBridge.stop()
         autoReconnectJob?.cancel()
         probeJob?.cancel()
         feedDebounceJob?.cancel()
@@ -4919,6 +5193,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val REOPEN_GRACE_MS = 60_000L
         /** Within this long after leaving a chat a prewarm of another host would park it; reopens happen sooner. */
         private const val PREWARM_AFTER_BACK_MS = 10_000L
+        /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
+        private const val WEAR_PUSH_INTERVAL_MS = 1_500L
         private const val MAX_RECENT_PREWARM_HOSTS = 2
         private const val HOST_DISCOVERY_COOLDOWN_MS = 180_000L
         private const val HOST_DISCOVERY_STAGGER_MS = 700L

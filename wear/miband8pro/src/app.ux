@@ -1,0 +1,10 @@
+<script>
+export default {
+  onCreate() {
+    console.log('pilot band app created')
+  },
+  onDestroy() {
+    console.log('pilot band app destroyed')
+  }
+}
+</script>

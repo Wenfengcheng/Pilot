@@ -410,6 +410,16 @@ class TokenStore internal constructor(
         prefs.edit { putBoolean(KEY_STEER_BY_DEFAULT, enabled) }
     }
 
+    /** Band link (Xiaomi band app through Mi Fitness); idle without Mi Fitness or its permission. */
+    var wearBridgeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WEAR_BRIDGE_ENABLED, true)
+        set(value) = prefs.edit { putBoolean(KEY_WEAR_BRIDGE_ENABLED, value) }
+
+    /** Also send short band notifications; off by default, Mi Fitness usually mirrors Pilot's own already. */
+    var wearNotifyEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WEAR_NOTIFY_ENABLED, false)
+        set(value) = prefs.edit { putBoolean(KEY_WEAR_NOTIFY_ENABLED, value) }
+
     /** Last mode chosen in the "New remote session" dialog (`interactive`, `plan`, or `autopilot`). */
     fun getLastCreateSessionMode(): String {
         val saved = prefs.getString(KEY_LAST_CREATE_SESSION_MODE, null)
@@ -613,6 +623,8 @@ class TokenStore internal constructor(
         const val MIN_PARKED_CONNECTION_LIMIT = 2
         const val MAX_PARKED_CONNECTION_LIMIT = 8
         const val MAX_PARKED_CONNECTION_MINUTES = 60
+        internal const val KEY_WEAR_BRIDGE_ENABLED = "wear_bridge_enabled_v1"
+        internal const val KEY_WEAR_NOTIFY_ENABLED = "wear_notify_enabled_v1"
         internal const val KEY_EYE_COMFORT_ENABLED = "eye_comfort_enabled_v1"
         internal const val KEY_EYE_COMFORT_LEVEL = "eye_comfort_level_v1"
         internal const val KEY_EYE_COMFORT_SCHEDULED = "eye_comfort_scheduled_v1"

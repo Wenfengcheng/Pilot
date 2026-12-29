@@ -296,6 +296,10 @@ class CopilotIslandService : Service() {
         /** requestId: the ask_user request the alert was posted for (null for a plain quick reply). */
         var directReplyHandler: ((text: String, requestId: String?) -> Unit)? = null
 
+        /** Also receives each attention alert (title, body), e.g. to mirror it to the band. */
+        @Volatile
+        var bandAlertSink: ((title: String, body: String) -> Unit)? = null
+
         @Volatile
         private var isRunning = false
 
@@ -445,6 +449,7 @@ class CopilotIslandService : Service() {
             if (alertKey == lastAttentionAlertKey && hasPostedAttentionAlert) return
             lastAttentionAlertKey = alertKey
             hasPostedAttentionAlert = true
+            bandAlertSink?.invoke(title, body)
             val appCtx = context.applicationContext
             ensureAlertChannel(appCtx)
             val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
@@ -630,6 +635,7 @@ class CopilotIslandService : Service() {
                 SessionAttention.COMPLETED ->
                     "${hostPrefix}已完成 · $cleanTitle" to "后台会话已完成运行 · 点击直达"
             }
+            bandAlertSink?.invoke(title, body)
 
             val builder = Notification.Builder(appCtx, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)

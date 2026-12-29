@@ -1,0 +1,17 @@
+{
+  "name": "pilot-band",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pilot companion app for Xiaomi Smart Band 8 Pro (Xiaomi Vela JS quick app)",
+  "scripts": {
+    "sign": "powershell -ExecutionPolicy Bypass -File scripts/make-sign.ps1",
+    "build": "aiot build",
+    "release": "aiot release"
+  },
+  "devDependencies": {
+    "aiot-toolkit": "2.0.5"
+  },
+  "overrides": {
+    "stdout-update": "4.0.1"
+  }
+}
