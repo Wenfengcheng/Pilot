@@ -13,12 +13,12 @@
 cd wear\miband8pro
 npm install
 npm run sign    # 生成 sign\debug 与 sign\release（不入库）
-npm run build   # 输出 dist\io.github.rinceyuan.pilot.debug.1.0.0.rpk
+npm run build   # 输出 dist\io.github.rinceyuan.pilot.debug.<版本>.rpk
 ```
 
 ## 安装
 
-1. 把 `dist\*.rpk` 拷到手机（如 `adb push dist\io.github.rinceyuan.pilot.debug.1.0.0.rpk /sdcard/Download/`）。
+1. 把 `dist\*.rpk` 拷到手机（如 `adb push dist\io.github.rinceyuan.pilot.debug.<版本>.rpk /sdcard/Download/`）。
 2. 强制停止小米运动健康（避免占用手环蓝牙连接）。
 3. 表盘自定义工具 → 工具 → 蓝牙一键安装 → 连接手环 → 选择文件 → 浏览 → Download → 选 RPK。
 4. 安装完成后重新打开小米运动健康，等待手环重新连上。
