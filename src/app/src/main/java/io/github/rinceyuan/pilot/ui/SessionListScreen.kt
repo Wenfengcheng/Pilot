@@ -2176,7 +2176,8 @@ private fun EyeComfortSettingsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "压低界面的蓝光（和少量绿光），整体偏暖黄，只影响 Pilot 自己。调整时即时预览，点取消还原。",
+                    text = "按色温压低界面的蓝光和部分绿光，整体偏暖橙，只影响 Pilot 自己；「强」接近系统夜间模式。" +
+                        "调整时即时预览，点取消还原。配合调低屏幕亮度效果更好。",
                     style = MaterialTheme.typography.bodySmall,
                     color = GhColors.TextSecondary
                 )
@@ -2190,13 +2191,13 @@ private fun EyeComfortSettingsDialog(
                     Switch(checked = sel.enabled, onCheckedChange = { sel = sel.copy(enabled = it) })
                 }
                 Text("强度", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     EyeComfortLevel.entries.forEach { level ->
                         FilterChip(
                             selected = sel.level == level,
                             enabled = sel.enabled,
                             onClick = { sel = sel.copy(level = level) },
-                            label = { Text(level.label) }
+                            label = { Text("${level.label} ${level.kelvin}K") }
                         )
                     }
                 }

@@ -18,11 +18,14 @@ import java.time.LocalTime
 import java.util.WeakHashMap
 import kotlinx.coroutines.delay
 
-/** Blue-light filter strength: green and blue channels are scaled down, red is kept. */
-enum class EyeComfortLevel(val key: String, val label: String, val greenScale: Float, val blueScale: Float) {
-    LOW("low", "弱", 1.0f, 0.8f),
-    MEDIUM("medium", "中", 0.9f, 0.6f),
-    HIGH("high", "强", 0.8f, 0.4f);
+/**
+ * Blue-light filter strength as a white point of about 4500 K / 3500 K / 2700 K (sRGB of a blackbody
+ * source): red is kept, green and blue are scaled down. 2700 K is close to Android Night Light's default.
+ */
+enum class EyeComfortLevel(val key: String, val label: String, val kelvin: Int, val greenScale: Float, val blueScale: Float) {
+    LOW("low", "弱", 4500, 0.86f, 0.73f),
+    MEDIUM("medium", "中", 3500, 0.77f, 0.54f),
+    HIGH("high", "强", 2700, 0.66f, 0.34f);
 
     companion object {
         fun fromKey(key: String?): EyeComfortLevel = entries.firstOrNull { it.key == key } ?: MEDIUM
