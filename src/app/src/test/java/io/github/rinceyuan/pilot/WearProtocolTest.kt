@@ -15,6 +15,7 @@ import org.junit.Test
 
 class WearProtocolTest {
     private fun parse(s: String) = WearProtocol.parse(s.encodeToByteArray())
+    private fun unwrap(bytes: ByteArray) = Json.parseToJsonElement(bytes.decodeToString()).jsonObject["data"]!!.jsonObject
 
     @Test
     fun parse_acceptsThePlainObjectAndBothWrappedForms() {
@@ -24,6 +25,7 @@ class WearProtocolTest {
         assertEquals(expected, parse("""{"data":"{\"t\":\"send\",\"sid\":\"s1\",\"text\":\"继续\",\"rid\":\"r1\"}"}"""))
         assertEquals(Incoming.Hello, parse("""{"t":"hello","v":1}"""))
         assertEquals(Incoming.Ping, parse("""{"t":"ping","v":1}"""))
+        assertEquals(Incoming.Debug("rx string t=list"), parse("""{"data":{"t":"dbg","v":1,"m":"rx string t=list"}}"""))
         assertEquals(Incoming.Approve("s1", false, "r2"), parse("""{"t":"approve","sid":"s1","allow":false,"rid":"r2"}"""))
     }
 
@@ -49,7 +51,7 @@ class WearProtocolTest {
                 phrases = listOf("继续", "好", "可以", "再看看"), blockedReason = null
             )
         )
-        val obj = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+        val obj = unwrap(bytes)
         val snippet = obj["snippet"]!!.jsonPrimitive.content
         assertTrue(snippet, snippet.endsWith("结论：已完成") && snippet.startsWith("…") && "[代码]" in snippet)
         assertEquals(WearProtocol.MAX_SNIPPET_CHARS, snippet.length)
@@ -61,7 +63,7 @@ class WearProtocolTest {
     @Test
     fun listMessage_sendsAtMostTheListLimit() {
         val items = (1..20).map { WearProtocol.ListItem("s$it", "会话 $it", "PC", running = false, attention = null, updatedMinutesAgo = 3) }
-        val obj = Json.parseToJsonElement(WearProtocol.listMessage(items).decodeToString()).jsonObject
+        val obj = unwrap(WearProtocol.listMessage(items))
         assertEquals(WearProtocol.MAX_LIST_ITEMS, (obj["items"] as JsonArray).size)
     }
 }

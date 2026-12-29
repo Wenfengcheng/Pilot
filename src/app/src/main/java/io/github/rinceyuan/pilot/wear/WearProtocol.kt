@@ -5,6 +5,7 @@ import io.github.rinceyuan.pilot.data.ChatTurn
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -43,6 +44,8 @@ object WearProtocol {
         data class Send(val sid: String, val text: String, val rid: String) : Incoming
         data class Approve(val sid: String, val allow: Boolean, val rid: String) : Incoming
         data class Stop(val sid: String, val rid: String) : Incoming
+        /** A debug line from the band app (received data, JS errors), written to the diagnostics log. */
+        data class Debug(val text: String) : Incoming
     }
 
     data class ListItem(
@@ -102,11 +105,12 @@ object WearProtocol {
                 if (sid.isEmpty()) null else Incoming.Approve(sid, allow, rid)
             }
             "stop" -> if (sid.isEmpty()) null else Incoming.Stop(sid, rid)
+            "dbg" -> Incoming.Debug(str("m").take(300))
             else -> null
         }
     }
 
-    fun listMessage(items: List<ListItem>): ByteArray = buildJsonObject {
+    fun listMessage(items: List<ListItem>): ByteArray = frame {
         put("v", VERSION)
         put("t", "list")
         put("items", buildJsonArray {
@@ -121,9 +125,9 @@ object WearProtocol {
                 })
             }
         })
-    }.toString().encodeToByteArray()
+    }
 
-    fun detailMessage(d: Detail): ByteArray = buildJsonObject {
+    fun detailMessage(d: Detail): ByteArray = frame {
         put("v", VERSION)
         put("t", "session")
         put("sid", d.sid)
@@ -139,15 +143,22 @@ object WearProtocol {
             d.phrases.filter { it.isNotBlank() }.take(MAX_PHRASES).forEach { add(JsonPrimitive(clip(it, MAX_PHRASE_CHARS))) }
         })
         d.blockedReason?.let { put("blocked", it) }
-    }.toString().encodeToByteArray()
+    }
 
-    fun resultMessage(rid: String, ok: Boolean, message: String): ByteArray = buildJsonObject {
+    fun resultMessage(rid: String, ok: Boolean, message: String): ByteArray = frame {
         put("v", VERSION)
         put("t", "result")
         put("rid", rid)
         put("ok", ok)
         put("msg", clip(message, 40))
-    }.toString().encodeToByteArray()
+    }
+
+    /**
+     * Wraps a message as `{"data": {...}}`. The band's interconnect layer may hand the page either the whole payload
+     * or only its `data` member (it wraps the band's own sends the same way), and bridge.js unwraps either form.
+     */
+    private fun frame(body: JsonObjectBuilder.() -> Unit): ByteArray =
+        buildJsonObject { put("data", buildJsonObject(body)) }.toString().encodeToByteArray()
 
     /**
      * Collapses whitespace and Markdown markup for a small screen and limits it to [max] characters. A reply's end

@@ -104,11 +104,12 @@ android {
 
 // Incremental packaging rewrites the APK in place and leaves replaced entries behind as dead bytes
 // (8.5 MB of content grew to 11.8 MB); lite exists to be small, so always package it from scratch.
-tasks.matching { it.name == "packageLite" }.configureEach {
-    // A plain File (not the project/script) so the configuration cache can store the action.
-    val apkDir = layout.buildDirectory.dir("outputs/apk/lite").get().asFile
-    doFirst { apkDir.deleteRecursively() }
+// The APK must be gone before packageLite starts: Gradle then sees its output changed and packages
+// non-incrementally. Deleting it inside packageLite itself leaves an APK holding only the changed entries.
+val deleteLiteApk = tasks.register<Delete>("deleteLiteApk") {
+    delete(layout.buildDirectory.dir("outputs/apk/lite"))
 }
+tasks.matching { it.name == "packageLite" }.configureEach { dependsOn(deleteLiteApk) }
 
 dependencies {
     // Xiaomi wearable SDK (band app <-> phone messaging through Mi Fitness), from Xiaomi's public

@@ -4372,6 +4372,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val key = payload.decodeToString()
         if (!force && key == lastWearPush) return
         lastWearPush = key
+        if (force) diagnosticsLog.record("Wear", "push ${if (bytes != null) "detail" else "list"} ${payload.size} B")
         wearBridge.send(payload)
     }
 
@@ -4395,11 +4396,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleWearMessage(msg: io.github.rinceyuan.pilot.wear.WearProtocol.Incoming) {
         val p = io.github.rinceyuan.pilot.wear.WearProtocol
         if (msg is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping) return
+        if (msg is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Debug) {
+            diagnosticsLog.record("WearRpk", msg.text)
+            return
+        }
         diagnosticsLog.record("Wear", "band -> ${msg::class.simpleName}")
         fun reply(rid: String, ok: Boolean, text: String) = wearBridge.send(p.resultMessage(rid, ok, text))
         viewModelScope.launch {
             when (msg) {
-                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping -> Unit
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping,
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Debug -> Unit
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello,
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.ListRequest -> {
                     bandViewingSid = null

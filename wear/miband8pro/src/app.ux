@@ -1,7 +1,12 @@
 <script>
+import { report, VERSION } from './common/bridge.js'
+
 export default {
   onCreate() {
-    console.log('pilot band app created')
+    report('app start ' + VERSION)
+  },
+  onError(e) {
+    report('app error ' + (e && (e.stack || e.message) ? e.stack || e.message : e))
   },
   onDestroy() {
     console.log('pilot band app destroyed')
