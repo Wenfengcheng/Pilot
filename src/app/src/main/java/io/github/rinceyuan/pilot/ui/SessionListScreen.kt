@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -152,6 +153,8 @@ fun SessionListScreen(
     onClearDirectory: () -> Unit = {},
     onClearLocalCache: () -> Unit = {},
     onSetParkedConnectionConfig: (Int, Int) -> Unit = { _, _ -> },
+    onSetEyeComfortConfig: (EyeComfortConfig) -> Unit = {},
+    onPreviewEyeComfort: (EyeComfortConfig?) -> Unit = {},
     onSetPinnedAutoRefreshConfig: (Boolean, Int, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onExportDiagnosticLogs: () -> Unit = {},
     onSendDiagnosticLogsToHost: () -> Unit = {},
@@ -177,6 +180,7 @@ fun SessionListScreen(
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showQuickPhrasesDialog by remember { mutableStateOf(false) }
     var showParkingDialog by remember { mutableStateOf(false) }
+    var showEyeComfortDialog by remember { mutableStateOf(false) }
     var showPinnedRefreshDialog by remember { mutableStateOf(false) }
     var pendingDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
 
@@ -290,6 +294,10 @@ fun SessionListScreen(
                 showAccountSheet = false
                 showParkingDialog = true
             },
+            onOpenEyeComfortSettings = {
+                showAccountSheet = false
+                showEyeComfortDialog = true
+            },
             onOpenPinnedRefreshSettings = {
                 showAccountSheet = false
                 showPinnedRefreshDialog = true
@@ -328,6 +336,21 @@ fun SessionListScreen(
                 onSetParkedConnectionConfig(limit, minutes)
             },
             onDismiss = { showParkingDialog = false }
+        )
+    }
+
+    if (showEyeComfortDialog) {
+        EyeComfortSettingsDialog(
+            config = state.eyeComfort,
+            onPreview = onPreviewEyeComfort,
+            onSave = { config ->
+                showEyeComfortDialog = false
+                onSetEyeComfortConfig(config)
+            },
+            onDismiss = {
+                showEyeComfortDialog = false
+                onPreviewEyeComfort(null)
+            }
         )
     }
 
@@ -2129,6 +2152,146 @@ private fun ParkedConnectionSettingsDialog(
     )
 }
 
+private fun eyeComfortSummary(c: EyeComfortConfig): String = when {
+    !c.enabled -> "已关闭 · 打开后界面偏暖色，减少蓝光"
+    !c.scheduled -> "强度${c.level.label} · 始终开启"
+    else -> "强度${c.level.label} · 定时 ${formatMinuteOfDay(c.startMinute)}–${formatMinuteOfDay(c.endMinute)}"
+}
+
+@Composable
+private fun EyeComfortSettingsDialog(
+    config: EyeComfortConfig,
+    onPreview: (EyeComfortConfig?) -> Unit,
+    onSave: (EyeComfortConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var sel by remember { mutableStateOf(config) }
+    var editingStart by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(sel) { onPreview(sel.takeIf { it != config }) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onPreview(null) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text("护眼模式（防蓝光）", color = GhColors.TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "压低界面的蓝光（和少量绿光），整体偏暖黄，只影响 Pilot 自己。调整时即时预览，点取消还原。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextSecondary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "开启护眼模式",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = GhColors.TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(checked = sel.enabled, onCheckedChange = { sel = sel.copy(enabled = it) })
+                }
+                Text("强度", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    EyeComfortLevel.entries.forEach { level ->
+                        FilterChip(
+                            selected = sel.level == level,
+                            enabled = sel.enabled,
+                            onClick = { sel = sel.copy(level = level) },
+                            label = { Text(level.label) }
+                        )
+                    }
+                }
+                Text("生效时间", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = !sel.scheduled,
+                        enabled = sel.enabled,
+                        onClick = { sel = sel.copy(scheduled = false) },
+                        label = { Text("始终") }
+                    )
+                    FilterChip(
+                        selected = sel.scheduled,
+                        enabled = sel.enabled,
+                        onClick = { sel = sel.copy(scheduled = true) },
+                        label = { Text("定时") }
+                    )
+                }
+                if (sel.scheduled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = sel.enabled,
+                            onClick = { editingStart = true }
+                        ) { Text("开始 ${formatMinuteOfDay(sel.startMinute)}") }
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = sel.enabled,
+                            onClick = { editingStart = false }
+                        ) { Text("结束 ${formatMinuteOfDay(sel.endMinute)}") }
+                    }
+                    val now = java.time.LocalTime.now()
+                    val hint = when {
+                        sel.startMinute == sel.endMinute -> "开始和结束相同，按全天生效。"
+                        sel.startMinute > sel.endMinute -> "跨零点：到次日 ${formatMinuteOfDay(sel.endMinute)} 结束。"
+                        else -> ""
+                    } + if (sel.enabled && !sel.isActiveAt(now.hour * 60 + now.minute)) {
+                        "现在不在时段内，保存后到 ${formatMinuteOfDay(sel.startMinute)} 自动开启。"
+                    } else {
+                        ""
+                    }
+                    if (hint.isNotEmpty()) {
+                        Text(hint, style = MaterialTheme.typography.labelSmall, color = GhColors.TextSecondary)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(sel) }) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { sel = EyeComfortConfig() }) { Text("恢复默认", color = GhColors.TextSecondary) }
+                TextButton(onClick = onDismiss) { Text("取消", color = GhColors.TextSecondary) }
+            }
+        }
+    )
+    editingStart?.let { isStart ->
+        EyeComfortTimePickerDialog(
+            title = if (isStart) "开始时间" else "结束时间",
+            initialMinute = if (isStart) sel.startMinute else sel.endMinute,
+            onConfirm = { minute ->
+                sel = if (isStart) sel.copy(startMinute = minute) else sel.copy(endMinute = minute)
+                editingStart = null
+            },
+            onDismiss = { editingStart = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EyeComfortTimePickerDialog(
+    title: String,
+    initialMinute: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pickerState = androidx.compose.material3.rememberTimePickerState(
+        initialHour = initialMinute / 60,
+        initialMinute = initialMinute % 60,
+        is24Hour = true
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhColors.Surface,
+        title = { Text(title, color = GhColors.TextPrimary) },
+        text = { androidx.compose.material3.TimePicker(state = pickerState) },
+        confirmButton = {
+            Button(onClick = { onConfirm(pickerState.hour * 60 + pickerState.minute) }) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = GhColors.TextSecondary) }
+        }
+    )
+}
+
 @Composable
 private fun PinnedAutoRefreshSettingsDialog(
     bgRefreshEnabled: Boolean,
@@ -2264,6 +2427,7 @@ private fun AccountMenuBottomSheet(
     state: MainUiState,
     onOpenQuickPhrases: () -> Unit,
     onOpenParkingSettings: () -> Unit,
+    onOpenEyeComfortSettings: () -> Unit,
     onOpenPinnedRefreshSettings: () -> Unit,
     onClearLocalCache: () -> Unit,
     onExportDiagnosticLogs: () -> Unit,
@@ -2460,6 +2624,14 @@ private fun AccountMenuBottomSheet(
                         title = "宿主机连接暂存",
                         subtitle = "暂存 ${state.parkedConnectionLimit} 条 · 最长 ${parkedDurationLabel(state.parkedConnectionMinutes)}，切回宿主机免重连",
                         onClick = onOpenParkingSettings
+                    )
+                    HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
+                    AccountMenuRow(
+                        icon = Icons.Default.Nightlight,
+                        iconTint = GhColors.Yellow,
+                        title = "护眼模式（防蓝光）",
+                        subtitle = eyeComfortSummary(state.eyeComfort),
+                        onClick = onOpenEyeComfortSettings
                     )
                     HorizontalDivider(color = GhColors.Border.copy(alpha = 0.6f))
                     AccountMenuRow(

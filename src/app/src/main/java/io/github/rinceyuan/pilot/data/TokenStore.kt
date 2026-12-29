@@ -6,6 +6,8 @@ import androidx.core.content.edit
 import kotlinx.serialization.json.Json
 import io.github.rinceyuan.pilot.crypto.TinkAeadTokenCipher
 import io.github.rinceyuan.pilot.crypto.TokenCipher
+import io.github.rinceyuan.pilot.ui.EyeComfortConfig
+import io.github.rinceyuan.pilot.ui.EyeComfortLevel
 
 class TokenStore internal constructor(
     private val prefs: SharedPreferences,
@@ -272,6 +274,25 @@ class TokenStore internal constructor(
         prefs.edit {
             putInt(KEY_PARKED_CONNECTION_LIMIT, limit.coerceIn(MIN_PARKED_CONNECTION_LIMIT, MAX_PARKED_CONNECTION_LIMIT))
             putInt(KEY_PARKED_CONNECTION_MINUTES, minutes.coerceIn(1, MAX_PARKED_CONNECTION_MINUTES))
+        }
+    }
+
+    /** Blue-light filter settings; off by default. */
+    fun getEyeComfortConfig(): EyeComfortConfig = EyeComfortConfig(
+        enabled = prefs.getBoolean(KEY_EYE_COMFORT_ENABLED, false),
+        level = EyeComfortLevel.fromKey(prefs.getString(KEY_EYE_COMFORT_LEVEL, null)),
+        scheduled = prefs.getBoolean(KEY_EYE_COMFORT_SCHEDULED, false),
+        startMinute = prefs.getInt(KEY_EYE_COMFORT_START_MINUTE, EyeComfortConfig.DEFAULT_START_MINUTE).coerceIn(0, 24 * 60 - 1),
+        endMinute = prefs.getInt(KEY_EYE_COMFORT_END_MINUTE, EyeComfortConfig.DEFAULT_END_MINUTE).coerceIn(0, 24 * 60 - 1)
+    )
+
+    fun setEyeComfortConfig(config: EyeComfortConfig) {
+        prefs.edit {
+            putBoolean(KEY_EYE_COMFORT_ENABLED, config.enabled)
+            putString(KEY_EYE_COMFORT_LEVEL, config.level.key)
+            putBoolean(KEY_EYE_COMFORT_SCHEDULED, config.scheduled)
+            putInt(KEY_EYE_COMFORT_START_MINUTE, config.startMinute.coerceIn(0, 24 * 60 - 1))
+            putInt(KEY_EYE_COMFORT_END_MINUTE, config.endMinute.coerceIn(0, 24 * 60 - 1))
         }
     }
 
@@ -592,6 +613,11 @@ class TokenStore internal constructor(
         const val MIN_PARKED_CONNECTION_LIMIT = 2
         const val MAX_PARKED_CONNECTION_LIMIT = 8
         const val MAX_PARKED_CONNECTION_MINUTES = 60
+        internal const val KEY_EYE_COMFORT_ENABLED = "eye_comfort_enabled_v1"
+        internal const val KEY_EYE_COMFORT_LEVEL = "eye_comfort_level_v1"
+        internal const val KEY_EYE_COMFORT_SCHEDULED = "eye_comfort_scheduled_v1"
+        internal const val KEY_EYE_COMFORT_START_MINUTE = "eye_comfort_start_minute_v1"
+        internal const val KEY_EYE_COMFORT_END_MINUTE = "eye_comfort_end_minute_v1"
         internal const val KEY_PINNED_BG_REFRESH_ENABLED = "pinned_bg_refresh_enabled_v1"
         internal const val KEY_PINNED_BG_REFRESH_INTERVAL_MINUTES = "pinned_bg_refresh_interval_minutes_v1"
         internal const val KEY_PINNED_PREWARM_ENABLED = "pinned_prewarm_enabled_v1"

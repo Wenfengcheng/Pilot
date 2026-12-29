@@ -102,6 +102,9 @@ data class MainUiState(
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
+    val eyeComfort: EyeComfortConfig = EyeComfortConfig(),
+    /** Unsaved settings shown while the eye-comfort dialog is open. */
+    val eyeComfortPreview: EyeComfortConfig? = null,
     val pinnedBgRefreshEnabled: Boolean = TokenStore.DEFAULT_PINNED_BG_REFRESH_ENABLED,
     val pinnedBgRefreshIntervalMinutes: Int = TokenStore.DEFAULT_PINNED_BG_REFRESH_INTERVAL_MINUTES,
     val pinnedPrewarmEnabled: Boolean = TokenStore.DEFAULT_PINNED_PREWARM_ENABLED,
@@ -733,6 +736,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 quickPhrases = tokenStore.getQuickPhrases(),
                 parkedConnectionLimit = tokenStore.getParkedConnectionLimit(),
                 parkedConnectionMinutes = tokenStore.getParkedConnectionMinutes(),
+                eyeComfort = tokenStore.getEyeComfortConfig(),
                 pinnedBgRefreshEnabled = tokenStore.isPinnedBgRefreshEnabled(),
                 pinnedBgRefreshIntervalMinutes = tokenStore.getPinnedBgRefreshIntervalMinutes(),
                 pinnedPrewarmEnabled = tokenStore.isPinnedPrewarmEnabled(),
@@ -2378,6 +2382,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val savedMinutes = tokenStore.getParkedConnectionMinutes()
         ahpClient.configureParking(savedLimit, savedMinutes)
         _uiState.update { it.copy(parkedConnectionLimit = savedLimit, parkedConnectionMinutes = savedMinutes) }
+    }
+
+    fun setEyeComfortConfig(config: EyeComfortConfig) {
+        tokenStore.setEyeComfortConfig(config)
+        _uiState.update { it.copy(eyeComfort = tokenStore.getEyeComfortConfig(), eyeComfortPreview = null) }
+    }
+
+    fun previewEyeComfort(config: EyeComfortConfig?) {
+        _uiState.update { it.copy(eyeComfortPreview = config) }
     }
 
     fun setPinnedAutoRefreshConfig(

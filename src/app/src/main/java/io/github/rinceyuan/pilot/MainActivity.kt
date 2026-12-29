@@ -24,6 +24,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import io.github.rinceyuan.pilot.service.CopilotIslandService
 import io.github.rinceyuan.pilot.ui.AppScreen
+import io.github.rinceyuan.pilot.ui.EyeComfortWindowFilter
+import io.github.rinceyuan.pilot.ui.rememberActiveEyeComfortLevel
 import io.github.rinceyuan.pilot.ui.PilotTheme
 import io.github.rinceyuan.pilot.ui.LoginScreen
 import io.github.rinceyuan.pilot.ui.MainViewModel
@@ -62,6 +64,8 @@ class MainActivity : ComponentActivity() {
                 val backgroundWaitLabel by vm.backgroundWaitLabel.collectAsStateWithLifecycle()
                 val pendingTargetSessionId by deepLinkSessionId.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
+
+                EyeComfortWindowFilter(rememberActiveEyeComfortLevel(uiState.eyeComfort, uiState.eyeComfortPreview))
 
                 LaunchedEffect(pendingTargetSessionId) {
                     val targetId = pendingTargetSessionId
@@ -153,6 +157,8 @@ class MainActivity : ComponentActivity() {
                             onClearDirectory = vm::clearDirectoryEntries,
                             onClearLocalCache = vm::clearLocalCache,
                             onSetParkedConnectionConfig = vm::setParkedConnectionConfig,
+                            onSetEyeComfortConfig = vm::setEyeComfortConfig,
+                            onPreviewEyeComfort = vm::previewEyeComfort,
                             onSetPinnedAutoRefreshConfig = vm::setPinnedAutoRefreshConfig,
                             onExportDiagnosticLogs = {
                                 val stamp = java.time.format.DateTimeFormatter

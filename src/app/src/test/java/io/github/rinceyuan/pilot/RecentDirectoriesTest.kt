@@ -6,11 +6,14 @@ import io.github.rinceyuan.pilot.data.SessionSummary
 import io.github.rinceyuan.pilot.data.TokenStore
 import io.github.rinceyuan.pilot.network.AhpParser
 import io.github.rinceyuan.pilot.network.resolveHostWritePaths
+import io.github.rinceyuan.pilot.ui.EyeComfortConfig
+import io.github.rinceyuan.pilot.ui.EyeComfortLevel
 import io.github.rinceyuan.pilot.ui.MainUiState
 import io.github.rinceyuan.pilot.ui.formatCompactDirectoryLabel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -123,6 +126,30 @@ class RecentDirectoriesTest {
         val reloaded = TokenStore(prefs = prefs, cipher = null)
         assertEquals(TokenStore.MAX_PARKED_CONNECTION_LIMIT, reloaded.getParkedConnectionLimit())
         assertEquals(TokenStore.MAX_PARKED_CONNECTION_MINUTES, reloaded.getParkedConnectionMinutes())
+    }
+
+    @Test
+    fun eyeComfort_offByDefaultPersistsAndFollowsScheduleAcrossMidnight() {
+        val prefs = InMemorySharedPreferences()
+        val store = TokenStore(prefs = prefs, cipher = null)
+        val defaults = store.getEyeComfortConfig()
+        assertFalse(defaults.enabled)
+        assertFalse(defaults.isActiveAt(23 * 60))
+
+        val night = EyeComfortConfig(enabled = true, level = EyeComfortLevel.HIGH, scheduled = true, startMinute = 22 * 60, endMinute = 7 * 60)
+        store.setEyeComfortConfig(night)
+        assertEquals(night, TokenStore(prefs = prefs, cipher = null).getEyeComfortConfig())
+        assertTrue(night.isActiveAt(22 * 60))
+        assertTrue(night.isActiveAt(2 * 60))
+        assertFalse(night.isActiveAt(7 * 60))
+        assertFalse(night.isActiveAt(12 * 60))
+
+        val evening = night.copy(startMinute = 18 * 60, endMinute = 21 * 60 + 30)
+        assertTrue(evening.isActiveAt(20 * 60))
+        assertFalse(evening.isActiveAt(21 * 60 + 30))
+        assertFalse(evening.isActiveAt(60))
+        assertTrue(night.copy(endMinute = 22 * 60).isActiveAt(12 * 60))
+        assertTrue(night.copy(scheduled = false).isActiveAt(12 * 60))
     }
 
     @Test
