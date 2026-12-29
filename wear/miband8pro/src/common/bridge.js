@@ -2,15 +2,15 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.9'
+export const VERSION = '1.0.10'
 
 // Identifies this copy of the module (pages are bundled separately), for the hello diagnostics.
 const MODULE_ID = Math.floor(Math.random() * 1000)
 
-// Every page is bundled separately with its own copy of this module, so the connection and listeners live on the
+// Every page is bundled separately with its own copy of this module, so the connection and counters live on the
 // global object: one interconnect instance for the whole app instead of one per page overwriting the others.
 const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
-const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, listeners: [], rid: 1, rx: 0, dbg: 0, status: '', up: false, held: [], total: 0 })
+const S = G.__pilotBridge || (G.__pilotBridge = { conn: null, rid: 1, rx: 0, dbg: 0, status: '', up: false, held: [], total: 0 })
 
 function clip(s, n) {
   s = String(s)
@@ -41,16 +41,18 @@ export function received() {
   return S.total || 0
 }
 
-function emit(msg) {
-  S.listeners.slice().forEach((fn) => {
-    try {
-      fn(msg)
-    } catch (e) {
-      report('listener error ' + msg.t + ': ' + e)
-    }
-  })
-}
+// The page that last attached gets every message. One handler instead of a listener list: the band calls a page's
+// onHide while it is still on screen, and removing its listener there left nobody to take the list (1.0.9 logs: L0).
+let handler = null
 
+function emit(msg) {
+  if (!handler) return
+  try {
+    handler(msg)
+  } catch (e) {
+    report('handler error ' + msg.t + ': ' + e)
+  }
+}
 function rawSend(data, done) {
   try {
     connection().send({
@@ -152,22 +154,15 @@ export function rebind() {
   }
 }
 
-/** Short state for the phone's log: module id, listeners, messages received, link up. */
+/** Short state for the phone's log: module id, handler set, messages received, link up. */
 export function info() {
-  return 'm' + MODULE_ID + ' L' + S.listeners.length + ' r' + (S.total || 0) + (S.up ? ' up' : '')
+  return 'm' + MODULE_ID + (handler ? ' h' : ' noh') + ' r' + (S.total || 0) + (S.up ? ' up' : '')
 }
 
-export function on(fn) {
-  try {
-    bind(connection())
-  } catch (e) {
-    setStatus('创建通道失败 ' + clip(String(e), 60))
-  }
-  S.listeners.push(fn)
-  return () => {
-    const i = S.listeners.indexOf(fn)
-    if (i >= 0) S.listeners.splice(i, 1)
-  }
+/** Makes `fn` receive every message from now on (and takes the connection's handler slot for this module). */
+export function attach(fn) {
+  handler = fn
+  rebind()
 }
 /** Sends a message; `done(ok, code)` reports whether it reached the phone. */
 export function send(data, done) {

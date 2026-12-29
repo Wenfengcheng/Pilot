@@ -23,7 +23,7 @@
 
 <script>
 import router from '@system.router'
-import { on, send, check, report, rebind, info, status as linkStatus, received, VERSION } from '../../common/bridge.js'
+import { attach, send, check, report, info, status as linkStatus, received, VERSION } from '../../common/bridge.js'
 
 const ATTN_LABEL = { approval: '待批准', input: '待处理', done: '已完成' }
 const ATTN_COLOR = { approval: '#f0883e', input: '#d29922', done: '#3fb950' }
@@ -64,14 +64,14 @@ export default {
   },
   rt() {
     if (!this.rtId) this.rtId = nextRt++
-    return RT[this.rtId] || (RT[this.rtId] = { off: null, waitTimer: null, heartbeat: null, tries: 0, shown: false, visible: false })
+    return RT[this.rtId] || (RT[this.rtId] = { waitTimer: null, heartbeat: null, tries: 0, shown: false, visible: false })
   },
   onShow() {
     // Waking the screen can call onShow again; never stack listeners or timers.
     this.onHide()
     const rt = this.rt()
     rt.visible = true
-    rt.off = on((msg) => this.onMessage(msg))
+    attach((msg) => this.onMessage(msg))
     if (!started) {
       started = true
       const G = typeof globalThis !== 'undefined' ? globalThis : typeof global !== 'undefined' ? global : {}
@@ -87,9 +87,8 @@ export default {
   },
   onHide() {
     const rt = this.rt()
+    // Timers only: the band also calls onHide while the page stays on screen, so it keeps receiving.
     rt.visible = false
-    if (rt.off) rt.off()
-    rt.off = null
     if (rt.heartbeat) clearInterval(rt.heartbeat)
     rt.heartbeat = null
     this.clearWait()
@@ -135,6 +134,8 @@ export default {
     return linkStatus() + (n ? ' · 已收到手机 ' + n + ' 条' : '')
   },
   manualRefresh() {
+    // A tap proves the page is on screen, even after a spurious onHide.
+    this.rt().visible = true
     this.rt().tries = 0
     this.refresh()
   },
@@ -159,8 +160,8 @@ export default {
     }, rt.tries < HELLO_TRIES ? WAIT_MS : SLOW_WAIT_MS)
     check(() => {
       // The list answers this hello within ~0.1 s: make sure it is delivered to this page.
-      rebind()
-      send({ t: 'hello', v: 1, ver: VERSION, i: 'p' + this.rtId + ' t' + rt.tries + ' ' + info() })
+      attach((msg) => this.onMessage(msg))
+      send({ t: 'hello', v: 1, ver: VERSION, i: 'p' + this.rtId + (rt.visible ? 'v' : 'h') + ' t' + rt.tries + ' ' + info() })
     })
   },
   showOffline() {

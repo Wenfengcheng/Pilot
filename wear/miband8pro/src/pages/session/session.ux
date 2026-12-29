@@ -35,7 +35,7 @@
 <script>
 import prompt from '@system.prompt'
 import vibrator from '@system.vibrator'
-import { on, send, rid, rebind } from '../../common/bridge.js'
+import { attach, send, rid } from '../../common/bridge.js'
 
 const HEARTBEAT_MS = 120000
 const REPLY_TIMEOUT_MS = 20000
@@ -66,13 +66,13 @@ export default {
   },
   rt() {
     if (!this.rtId) this.rtId = nextRt++
-    return RT[this.rtId] || (RT[this.rtId] = { off: null, heartbeat: null, replyTimer: null })
+    return RT[this.rtId] || (RT[this.rtId] = { heartbeat: null, replyTimer: null })
   },
   onShow() {
     // Waking the screen can call onShow again; never stack listeners or timers.
     this.onHide()
     const rt = this.rt()
-    rt.off = on((msg) => this.onMessage(msg))
+    attach((msg) => this.onMessage(msg))
     this.openOnPhone()
     // Only says the band is still here; resending `open` would switch the phone back to this chat.
     rt.heartbeat = setInterval(() => send({ t: 'ping', v: 1 }), HEARTBEAT_MS)
@@ -83,8 +83,6 @@ export default {
   },
   onHide() {
     const rt = this.rt()
-    if (rt.off) rt.off()
-    rt.off = null
     if (rt.heartbeat) clearInterval(rt.heartbeat)
     rt.heartbeat = null
     this.clearReplyTimer()
@@ -93,7 +91,7 @@ export default {
     this.pendingRid = ''
   },
   openOnPhone() {
-    rebind()
+    attach((msg) => this.onMessage(msg))
     send({ t: 'open', v: 1, sid: this.sid }, (ok) => {
       if (!ok) this.offline()
     })
@@ -156,7 +154,7 @@ export default {
     this.pendingRid = id
     this.busy = true
     this.hint = '发送中…'
-    rebind()
+    attach((msg) => this.onMessage(msg))
     send(data, (ok) => {
       if (!ok && this.pendingRid === id) {
         this.clearReplyTimer()
