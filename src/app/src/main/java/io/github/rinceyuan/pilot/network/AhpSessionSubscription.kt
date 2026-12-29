@@ -2315,11 +2315,13 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         Log.d("AhpClient", "Hot incremental replay: type=$resultType, missing=$missing, seq=${cached.lastServerSeq}")
 
         // `reconnect` ALWAYS bumps the host connection generation and clears the previous generation's
-        // auth token — even when it returns `full_resync` or `missing` channels. Re-authenticate BEFORE
-        // returning `false` so the caller's fallback `subscribe(sessionUri)` does not hit RPC -32007.
+        // auth token — even when it returns `full_resync` or `missing` channels — so re-authenticate in every case.
         // It also issues a fresh challenge; a token sealed with the previous one is rejected (-32011
         // "binds a challenge this connection did not issue", probed on CLI 1.0.129), so authenticate
         // cannot be pipelined behind reconnect and must wait for its result.
+        // The attach itself does not wait for it (device: 673 ms on average, on 73 of 76 attaches): the auth gap
+        // that `reconnect` opened holds every other request and notification, including the caller's fallback
+        // `subscribe`, until it is answered. A failed one drops the socket like a lost connection.
         val hpkeKey = env.findAuthHpkeKey()
         val reAuthChallenge = ((result["_meta"] as? JsonObject)
             ?.get("copilot.authChallenge") as? JsonObject)
@@ -2332,16 +2334,22 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
                 challenge = reAuthChallenge,
                 oauthToken = token
             )
-            rpcCall(
-                "authenticate",
-                buildJsonObject {
-                    put("channel", "ahp-root://")
-                    put("resource", "https://api.github.com")
-                    put("token", sealedToken)
-                },
-                timeoutMs = 12_000
-            )
             lastAuthChallenge = reAuthChallenge
+            val authWs = webSocket
+            backfillScope.launch {
+                val failure = runCatchingActive {
+                    rpcCall(
+                        "authenticate",
+                        buildJsonObject {
+                            put("channel", "ahp-root://")
+                            put("resource", "https://api.github.com")
+                            put("token", sealedToken)
+                        },
+                        timeoutMs = 12_000
+                    )
+                }.exceptionOrNull() ?: return@launch
+                if (authWs != null) failCurrentSocket(authWs, "重新认证失败", "hotIncremental authenticate failed (${failure.message})")
+            }
         } else {
             // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
             closeAuthGap()

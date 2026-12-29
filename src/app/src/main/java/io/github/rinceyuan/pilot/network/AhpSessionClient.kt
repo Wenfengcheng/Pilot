@@ -1796,9 +1796,22 @@ class AhpSessionClient(
      */
     private fun verifyRestoredSocketInBackground(ws: WebSocket, envId: String) {
         backfillScope.launch {
-            if (runCatchingActive { pingWhileReceiving() }.isSuccess || webSocket !== ws) return@launch
-            onDiagEvent?.invoke("AhpPerf", "restored parked socket env=$envId failed background ping; reconnecting")
-            closeSocketInternal()
+            if (runCatchingActive { pingWhileReceiving() }.isSuccess) return@launch
+            failCurrentSocket(ws, "宿主机无响应", "restored parked socket env=$envId failed background ping")
+        }
+    }
+
+    /**
+     * Treats [ws], if still current, like a lost connection: closed, pending requests failed and the phase set to
+     * ERROR so auto-reconnect rebuilds it (an attach still running falls back on its own).
+     */
+    internal fun failCurrentSocket(ws: WebSocket, reason: String, diag: String) {
+        if (webSocket !== ws) return
+        onDiagEvent?.invoke("AhpPerf", "$diag; dropping socket")
+        closeSocketInternal()
+        _state.update {
+            if (it.phase == ConnectionPhase.READ_ONLY_HISTORY) it
+            else it.copy(phase = ConnectionPhase.ERROR, connectionProgress = ConnectionProgress(), errorMessage = "连接断开: $reason")
         }
     }
 

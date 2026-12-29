@@ -378,6 +378,29 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun sameHostSessionSwitch_backDoesNotWaitForReauthentication() {
+        val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
+        attach()
+        attach(sessionUri = second.sessionUri)
+        awaitState("on session 2") { it.phase == ConnectionPhase.CONNECTED && text(it, "s2-m") == "second" }
+        host.beforeAnswer = { method, _ ->
+            if (method == "authenticate") Thread.sleep(1_500)
+            false
+        }
+        val startedAt = System.currentTimeMillis()
+        attach()
+        awaitState("back on session 1") { st -> st.sessionUri == host.sessionUri && st.phase == ConnectionPhase.CONNECTED }
+        val took = System.currentTimeMillis() - startedAt
+        assertTrue("attach waited for authenticate: $took ms", took < 1_200)
+        // Requests sent meanwhile wait for the credentials and then go through.
+        val sent = client.sendUserMessage("next", sendAsSteering = false)
+        assertNull(runBlocking { client.awaitUserMessageAck(sent.pendingAck, timeoutMs = 5_000) })
+        val methods = host.receivedMethods()
+        assertTrue("sent before authenticate: $methods", methods.lastIndexOf("authenticate") < methods.lastIndexOf("dispatchAction"))
+        assertEquals(1, host.connectCount.get())
+    }
+
+    @Test
     fun sameHostSessionSwitch_reconnectSnapshotIsAppliedWithoutResubscribing() {
         val second = host.addSession("a-2").also { it.turns += host.turn("s2", "other", "s2-m" to "second") }
         attach()
