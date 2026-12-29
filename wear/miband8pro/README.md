@@ -41,4 +41,5 @@ npm run build   # 输出 dist\io.github.rinceyuan.pilot.debug.<版本>.rpk
 - 手机只在最近 5 分钟内收到过手环消息时才主动推送；手环页面每 2 分钟发一次 `ping` 保持推送。
 - 手机前台正在看另一个会话时，手环只能查看，不能操作（避免切走手机当前会话）。
 - 页面只用 API Level 1 的组件（`list` 而非 `scroll`）。
+- 图标 `common/logo.png` 必须是 96×96：启动器按图标自身像素尺寸摆放（192 会占 2×2 四格或被裁），且有圆形蒙版，所以用满幅圆底、圆外透明的 RGBA（同在售应用 miSmash、HyperSchedule-for-Band）。
 - 列表和会话详情是同一个页面（右滑从详情返回列表）：手环 8 Pro 上第二个页面发出的消息到不了手机。
