@@ -1049,6 +1049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeSession.isLiveCapable &&
                     live.phase != ConnectionPhase.READ_ONLY_HISTORY
 
+                if (live.phase == ConnectionPhase.READ_ONLY_HISTORY) returnDeferredSendToDraft("会话已转为只读历史")
                 if (!inLiveChat) {
                     autoReconnectJob?.cancel()
                     probeJob?.cancel()
@@ -1201,6 +1202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isSessionNotFoundRpcError(err) ||
             err.contains("未找到该活跃会话")
         if (isNonRetryable || autoReconnectJob?.isActive == true || autoReconnectAttempts >= AUTO_RECONNECT_MAX_ATTEMPTS) {
+            if (autoReconnectJob?.isActive != true) returnDeferredSendToDraft("连接未恢复")
             Log.i(
                 CONN_LOG_TAG,
                 "auto-reconnect not scheduled (nonRetryable=$isNonRetryable, pending=${autoReconnectJob?.isActive == true}, " +
@@ -3241,6 +3243,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val deferred = _uiState.value.deferredSend ?: return
         _uiState.update { it.copy(deferredSend = null) }
         restoreDeferredToDraft(deferred)
+    }
+
+    /** The chat will not connect again by itself, so a held reply would never go out: give it back to the input. */
+    private fun returnDeferredSendToDraft(reason: String) {
+        val deferred = _uiState.value.deferredSend ?: return
+        _uiState.update { it.copy(deferredSend = null, toastMessage = "$reason，待发送的消息已放回输入框") }
+        restoreDeferredToDraft(deferred)
+        diagnosticsLog.record("ChatPerf", "deferred send returned to draft ($reason) session=${deferred.sessionUri}")
     }
 
     private fun restoreDeferredToDraft(deferred: DeferredSend) {

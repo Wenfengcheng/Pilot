@@ -995,6 +995,18 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun socketDroppedForResume_startsTheAwpsWindow() {
+        attach()
+        // A socket found dead on a send-ack timeout is dropped keeping its AWPS session for a resume.
+        client.closeSocketInternal(preserveAwpsResume = true)
+        assertTrue("resume window started", client.awpsSessionLostAtMs > 0L)
+        client.awpsSessionLostAtMs -= AhpSessionClient.AWPS_RESUME_WINDOW_MS + 1_000L
+        attach(forceReconnect = true)
+        awaitState("back") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
+        assertEquals("expired session not tried", 0, host.resumeCount.get())
+    }
+
+    @Test
     fun prewarmOfAHostLeftEarlier_usesItsClientIdInsteadOfInitialize() {
         val hostB = FakeAhpHost("b").also { extraHosts += it }
         hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")

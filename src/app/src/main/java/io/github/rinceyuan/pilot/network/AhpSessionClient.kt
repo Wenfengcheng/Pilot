@@ -1637,6 +1637,9 @@ class AhpSessionClient(
         if (!preserveAwpsResume) {
             awpsConnectionId = null
             awpsReconnectionToken = null
+        } else if (ws != null && awpsSessionLostAtMs == 0L) {
+            // The kept AWPS session expires like after a network drop (e.g. a socket found dead on a send timeout).
+            awpsSessionLostAtMs = System.currentTimeMillis()
         }
         dispatchedSeqs.clear()
         clearConfigRollbacks()
