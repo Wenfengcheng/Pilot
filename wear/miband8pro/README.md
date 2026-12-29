@@ -18,11 +18,16 @@ npm run build   # 输出 dist\io.github.rinceyuan.pilot.debug.<版本>.rpk
 
 ## 安装
 
-1. 把 `dist\*.rpk` 拷到手机（如 `adb push dist\io.github.rinceyuan.pilot.debug.<版本>.rpk /sdcard/Download/`）。
-2. 强制停止小米运动健康（避免占用手环蓝牙连接）。
-3. 表盘自定义工具 → 工具 → 蓝牙一键安装 → 连接手环 → 选择文件 → 浏览 → Download → 选 RPK。
-4. 安装完成后重新打开小米运动健康，等待手环重新连上。
+一条命令（推荐）：把 RPK 推到手机，并直接用表盘自定义工具的手环 8 Pro 蓝牙安装页打开它，跳过文件选择：
 
+```powershell
+.\scripts\install.ps1                      # 本机 adb
+.\scripts\install.ps1 -Adb 'ssh a padb'    # 经服务器 a 的远程 adb
+```
+
+手机需解锁且亮屏：工具会用保存的 AuthKey 连接手环，必要时重新配对，配对确认框需要点一下。装完重新打开小米运动健康。
+
+手动：把 `dist\*.rpk` 拷到手机 → 强制停止小米运动健康 → 表盘自定义工具 → 工具 → 蓝牙一键安装 → 连接手环 → 选择文件 → 浏览 → Download → 选 RPK → 装完重新打开小米运动健康。
 ## 使用
 
 1. 手机 Pilot：菜单 → 手环联动 → 打开开关 → 「授权 / 重连」，在小米运动健康的授权页同意。
