@@ -2,7 +2,7 @@
 // `t` (type): `list`, `session` and `result`; see WearProtocol.kt in the Android app.
 import interconnect from '@system.interconnect'
 
-export const VERSION = '1.0.2'
+export const VERSION = '1.0.3'
 
 let conn = null
 let nextRid = 1

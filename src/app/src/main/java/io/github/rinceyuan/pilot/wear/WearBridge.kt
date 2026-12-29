@@ -4,9 +4,12 @@ import android.content.Context
 import com.xiaomi.xms.wearable.Wearable
 import com.xiaomi.xms.wearable.auth.Permission
 import com.xiaomi.xms.wearable.message.OnMessageReceivedListener
+import com.xiaomi.xms.wearable.service.OnServiceConnectionListener
 import com.xiaomi.xms.wearable.tasks.Task
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,10 +52,44 @@ class WearBridge(
     private val messageApi by lazy { Wearable.getMessageApi(appContext) }
     private val authApi by lazy { Wearable.getAuthApi(appContext) }
     private val notifyApi by lazy { Wearable.getNotifyApi(appContext) }
+    private val serviceApi by lazy { Wearable.getServiceApi(appContext) }
     private val connectMutex = Mutex()
 
     @Volatile private var nodeId: String? = null
     @Volatile private var listenerNodeId: String? = null
+    /** connect() was asked for and stop() was not: keep listening across Mi Fitness restarts. */
+    @Volatile private var wanted = false
+    private var serviceListenerRegistered = false
+    private var rebindJob: Job? = null
+
+    /**
+     * Mi Fitness keeps message listeners in its own process, so they vanish when it restarts (force stop, update,
+     * the band-app installer asks for that) and the band's messages are dropped ("registeredCallbackCount:0") until
+     * Pilot adds its listener again. The SDK rebinds on its own; re-add the listener when it does, and keep retrying
+     * for a while in case the rebind notification never comes.
+     */
+    private val serviceListener = object : OnServiceConnectionListener {
+        override fun onServiceConnected() {
+            if (!wanted || listenerNodeId != null) return
+            diag("Mi Fitness service connected; re-adding band listener")
+            scope.launch { connect() }
+        }
+
+        override fun onServiceDisconnected() {
+            listenerNodeId = null
+            _state.update { it.copy(listening = false) }
+            diag("Mi Fitness service disconnected")
+            if (!wanted) return
+            rebindJob?.cancel()
+            rebindJob = scope.launch {
+                repeat(REBIND_ATTEMPTS) {
+                    delay(REBIND_INTERVAL_MS)
+                    if (!wanted || listenerNodeId != null) return@launch
+                    if (connect()) return@launch
+                }
+            }
+        }
+    }
 
     private val listener = OnMessageReceivedListener { _, bytes ->
         val msg = WearProtocol.parse(bytes)
@@ -77,6 +114,12 @@ class WearBridge(
      * listens for the band app's messages. Safe to call repeatedly; true once messages can flow.
      */
     suspend fun connect(requestPermission: Boolean = false): Boolean = connectMutex.withLock {
+        wanted = true
+        if (!serviceListenerRegistered) {
+            serviceListenerRegistered = runCatching { serviceApi.registerServiceConnectionListener(serviceListener) }
+                .onFailure { diag("Mi Fitness connection listener unavailable: ${it.javaClass.simpleName}") }
+                .isSuccess
+        }
         if (!isMiFitnessInstalled()) {
             _state.update { it.copy(miFitnessInstalled = false, listening = false, error = "未安装小米运动健康") }
             return@withLock false
@@ -155,6 +198,8 @@ class WearBridge(
     }
 
     fun stop() {
+        wanted = false
+        rebindJob?.cancel()
         listenerNodeId?.let { id -> runCatching { messageApi.removeListener(id) } }
         listenerNodeId = null
         _state.update { it.copy(listening = false) }
@@ -178,5 +223,7 @@ class WearBridge(
         const val SDK_TIMEOUT_MS = 10_000L
         const val PERMISSION_TIMEOUT_MS = 120_000L
         const val BAND_ACTIVE_MS = 5 * 60_000L
+        const val REBIND_INTERVAL_MS = 5_000L
+        const val REBIND_ATTEMPTS = 24
     }
 }
