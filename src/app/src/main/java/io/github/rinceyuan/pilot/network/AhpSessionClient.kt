@@ -381,8 +381,51 @@ class AhpSessionClient(
     // Retained across socket drops for AWPS native reliable resume + AHP `reconnect` RPC
     @Volatile
     internal var lastReconnectEnvId: String? = null
+    /** Always assigned right after [lastReconnectEnvId]; also remembered per host in [reconnectTickets]. */
     @Volatile
     internal var lastReconnectClientId: String? = null
+        set(value) {
+            field = value
+            val envId = lastReconnectEnvId
+            if (envId != null && !value.isNullOrBlank()) reconnectTickets[envId] = ReconnectTicket(value, System.currentTimeMillis())
+        }
+
+    internal class ReconnectTicket(val clientId: String, val atMs: Long)
+
+    /**
+     * AHP client id of the last connection to each host. `reconnect` with it replays what that host sent since,
+     * so a host left a while ago (screen-off sleep, network change, another host opened) resumes without
+     * `initialize` + a blocking `authenticate`; only the last host could before (device: 26 of 120 opens did
+     * the full handshake).
+     */
+    internal val reconnectTickets = ConcurrentHashMap<String, ReconnectTicket>()
+
+    /** What `initialize` told about a host; a resume to another host restores it instead of initializing again. */
+    internal class HostProfile(val availableModels: List<io.github.rinceyuan.pilot.data.ModelOption>, val defaultDirectory: String)
+
+    internal val hostProfiles = ConcurrentHashMap<String, HostProfile>()
+
+    internal fun reconnectClientIdFor(envId: String): String? {
+        if (lastReconnectEnvId == envId) lastReconnectClientId?.let { return it }
+        val ticket = reconnectTickets[envId] ?: return null
+        if (System.currentTimeMillis() - ticket.atMs > RECONNECT_TICKET_MAX_AGE_MS) {
+            reconnectTickets.remove(envId, ticket)
+            return null
+        }
+        return ticket.clientId
+    }
+
+    /**
+     * When the current socket was lost with its AWPS reliable session kept (network drop, screen-off sleep); 0 while
+     * connected. The service drops such a session after about a minute, and a resume attempted later only costs a
+     * failed WebSocket handshake.
+     */
+    @Volatile
+    internal var awpsSessionLostAtMs = 0L
+
+    internal fun awpsResumeWindowOpen(): Boolean =
+        awpsSessionLostAtMs == 0L || System.currentTimeMillis() - awpsSessionLostAtMs <= AWPS_RESUME_WINDOW_MS
+
     @Volatile
     internal var lastAuthChallenge: String? = null
     @Volatile
@@ -788,6 +831,7 @@ class AhpSessionClient(
     fun prepareForHostRestart(sessionUri: String? = currentSessionUri) {
         closeAllParkedConnections("host restart")
         closeSocketInternal()
+        lastReconnectEnvId?.let { reconnectTickets.remove(it) }
         lastReconnectEnvId = null
         lastReconnectClientId = null
         awpsConnectionId = null
@@ -1002,6 +1046,7 @@ class AhpSessionClient(
                 if (!opened.isCompleted) opened.completeExceptionally(t)
                 if (isParkedSocket(webSocket)) dropParkedConnection(webSocket, "failure")
                 if (this@AhpSessionClient.webSocket === webSocket) {
+                    if (awpsSessionLostAtMs == 0L) awpsSessionLostAtMs = System.currentTimeMillis()
                     stopAhpKeepAliveTimer()
                     failAllPending(t)
                     this@AhpSessionClient.webSocket = null
@@ -1097,7 +1142,8 @@ class AhpSessionClient(
             !awpsReconnectionToken.isNullOrBlank() &&
             !lastWsBaseUrl.isNullOrBlank() &&
             !lastWsSubprotocol.isNullOrBlank() &&
-            !lastToHostGroup.isNullOrBlank()
+            !lastToHostGroup.isNullOrBlank() &&
+            awpsResumeWindowOpen()
 
     /**
      * Attempts native Azure Web PubSub reliable WebSocket session recovery using
@@ -1114,6 +1160,12 @@ class AhpSessionClient(
         val subprotocol = lastWsSubprotocol ?: return@withLock false
         val hostGroup = lastToHostGroup ?: return@withLock false
         if (lastReconnectEnvId != env.id) return@withLock false
+        if (!awpsResumeWindowOpen()) {
+            onDiagEvent?.invoke("AhpPerf", "awps resume skipped: session lost ${(System.currentTimeMillis() - awpsSessionLostAtMs) / 1000}s ago")
+            awpsConnectionId = null
+            awpsReconnectionToken = null
+            return@withLock false
+        }
 
         val wasPassive = isPassiveConnection
         var ws: WebSocket? = null
@@ -1171,6 +1223,7 @@ class AhpSessionClient(
                     if (!opened.isCompleted) opened.completeExceptionally(t)
                     if (isParkedSocket(webSocket)) dropParkedConnection(webSocket, "failure")
                     if (this@AhpSessionClient.webSocket === webSocket) {
+                        if (awpsSessionLostAtMs == 0L) awpsSessionLostAtMs = System.currentTimeMillis()
                         stopAhpKeepAliveTimer()
                         failAllPending(t)
                         this@AhpSessionClient.webSocket = null
@@ -1454,6 +1507,8 @@ class AhpSessionClient(
         closeSocketInternal()
         lastReconnectEnvId = null
         lastReconnectClientId = null
+        reconnectTickets.clear()
+        hostProfiles.clear()
         lastAuthToken = null
         lastAuthEnv = null
         awpsConnectionId = null
@@ -1478,17 +1533,28 @@ class AhpSessionClient(
         // The cloud history download is a one-shot REST request, not part of the live stream: cancelling it here
         // threw away a long chat's 10+ MB transfer at every screen lock and left the chat without its history.
         val ws = webSocket
+        // Dropping the socket without a close frame keeps its AWPS reliable session: unlocking within the next
+        // minute resumes it (device: ~2.2 s) instead of reconnecting (~4.5 s). A close frame ends that session.
+        val keepAwpsSession = ws != null && !awpsConnectionId.isNullOrBlank() && !awpsReconnectionToken.isNullOrBlank()
         webSocket = null
         connectedEnvId = null
         currentClientId = null
         toHostGroup = null
-        awpsConnectionId = null
-        awpsReconnectionToken = null
+        if (!keepAwpsSession) {
+            awpsConnectionId = null
+            awpsReconnectionToken = null
+            // Acknowledged chunks are not redelivered after a resume, so the partial message is kept for one.
+            reassembler.clear()
+        }
         dispatchedSeqs.clear()
         clearConfigRollbacks()
-        reassembler.clear()
         failAllPending(IllegalStateException("息屏休眠暂停实时通道"))
-        runCatching { ws?.close(1000, "screen off sleep") }
+        if (keepAwpsSession) {
+            awpsSessionLostAtMs = System.currentTimeMillis()
+            runCatching { ws?.cancel() }
+        } else {
+            runCatching { ws?.close(1000, "screen off sleep") }
+        }
         _state.update { s ->
             if (s.phase == ConnectionPhase.CONNECTED || s.phase == ConnectionPhase.CONNECTING) {
                 s.copy(
@@ -1669,6 +1735,7 @@ class AhpSessionClient(
             lastInboundAtMs = java.util.concurrent.atomic.AtomicLong(lastInboundFrameAtMs)
         )
         parkedPool[envId] = conn
+        hostProfiles[envId] = HostProfile(s.availableModels, s.defaultDirectory)
         while (parkedPool.size > maxParkedConnections) {
             val others = parkedPool.values.filter { it !== conn }
             val oldest = others.filter { it.env.id !in preferredParkHostIds }.ifEmpty { others }
@@ -1739,6 +1806,8 @@ class AhpSessionClient(
         lastAuthEnv = p.env
         awpsConnectionId = p.awpsConnectionId
         awpsReconnectionToken = p.awpsReconnectionToken
+        // This socket is live: an earlier socket's loss must not age its resume window.
+        awpsSessionLostAtMs = 0L
         lastWsBaseUrl = p.wsBaseUrl
         lastWsSubprotocol = p.wsSubprotocol
         lastToHostGroup = p.toHostGroup
@@ -1776,8 +1845,16 @@ class AhpSessionClient(
             "restored parked socket env=$envId idleMs=$idleMs " +
                 if (heardRecently) "quietMs=$quietMs (verified in background)" else "pingMs=${System.currentTimeMillis() - startedAt}"
         )
-        // A parked socket only acks frames, so root/activeSessionsChanged was missed: the host's loaded-session
-        // list is stale (it decides the hot-replay timeout and the list's running state). Drop it and re-read.
+        // A parked socket only acks frames, so root/activeSessionsChanged was missed.
+        refreshHostActiveSessionsInBackground(envId)
+        return true
+    }
+
+    /**
+     * The host's loaded-session list (it decides the hot-replay timeout and the list's running state) is stale after
+     * a socket missed root/activeSessionsChanged (parked, or resumed without `initialize`): drop it and re-read.
+     */
+    internal fun refreshHostActiveSessionsInBackground(envId: String) {
         _state.update { it.copy(hostActiveSessionUris = it.hostActiveSessionUris - envId) }
         backfillScope.launch {
             val resp = runCatchingActive {
@@ -1787,7 +1864,6 @@ class AhpSessionClient(
             val uris = AhpParser.parseActiveSessionUris(resp["items"] as? kotlinx.serialization.json.JsonArray)
             _state.update { it.copy(hostActiveSessionUris = it.hostActiveSessionUris + (envId to uris)) }
         }
-        return true
     }
 
     /**
@@ -1860,6 +1936,7 @@ class AhpSessionClient(
     }
 
     internal fun clearStaleResumeAuthState(reason: String) {
+        lastReconnectEnvId?.let { reconnectTickets.remove(it) }
         lastReconnectClientId = null
         lastReconnectEnvId = null
         awpsConnectionId = null
@@ -2231,6 +2308,7 @@ class AhpSessionClient(
                         if (connId != awpsConnectionId) lastAwpsSequenceId = 0L
                         awpsConnectionId = connId
                         awpsReconnectionToken = reconnTok
+                        awpsSessionLostAtMs = 0L
                         Log.d("AhpClient", "Captured AWPS reliable resume token (connectionId=$connId)")
                     }
                 }
@@ -3166,6 +3244,10 @@ class AhpSessionClient(
         internal const val AHP_KEEPALIVE_MAX_INTERVAL_MS = 240_000L
         /** A parked socket that heard from its host this recently is restored without an awaited ping. */
         internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
+        /** A host's client id older than this is not offered to `reconnect` (its host state may be gone). */
+        internal const val RECONNECT_TICKET_MAX_AGE_MS = 3 * 60 * 60_000L
+        /** Azure Web PubSub keeps a dropped reliable connection's session for about a minute. */
+        internal const val AWPS_RESUME_WINDOW_MS = 55_000L
         internal const val STREAMING_CHUNK_GAP_MS = 20_000L
     }
 }

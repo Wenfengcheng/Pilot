@@ -9,6 +9,7 @@ import io.github.rinceyuan.pilot.network.attachToSession
 import io.github.rinceyuan.pilot.network.createAndAttachSession
 import io.github.rinceyuan.pilot.network.ensureConnected
 import io.github.rinceyuan.pilot.network.loadOlderTurns
+import io.github.rinceyuan.pilot.network.prewarmHostConnection
 import io.github.rinceyuan.pilot.network.awaitUserMessageAck
 import io.github.rinceyuan.pilot.network.completeInputRequest
 import io.github.rinceyuan.pilot.network.confirmToolCall
@@ -72,9 +73,9 @@ class FakeHostConnectionTest {
         extraHosts.forEach { it.close() }
     }
 
-    private fun attach(target: FakeAhpHost = host, sessionUri: String = target.sessionUri) = runBlocking {
+    private fun attach(target: FakeAhpHost = host, sessionUri: String = target.sessionUri, forceReconnect: Boolean = false) = runBlocking {
         routeTo = target
-        withTimeout(25_000) { client.attachToSession("gh-token", target.env, sessionUri, "Fake session") }
+        withTimeout(25_000) { client.attachToSession("gh-token", target.env, sessionUri, "Fake session", forceReconnect = forceReconnect) }
     }
 
     private fun awaitState(what: String, timeoutMs: Long = 6_000, cond: (LiveSessionState) -> Boolean): LiveSessionState {
@@ -922,6 +923,56 @@ class FakeHostConnectionTest {
         val s = awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri }
         assertEquals("hi there", text(s, "t1-m"))
         assertEquals("fresh connection", 2, host.connectCount.get())
+    }
+
+    @Test
+    fun hostLeftEarlier_resumesWithItsClientIdInsteadOfAFullHandshake() {
+        val hostB = FakeAhpHost("b").also { extraHosts += it }
+        hostB.snapshotTurns += hostB.turn("b1", "on b", "b1-m" to "from b")
+        attach()
+        attach(hostB)
+        awaitState("on B") { it.phase == ConnectionPhase.CONNECTED && text(it, "b1-m") == "from b" }
+        // A's parked socket is gone (screen-off sleep, network change); B is still the live socket.
+        client.closeAllParkedConnections("screen off")
+        host.emit(host.chatUri, turnStarted("t2", "while away"))
+        host.emit(host.chatUri, part("t2", "t2-m", "done"))
+
+        attach(host)
+        val s = awaitState("back on A") { st -> st.phase == ConnectionPhase.CONNECTED && st.sessionUri == host.sessionUri && text(st, "t2-m") == "done" }
+        assertTrue(s.turns.none { it.id == "b1" })
+        assertEquals("no second initialize on A", 1, host.receivedMethods().count { it == "initialize" })
+        assertTrue("B kept for a quick switch back", client.hasParkedConnection(hostB.env.id))
+        host.emit(host.chatUri, turnStarted("t3", "live"))
+        awaitState("live on A") { st -> st.turns.any { it.id == "t3" } }
+    }
+
+    @Test
+    fun screenOffSleep_unlockWithinAMinuteResumesTheAwpsSession() {
+        attach()
+        client.suspendForScreenOff()
+        attach(forceReconnect = true)
+        awaitState("back") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
+        assertEquals("AWPS session resumed", 1, host.resumeCount.get())
+        assertEquals(1, host.connectCount.get())
+    }
+
+    @Test
+    fun screenOffSleep_unlockAfterTheAwpsWindowSkipsTheResume() {
+        attach()
+        client.suspendForScreenOff()
+        client.awpsSessionLostAtMs = System.currentTimeMillis() - AhpSessionClient.AWPS_RESUME_WINDOW_MS - 1_000L
+        attach(forceReconnect = true)
+        awaitState("back") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
+        assertEquals("expired session not tried", 0, host.resumeCount.get())
+    }
+
+    @Test
+    fun prewarmFromTheSessionList_parksTheChatLeftSubscribed() {
+        val hostB = FakeAhpHost("b").also { extraHosts += it }
+        attach()
+        runBlocking { client.prewarmHostConnection("gh-token", hostB.env.also { routeTo = hostB }, parkSubscribedSession = true) }
+        assertTrue("B warm", client.isConnectedToHost(hostB.env.id))
+        assertTrue("A parked", client.hasParkedConnection(host.env.id))
     }
 
     @Test

@@ -308,6 +308,7 @@ suspend fun AhpSessionClient.ensureConnected(
         lastReconnectClientId = conn.clientId
         lastAuthToken = token
         lastAuthEnv = env
+        hostProfiles[env.id] = AhpSessionClient.HostProfile(models, defaultDir)
         val passiveWarning = if (conn.passive) {
             "当前连接为只读模式（passive），无法发送回复。请退出后粘贴电脑端 gh auth token 登录。"
         } else null
@@ -368,6 +369,58 @@ internal fun AhpSessionClient.adoptHostSeqAfterReconnect(result: JsonObject, res
 }
 
 /**
+ * Re-binds credentials after a successful `reconnect` RPC, which issued a fresh challenge in [reconnectResult]
+ * (a token sealed with the previous one is rejected: -32011 "binds a challenge this connection did not issue",
+ * probed on CLI 1.0.129), so authenticate cannot be pipelined behind reconnect.
+ * The caller does not wait for it (device: 673 ms on average, on 73 of 76 attaches): the auth gap that `reconnect`
+ * opened holds every other request and notification, including a fallback `subscribe`, until it is answered.
+ * A failed one drops the socket like a lost connection so auto-reconnect rebuilds it.
+ */
+internal fun AhpSessionClient.reauthenticateAfterReconnect(
+    token: String,
+    env: EnvironmentInfo,
+    reconnectResult: JsonObject,
+    path: String
+) {
+    val hpkeKey = env.findAuthHpkeKey()
+    val challenge = ((reconnectResult["_meta"] as? JsonObject)
+        ?.get("copilot.authChallenge") as? JsonObject)
+        ?.get("challenge")?.jsonPrimitive?.contentOrNull
+        ?: lastAuthChallenge
+    if (hpkeKey == null || challenge.isNullOrBlank()) {
+        // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
+        closeAuthGap()
+        return
+    }
+    val sealedToken = HpkeSealer.sealAuthToken(
+        keyId = hpkeKey.keyId,
+        publicKeyBase64Url = hpkeKey.publicKey,
+        challenge = challenge,
+        oauthToken = token
+    )
+    lastAuthChallenge = challenge
+    val authWs = webSocket ?: run {
+        // The socket is already gone: nothing can be authenticated, so fail what waits instead of expiring later.
+        closeAuthGap(deliver = false)
+        return
+    }
+    backfillScope.launch {
+        val failure = runCatchingActive {
+            rpcCall(
+                "authenticate",
+                buildJsonObject {
+                    put("channel", "ahp-root://")
+                    put("resource", "https://api.github.com")
+                    put("token", sealedToken)
+                },
+                timeoutMs = 12_000
+            )
+        }.exceptionOrNull() ?: return@launch
+        failCurrentSocket(authWs, "重新认证失败", "$path authenticate failed (${failure.message})")
+    }
+}
+
+/**
  * Attempts AWPS fast reconnect (`/environments/{id}/reconnect?client_id=...`) + AHP `reconnect` RPC
  * with `lastSeenServerSeq` to replay missed deltas or apply fresh snapshots without a full HPKE round-trip.
  * Returns `true` if fast reconnect succeeded, or `false` to trigger standard full connect + subscribe.
@@ -379,9 +432,14 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
     chatUri: String,
     fallbackTitle: String
 ): Boolean = connectMutex.withLock {
-    val prevClientId = lastReconnectClientId ?: return@withLock false
+    val prevClientId = reconnectClientIdFor(env.id) ?: return@withLock false
     val prevSeq = lastSeenServerSeq.get()
-    if (prevSeq <= 0L || lastReconnectEnvId != env.id) return@withLock false
+    if (prevSeq <= 0L) return@withLock false
+    // Another host than the last authenticated one: its models and default directory come from its last
+    // `initialize`, which this path skips. Without them the chat would show the previous host's.
+    val crossHost = lastAuthEnv?.id != env.id
+    val profile = hostProfiles[env.id]
+    if (crossHost && profile == null) return@withLock false
 
     var ws: WebSocket? = null
     var gateToken: Long? = null
@@ -417,11 +475,21 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         connectedEnvId = env.id
         lastReconnectEnvId = env.id
         lastReconnectClientId = conn.clientId
+        lastAuthToken = token
+        lastAuthEnv = env
         currentSessionUri = sessionUri
         currentChatUri = chatUri
+        if (crossHost && profile != null) {
+            _state.update {
+                it.copy(
+                    availableModels = profile.availableModels.ifEmpty { it.availableModels },
+                    defaultDirectory = profile.defaultDirectory.ifBlank { it.defaultDirectory }
+                )
+            }
+        }
 
         val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        Log.d("AhpClient", "Fast reconnect succeeded: type=$resultType, prevSeq=$prevSeq")
+        Log.d("AhpClient", "Fast reconnect succeeded: type=$resultType, prevSeq=$prevSeq, crossHost=$crossHost")
         val reconnectKeepAliveMs = (result["_meta"] as? JsonObject)
             ?.get("copilot.keepAliveTimeoutMs")?.jsonPrimitive?.longOrNull
             ?.takeIf { it > 0L }
@@ -429,33 +497,8 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         startAhpKeepAliveTimer(reconnectKeepAliveMs)
 
         // `reconnect` bumps the host connection generation and clears the previous generation's auth token.
-        // Re-submit HPKE-sealed `authenticate` so post-reconnect RPCs (subscribe/sendMessage) do not hit -32007.
-        val hpkeKey = env.findAuthHpkeKey()
-        val reAuthChallenge = ((result["_meta"] as? JsonObject)
-            ?.get("copilot.authChallenge") as? JsonObject)
-            ?.get("challenge")?.jsonPrimitive?.contentOrNull
-            ?: lastAuthChallenge
-        if (hpkeKey != null && !reAuthChallenge.isNullOrBlank()) {
-            val sealedToken = HpkeSealer.sealAuthToken(
-                keyId = hpkeKey.keyId,
-                publicKeyBase64Url = hpkeKey.publicKey,
-                challenge = reAuthChallenge,
-                oauthToken = token
-            )
-            rpcCall(
-                "authenticate",
-                buildJsonObject {
-                    put("channel", "ahp-root://")
-                    put("resource", "https://api.github.com")
-                    put("token", sealedToken)
-                },
-                timeoutMs = 15_000
-            )
-            lastAuthChallenge = reAuthChallenge
-        } else {
-            // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
-            closeAuthGap()
-        }
+        reauthenticateAfterReconnect(token, env, result, "fastReconnect")
+        if (crossHost) refreshHostActiveSessionsInBackground(env.id)
 
         var appliedChatSnapshot = false
         when (resultType) {
@@ -577,6 +620,9 @@ internal suspend fun AhpSessionClient.tryFastReconnect(
         throw ce
     } catch (t: Throwable) {
         Log.w("AhpClient", "Fast reconnect unavailable (${t.message}), falling back to full connect")
+        onDiagEvent?.invoke("AhpPerf", "fastReconnect fallback env=${env.id} crossHost=$crossHost (${t.message})")
+        // The host may no longer know this client id; the full connect records a fresh one.
+        reconnectTickets.remove(env.id)
         runCatching { ws?.close(1000, "fast reconnect fallback") }
         closeSocketInternal()
         false
@@ -1436,17 +1482,28 @@ suspend fun AhpSessionClient.attachToSession(
         cachedBeforeUnsub?.canIncrementalReplayFor(env.id) == true -> cachedBeforeUnsub.chatUri
         else -> null
     }
-    val hasMatchingResumeTarget = lastReconnectEnvId == env.id && !resumeChatUri.isNullOrBlank()
+    // Any host with a remembered client id can resume, not only the last one (see reconnectTickets).
+    val hasMatchingResumeTarget = reconnectClientIdFor(env.id) != null && !resumeChatUri.isNullOrBlank()
     // A parked socket for this host is restored further down; a fast resume here would open a second
     // connection with the same client id while the parked one is still alive.
     val hasParkedForHost = hasParkedConnection(env.id) && connectedEnvId != env.id
     if (!hasParkedForHost && shouldAttemptFastResume(
             forceReconnect = forceReconnect,
-            hasLiveSocket = webSocket != null,
+            // Another host's authenticated socket (e.g. a session-list prewarm) does not serve this host. A socket
+            // still in its handshake (no host yet) may be a prewarm of this very host: wait for it further down.
+            hasLiveSocket = webSocket != null && (connectedEnvId == null || connectedEnvId == env.id),
             reloadFullHistory = reloadFullHistory,
             hasMatchingTarget = hasMatchingResumeTarget
         ) && resumeChatUri != null
     ) {
+        // Keep that other host's socket for a quick switch back. Parking it first also stores its seq, which the
+        // resume below replaces with this session's.
+        if (webSocket != null && connectedEnvId != env.id) {
+            connectMutex.withLock {
+                val otherHost = connectedEnvId
+                if (webSocket != null && otherHost != null && otherHost != env.id && !parkCurrentSocket()) closeSocketInternal()
+            }
+        }
         // Restore cached turns first if the UI currently has no turns for this session,
         // so L1/L2 delta replay actions apply cleanly on top of the cached transcript.
         if (cachedBeforeUnsub != null && cachedBeforeUnsub.turns.isNotEmpty() &&
@@ -2316,44 +2373,7 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
 
         // `reconnect` ALWAYS bumps the host connection generation and clears the previous generation's
         // auth token — even when it returns `full_resync` or `missing` channels — so re-authenticate in every case.
-        // It also issues a fresh challenge; a token sealed with the previous one is rejected (-32011
-        // "binds a challenge this connection did not issue", probed on CLI 1.0.129), so authenticate
-        // cannot be pipelined behind reconnect and must wait for its result.
-        // The attach itself does not wait for it (device: 673 ms on average, on 73 of 76 attaches): the auth gap
-        // that `reconnect` opened holds every other request and notification, including the caller's fallback
-        // `subscribe`, until it is answered. A failed one drops the socket like a lost connection.
-        val hpkeKey = env.findAuthHpkeKey()
-        val reAuthChallenge = ((result["_meta"] as? JsonObject)
-            ?.get("copilot.authChallenge") as? JsonObject)
-            ?.get("challenge")?.jsonPrimitive?.contentOrNull
-            ?: lastAuthChallenge
-        if (hpkeKey != null && !reAuthChallenge.isNullOrBlank()) {
-            val sealedToken = HpkeSealer.sealAuthToken(
-                keyId = hpkeKey.keyId,
-                publicKeyBase64Url = hpkeKey.publicKey,
-                challenge = reAuthChallenge,
-                oauthToken = token
-            )
-            lastAuthChallenge = reAuthChallenge
-            val authWs = webSocket
-            backfillScope.launch {
-                val failure = runCatchingActive {
-                    rpcCall(
-                        "authenticate",
-                        buildJsonObject {
-                            put("channel", "ahp-root://")
-                            put("resource", "https://api.github.com")
-                            put("token", sealedToken)
-                        },
-                        timeoutMs = 12_000
-                    )
-                }.exceptionOrNull() ?: return@launch
-                if (authWs != null) failCurrentSocket(authWs, "重新认证失败", "hotIncremental authenticate failed (${failure.message})")
-            }
-        } else {
-            // No credentials to re-bind: nothing will close the auth gap that `reconnect` opened.
-            closeAuthGap()
-        }
+        reauthenticateAfterReconnect(token, env, result, "hotIncremental")
 
         val hostRestarted = adoptHostSeqAfterReconnect(result, cached.lastServerSeq, env.id)
         // A seq the host can no longer replay from returns both channels' full snapshots instead. They were already
@@ -2422,8 +2442,13 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
  * Silently warms the host WebSocket + HPKE handshake while the user is on the foreground session list,
  * so opening any session hits `canHotSwitch = true` and skips steps 1-3.
  */
-suspend fun AhpSessionClient.prewarmHostConnection(token: String, env: EnvironmentInfo) {
-    if (isConnectedToHost(env.id) || currentSessionUri != null) return
+suspend fun AhpSessionClient.prewarmHostConnection(
+    token: String,
+    env: EnvironmentInfo,
+    // The session list keeps the chat just left subscribed for a quick reopen; it may be parked for the prewarm.
+    parkSubscribedSession: Boolean = false
+) {
+    if (isConnectedToHost(env.id) || (currentSessionUri != null && !parkSubscribedSession)) return
     runCatchingActive {
         ensureConnected(
             token = token,
