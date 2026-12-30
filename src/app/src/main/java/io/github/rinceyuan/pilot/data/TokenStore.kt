@@ -462,7 +462,7 @@ class TokenStore internal constructor(
 
     /** Also send short band notifications; off by default, Mi Fitness usually mirrors Pilot's own already. */
     var wearNotifyEnabled: Boolean
-        get() = prefs.getBoolean(KEY_WEAR_NOTIFY_ENABLED, false)
+        get() = prefs.getBoolean(KEY_WEAR_NOTIFY_ENABLED, true)
         set(value) = prefs.edit { putBoolean(KEY_WEAR_NOTIFY_ENABLED, value) }
 
     /** Version the band app last reported (in its `hello`); null until a band app new enough to report it. */

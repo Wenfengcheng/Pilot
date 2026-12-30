@@ -2336,7 +2336,7 @@ private fun WearSettingsDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("手环单独提醒", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
                         Text(
-                            "小米运动健康已转发 Pilot 通知时不必开启，否则会重复提醒",
+                            "手环应用没打开时，会话完成或等你处理也在手环上提醒；小米运动健康已转发 Pilot 通知时可关闭，避免重复",
                             style = MaterialTheme.typography.bodySmall,
                             color = GhColors.TextSecondary
                         )

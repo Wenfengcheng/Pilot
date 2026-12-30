@@ -122,7 +122,7 @@ data class MainUiState(
     /** Band link (Xiaomi band app through Mi Fitness). */
     val wearState: io.github.rinceyuan.pilot.wear.WearBridgeState = io.github.rinceyuan.pilot.wear.WearBridgeState(),
     val wearBridgeEnabled: Boolean = true,
-    val wearNotifyEnabled: Boolean = false,
+    val wearNotifyEnabled: Boolean = true,
     /** Band app version the band last reported, and the one bundled in this APK (null = none bundled). */
     val bandAppVersion: String? = null,
     val bundledBandAppVersion: String? = null,
@@ -4928,7 +4928,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CopilotIslandService.bandAlertSink = if (tokenStore.wearBridgeEnabled && tokenStore.wearNotifyEnabled) {
             // While Pilot's band app is open it buzzes for these itself (sendWearAlerts): no second notification.
             { title, body ->
-                if (!wearBridge.bandActive(WEAR_APP_OPEN_MS)) viewModelScope.launch { wearBridge.notify(title, body) }
+                if (!wearBridge.bandActive(WEAR_APP_OPEN_MS)) viewModelScope.launch {
+                    val result = wearBridge.notify(title, body)
+                    diagnosticsLog.record("Wear", "notify \"${title.take(30)}\" -> ${result.exceptionOrNull()?.message ?: "ok"}")
+                }
             }
         } else null
     }
