@@ -1434,6 +1434,14 @@ class AhpSessionClient(
         }
     }
 
+    /** Like [loadCachedSessionSnapshot] but never adds a disk snapshot to the memory cache (a quick look only). */
+    internal suspend fun peekCachedSessionSnapshot(sessionUri: String?): CachedSessionSnapshot? {
+        if (sessionUri.isNullOrBlank()) return null
+        getCachedSessionSnapshot(sessionUri)?.let { return it }
+        val disk = snapshotDiskCache ?: return null
+        return kotlinx.coroutines.withContext(Dispatchers.IO) { disk.load(sessionUri) }
+    }
+
     internal suspend fun loadCachedSessionSnapshot(sessionUri: String?): CachedSessionSnapshot? {
         if (sessionUri.isNullOrBlank()) return null
         getCachedSessionSnapshot(sessionUri)?.let { return it }

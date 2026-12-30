@@ -276,10 +276,13 @@ object WearProtocol {
 
     /** The last sentence of [reply] (its conclusion), for one short list line. */
     fun lastSentence(reply: String): String {
-        val plain = clip(reply, Int.MAX_VALUE)
+        val plain = clip(reply, Int.MAX_VALUE).replace(TASK_COMPLETED_PREFIX, "")
         val sentences = plain.split(Regex("(?<=[。！？!?；;])\\s*")).map { it.trim() }.filter { it.length >= 2 }
         return clip(sentences.lastOrNull() ?: plain, MAX_LAST_LINE_CHARS)
     }
+
+    /** The host's "✓ Task completed:" label in front of a task_complete summary. */
+    private val TASK_COMPLETED_PREFIX = Regex("^\\s*✓?\\s*Task completed:\\s*", RegexOption.IGNORE_CASE)
 
     private val DETAIL_KEYS = listOf("command", "cmd", "path", "file_path", "filePath", "url", "query", "pattern", "description")
 

@@ -105,6 +105,8 @@ data class MainUiState(
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
     val sessionQuickPhrases: Map<String, List<String>> = emptyMap(),
+    /** The last sentence of each listed session's last reply (by id), shown on its card. */
+    val sessionLastLines: Map<String, String> = emptyMap(),
     /** Learned quick phrases the user removed (lowercase). */
     val hiddenLearnedPhrases: Set<String> = emptySet(),
     val aiLearnedQuickPhrases: Map<String, List<String>> = emptyMap(),
@@ -885,6 +887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         startWearBridge()
+        startSessionLastLines()
         val savedToken = tokenStore.token
         val savedClientId = tokenStore.clientId
         if (!savedToken.isNullOrBlank()) {
@@ -4482,24 +4485,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return AhpParser.findPendingInputRequest(listOf(last))
     }
 
-    private class WearLastLine(val updatedAt: String?, val readAtMs: Long, val line: String)
+    private class SessionLastLine(val updatedAt: String?, val readAtMs: Long, val line: String)
 
     /** Last-sentence lines of sessions that are not the live chat, by id (main thread only). */
-    private val wearLastLines = HashMap<String, WearLastLine>()
+    private val sessionLastLineMemo = HashMap<String, SessionLastLine>()
 
     /**
-     * The list's second line for [s]: from the live chat, else from its cached snapshot. A busy session's
-     * lastUpdatedAt changes all the time while its snapshot does not, so that is re-read at most once a minute.
+     * The last sentence of [s]'s last reply (the phone list's and the band's second line): from the live chat,
+     * else from its cached snapshot. A busy session's lastUpdatedAt changes all the time while its snapshot does
+     * not, so that is re-read at most once a minute.
      */
-    private suspend fun wearLastLine(s: SessionSummary): String {
+    private suspend fun sessionLastLine(s: SessionSummary): String {
         val p = io.github.rinceyuan.pilot.wear.WearProtocol
         if (isWearSessionCurrent(s) && liveState.value.turns.isNotEmpty()) return p.lastSentence(p.lastReplyText(liveState.value.turns))
         val now = System.currentTimeMillis()
-        wearLastLines[s.id]?.takeIf { it.updatedAt == s.lastUpdatedAt || now - it.readAtMs < WEAR_LAST_LINE_REREAD_MS }
+        sessionLastLineMemo[s.id]?.takeIf { it.updatedAt == s.lastUpdatedAt || now - it.readAtMs < WEAR_LAST_LINE_REREAD_MS }
             ?.let { return it.line }
-        val line = p.lastSentence(p.lastReplyText(wearTurns(s)))
-        wearLastLines[s.id] = WearLastLine(s.lastUpdatedAt, now, line)
+        val turns = runCatching { ahpClient.peekCachedSessionSnapshot(s.ahpResourceUri)?.turns }.getOrNull().orEmpty()
+        val line = p.lastSentence(p.lastReplyText(turns))
+        sessionLastLineMemo[s.id] = SessionLastLine(s.lastUpdatedAt, now, line)
         return line
+    }
+
+    private suspend fun wearLastLine(s: SessionSummary): String = sessionLastLine(s)
+
+    /** Keeps [MainUiState.sessionLastLines] current for the first sessions of the list while it is shown. */
+    private fun startSessionLastLines() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            _uiState
+                .map { st ->
+                    if (st.screen != AppScreen.SESSIONS) null
+                    else st.sessions.take(SESSION_LAST_LINES_MAX).map { it.id to it.lastUpdatedAt }
+                }
+                .distinctUntilChanged()
+                .collectLatest { keys ->
+                    if (keys == null) return@collectLatest
+                    delay(600L)
+                    val st = _uiState.value
+                    val lines = LinkedHashMap<String, String>()
+                    for (s in st.sessions.take(SESSION_LAST_LINES_MAX)) {
+                        sessionLastLine(s).takeIf { it.isNotBlank() }?.let { lines[s.id] = it }
+                    }
+                    if (lines != _uiState.value.sessionLastLines) _uiState.update { it.copy(sessionLastLines = lines) }
+                }
+        }
     }
 
     /** The live chat's running turn, if [s] is the live chat and it runs. */
@@ -5544,6 +5573,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
         private const val WEAR_PUSH_INTERVAL_MS = 1_500L
         private const val WEAR_LAST_LINE_REREAD_MS = 60_000L
+        /** Cards that get a last-sentence line (the list is newest first). */
+        private const val SESSION_LAST_LINES_MAX = 40
         /** The band app pings every 2 minutes while it is open. */
         private const val WEAR_APP_OPEN_MS = 150_000L
         /** After launching the band app: push the list every interval, at most this often, until it says hello. */

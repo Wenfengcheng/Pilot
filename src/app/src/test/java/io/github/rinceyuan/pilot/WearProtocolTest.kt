@@ -115,6 +115,7 @@ class WearProtocolTest {
     fun lastSentence_keepsTheConclusion() {
         assertEquals("已推送。", WearProtocol.lastSentence("修好了列表。测试通过！已推送。"))
         assertEquals("ok", WearProtocol.lastSentence("ok"))
+        assertEquals("已推送。", WearProtocol.lastSentence("✓ Task completed: 已推送。"))
     }
 
     @Test

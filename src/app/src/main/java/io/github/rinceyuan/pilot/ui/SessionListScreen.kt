@@ -456,6 +456,28 @@ fun SessionListScreen(
         runningSessionCountsByHost(state.sessions, onlineHostIds, hostActiveSessionUris)
     }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // The + button hides while scrolling down (it covered the card under it) and comes back on scrolling up,
+    // at the top, or at the end of the list (which leaves room for it).
+    var fabVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        var prevIndex = 0
+        var prevOffset = 0
+        androidx.compose.runtime.snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.canScrollForward)
+        }.collect { (index, offset, canScrollForward) ->
+            val down = index > prevIndex || (index == prevIndex && offset > prevOffset + 8)
+            val up = index < prevIndex || (index == prevIndex && offset < prevOffset - 8)
+            fabVisible = when {
+                (index == 0 && offset == 0) || !canScrollForward -> true
+                down -> false
+                up -> true
+                else -> fabVisible
+            }
+            prevIndex = index
+            prevOffset = offset
+        }
+    }
     Scaffold(
         containerColor = GhColors.Bg,
         contentWindowInsets = if (isLandscape) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
@@ -675,12 +697,18 @@ fun SessionListScreen(
         },
         floatingActionButton = {
             if (!isLandscape && onlineHosts.isNotEmpty()) {
-                FloatingActionButton(
-                    onClick = { showCreateDialog = true },
-                    containerColor = GhColors.UserBubble,
-                    contentColor = GhColors.TextPrimary
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = fabVisible,
+                    enter = androidx.compose.animation.scaleIn() + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "新建远程会话")
+                    FloatingActionButton(
+                        onClick = { showCreateDialog = true },
+                        containerColor = GhColors.UserBubble,
+                        contentColor = GhColors.TextPrimary
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "新建远程会话")
+                    }
                 }
             }
         }
@@ -901,13 +929,13 @@ fun SessionListScreen(
                         pcNotOpen = session.ahpResourceUri != null && session.ahpResourceUri in state.pcNotOpenSessionUris,
                         isPinned = state.isPinned(session),
                         attention = state.attentionSessions[session.id],
+                        lastLine = state.sessionLastLines[session.id],
                         onClick = { onOpenSession(session) },
                         onTogglePin = { onTogglePin(session) },
                         onArchive = { onArchiveSession(session) },
                         onRequestDelete = { pendingDeleteSession = session }
                     )
                 }
-                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
                 // Group headers are inserted above the anchored first item; jump to the top so they are visible.
                 LaunchedEffect(groupByProject) { listState.scrollToItem(0) }
                 LazyColumn(
@@ -1225,6 +1253,8 @@ private fun SessionCard(
     pcNotOpen: Boolean = false,
     isPinned: Boolean = false,
     attention: SessionAttention? = null,
+    /** The last sentence of its last reply: where the session got to, at a glance. */
+    lastLine: String? = null,
     onClick: () -> Unit,
     onTogglePin: () -> Unit = {},
     onArchive: () -> Unit = {},
@@ -1402,6 +1432,16 @@ private fun SessionCard(
                     }
                 }
             }
+            if (!lastLine.isNullOrBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = lastLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhColors.TextPrimary.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1413,8 +1453,11 @@ private fun SessionCard(
                         append(" · ")
                     }
                     append(if (looksStoppedOnHost) "可能已停止" else session.displayState)
-                    append(" · ")
-                    append(session.id.take(8))
+                    // The id only tells sessions apart when there is nothing better to show.
+                    if (lastLine.isNullOrBlank()) {
+                        append(" · ")
+                        append(session.id.take(8))
+                    }
                 }
                 Text(
                     text = metaLeft,
