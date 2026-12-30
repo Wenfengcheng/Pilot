@@ -40,16 +40,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -96,13 +100,35 @@ data class ImageStudioTurn(
     val errorMessage: String? = null
 )
 
-data class ImageStudioState(
+data class ImageStudioSession(
+    val id: String,
+    val title: String = "新画板",
+    val updatedAtMs: Long = System.currentTimeMillis(),
     val turns: List<ImageStudioTurn> = emptyList(),
-    val isGenerating: Boolean = false,
     val referenceBytes: ByteArray? = null,
     val referenceMimeType: String = "image/png",
     val referenceLabel: String? = null
-)
+) {
+    val previewBytes: ByteArray?
+        get() = turns.lastOrNull { it.resultBytes != null }?.resultBytes ?: referenceBytes
+}
+
+data class ImageStudioState(
+    val sessions: List<ImageStudioSession> = emptyList(),
+    val activeSessionId: String? = null,
+    val isGenerating: Boolean = false
+) {
+    val activeSession: ImageStudioSession?
+        get() = sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
+    val turns: List<ImageStudioTurn>
+        get() = activeSession?.turns.orEmpty()
+    val referenceBytes: ByteArray?
+        get() = activeSession?.referenceBytes
+    val referenceMimeType: String
+        get() = activeSession?.referenceMimeType ?: "image/png"
+    val referenceLabel: String?
+        get() = activeSession?.referenceLabel
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +137,9 @@ fun ImageStudioScreen(
     canSendToActiveChat: Boolean,
     activeChatTitle: String?,
     onBack: () -> Unit,
+    onNewSession: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
     onGenerateOrEdit: (prompt: String, preset: ImageStylePreset?, aspect: ImageAspectOption) -> Unit,
     onPickReferenceUri: (Uri) -> Unit,
     onSelectTurnAsReference: (ImageStudioTurn) -> Unit,
@@ -122,6 +151,7 @@ fun ImageStudioScreen(
     var selectedAspect by remember { mutableStateOf(ImageAspectOption.SQUARE) }
     var selectedPreset by remember { mutableStateOf<ImageStylePreset?>(null) }
     var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var showSessionsSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -172,6 +202,126 @@ fun ImageStudioScreen(
         }
     }
 
+    if (showSessionsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSessionsSheet = false },
+            containerColor = GhColors.Surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "生图会话管理 (${state.sessions.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = GhColors.TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onNewSession()
+                            showSessionsSheet = false
+                        },
+                        enabled = !state.isGenerating,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新建画板", fontSize = 12.sp)
+                    }
+                }
+                if (state.sessions.isEmpty()) {
+                    Text(
+                        text = "暂无历史生图会话，点击右上角「+」即可创建新画板。",
+                        fontSize = 12.sp,
+                        color = GhColors.TextSecondary,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(state.sessions, key = { it.id }) { session ->
+                            val isCurrent = session.id == state.activeSession?.id
+                            val thumb = remember(session.previewBytes) {
+                                session.previewBytes?.let { decodeSampledThumbnail(it) }
+                            }
+                            Surface(
+                                color = if (isCurrent) GhColors.Primary.copy(alpha = 0.12f) else GhColors.Bg,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (isCurrent) GhColors.Primary else GhColors.Border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onSelectSession(session.id)
+                                        showSessionsSheet = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (thumb != null) {
+                                        Image(
+                                            bitmap = thumb.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .background(GhColors.SurfaceVariant, RoundedCornerShape(8.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GhColors.Primary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = session.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isCurrent) GhColors.Primary else GhColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${session.turns.size} 轮生图/改图${if (isCurrent) " · 当前画板" else ""}",
+                                            fontSize = 11.sp,
+                                            color = GhColors.TextSecondary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteSession(session.id) },
+                                        enabled = !state.isGenerating || !isCurrent,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "删除画板", tint = GhColors.Red, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Scaffold(
         containerColor = GhColors.Bg,
         topBar = {
@@ -185,18 +335,30 @@ fun ImageStudioScreen(
                 title = {
                     Column {
                         Text(
-                            text = "AI 生图 · 改图",
+                            text = state.activeSession?.title?.takeIf { it.isNotBlank() } ?: "AI 生图 · 改图",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = GhColors.TextPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "GPT Image 2.5 Flare · 无需宿主机在线",
+                            text = "GPT Image 2.5 Flare · 多画板会话",
                             fontSize = 11.sp,
                             color = GhColors.TextSecondary,
                             maxLines = 1
                         )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showSessionsSheet = true }) {
+                        Icon(Icons.Default.History, contentDescription = "历史画板与会话管理", tint = GhColors.TextPrimary)
+                    }
+                    IconButton(
+                        onClick = onNewSession,
+                        enabled = !state.isGenerating
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "新建生图画板", tint = GhColors.Primary)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = GhColors.Surface)
