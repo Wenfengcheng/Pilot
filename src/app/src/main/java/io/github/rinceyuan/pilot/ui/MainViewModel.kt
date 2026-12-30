@@ -105,6 +105,8 @@ data class MainUiState(
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
     val sessionQuickPhrases: Map<String, List<String>> = emptyMap(),
+    /** Learned quick phrases the user removed (lowercase). */
+    val hiddenLearnedPhrases: Set<String> = emptySet(),
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
     /** A reply sent while the chat was still connecting; it goes out as soon as the chat is connected. */
@@ -770,6 +772,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
                 sessionQuickPhrases = tokenStore.getAllSessionQuickPhrases(),
+                hiddenLearnedPhrases = tokenStore.hiddenLearnedPhrases,
                 parkedConnectionLimit = tokenStore.getParkedConnectionLimit(),
                 parkedConnectionMinutes = tokenStore.getParkedConnectionMinutes(),
                 eyeComfort = tokenStore.getEyeComfortConfig(),
@@ -5024,6 +5027,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = (listOf(trimmed) + existing).distinct().take(10)
         val updated = tokenStore.saveSessionQuickPhrases(key, next)
         _uiState.update { it.copy(sessionQuickPhrases = updated, toastMessage = "已固定到当前会话快捷指令") }
+    }
+
+    /** Moves a session's pinned [phrase] by [delta] places (-1 up, +1 down). */
+    fun moveSessionQuickPhrase(sessionKey: String, phrase: String, delta: Int) {
+        val key = sessionKey.trim()
+        val current = _uiState.value.sessionQuickPhrases[key].orEmpty()
+        val from = current.indexOf(phrase)
+        val to = from + delta
+        if (key.isEmpty() || from < 0 || to !in current.indices) return
+        val updated = tokenStore.saveSessionQuickPhrases(key, current.toMutableList().apply { add(to, removeAt(from)) })
+        _uiState.update { it.copy(sessionQuickPhrases = updated) }
+    }
+
+    /** Stops suggesting [phrase] from session history (in every session). */
+    fun hideLearnedPhrase(phrase: String) {
+        val norm = phrase.trim().lowercase()
+        if (norm.isEmpty()) return
+        val next = _uiState.value.hiddenLearnedPhrases + norm
+        tokenStore.hiddenLearnedPhrases = next
+        _uiState.update { it.copy(hiddenLearnedPhrases = next) }
     }
 
     fun removeSessionQuickPhrase(sessionKey: String, phrase: String) {

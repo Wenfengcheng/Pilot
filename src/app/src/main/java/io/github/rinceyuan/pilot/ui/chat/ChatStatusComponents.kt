@@ -741,7 +741,11 @@ internal fun ManageQuickPhrasesDialog(
     onMove: (phrase: String, delta: Int) -> Unit = { _, _ -> },
     sessionPinnedPhrases: List<String>? = null,
     onAddSessionPhrase: ((String) -> Unit)? = null,
-    onRemoveSessionPhrase: ((String) -> Unit)? = null
+    onRemoveSessionPhrase: ((String) -> Unit)? = null,
+    onMoveSessionPhrase: ((String, Int) -> Unit)? = null,
+    /** Phrases currently learned from this session's history (shown in the session tab, removable). */
+    learnedPhrases: List<String> = emptyList(),
+    onHideLearnedPhrase: ((String) -> Unit)? = null
 ) {
     val supportsSessionScope = sessionPinnedPhrases != null && onAddSessionPhrase != null && onRemoveSessionPhrase != null
     var editingSessionScope by remember(supportsSessionScope) { mutableStateOf(supportsSessionScope) }
@@ -785,7 +789,7 @@ internal fun ManageQuickPhrasesDialog(
                     }
                     Text(
                         text = if (editingSessionScope) {
-                            "优先展示在当前会话底部；同时也会自动从本会话高频短句中学习推荐。"
+                            "优先展示在当前会话底部；另外会从本会话历史中推荐最近常用的 ${SessionQuickPhrases.MAX_LEARNED} 条（排在全局之后，可在下方删除）。"
                         } else {
                             "作为所有会话的兜底快捷指令。"
                         },
@@ -853,9 +857,10 @@ internal fun ManageQuickPhrasesDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (!editingSessionScope) {
+                                    val move: ((String, Int) -> Unit)? = if (editingSessionScope) onMoveSessionPhrase else onMove
+                                    if (move != null) {
                                         IconButton(
-                                            onClick = { onMove(p, -1) },
+                                            onClick = { move(p, -1) },
                                             enabled = index > 0,
                                             modifier = Modifier.size(26.dp)
                                         ) {
@@ -867,7 +872,7 @@ internal fun ManageQuickPhrasesDialog(
                                             )
                                         }
                                         IconButton(
-                                            onClick = { onMove(p, 1) },
+                                            onClick = { move(p, 1) },
                                             enabled = index < activePhrases.lastIndex,
                                             modifier = Modifier.size(26.dp)
                                         ) {
@@ -892,6 +897,56 @@ internal fun ManageQuickPhrasesDialog(
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "删除",
+                                            tint = GhColors.Red,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (editingSessionScope && learnedPhrases.isNotEmpty() && onHideLearnedPhrase != null) {
+                    Text(
+                        text = "最近常用（自动）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhColors.TextSecondary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        learnedPhrases.forEach { p ->
+                            Surface(
+                                color = GhColors.Bg,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.8.dp, GhColors.Border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = p,
+                                        color = GhColors.TextSecondary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (onAddSessionPhrase != null) {
+                                        TextButton(
+                                            onClick = { onAddSessionPhrase(p) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
+                                        ) {
+                                            Text("固定", fontSize = 12.sp, color = GhColors.Primary)
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onHideLearnedPhrase(p) },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "不再推荐",
                                             tint = GhColors.Red,
                                             modifier = Modifier.size(15.dp)
                                         )

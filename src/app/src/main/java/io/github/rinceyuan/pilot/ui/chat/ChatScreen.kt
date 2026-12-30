@@ -175,6 +175,9 @@ fun ChatScreen(
     sessionPinnedPhrases: List<String> = emptyList(),
     onAddSessionQuickPhrase: (String) -> Unit = {},
     onRemoveSessionQuickPhrase: (String) -> Unit = {},
+    onMoveSessionQuickPhrase: (String, Int) -> Unit = { _, _ -> },
+    hiddenLearnedPhrases: Set<String> = emptySet(),
+    onHideLearnedPhrase: (String) -> Unit = {},
     switchableSessions: List<SessionSummary> = emptyList(),
     attentionSessions: Map<String, SessionAttention> = emptyMap(),
     hostNameForEnv: (String?) -> String? = { null },
@@ -589,6 +592,7 @@ fun ChatScreen(
         liveState.turns,
         quickPhrases,
         sessionPinnedPhrases,
+        hiddenLearnedPhrases,
         liveState.changesets,
         liveState.changes,
         liveState.planState.content
@@ -598,7 +602,8 @@ fun ChatScreen(
             globalPhrases = quickPhrases,
             sessionPinnedPhrases = sessionPinnedPhrases,
             hasChangesets = liveState.changesets.isNotEmpty() || liveState.changes != null,
-            hasPendingPlan = liveState.planState.content.isNotBlank() && liveState.activeTurnId == null
+            hasPendingPlan = liveState.planState.content.isNotBlank() && liveState.activeTurnId == null,
+            hiddenLearned = hiddenLearnedPhrases
         )
     }
 
@@ -612,7 +617,10 @@ fun ChatScreen(
             onMove = onMoveQuickPhrase,
             sessionPinnedPhrases = sessionPinnedPhrases,
             onAddSessionPhrase = onAddSessionQuickPhrase,
-            onRemoveSessionPhrase = onRemoveSessionQuickPhrase
+            onRemoveSessionPhrase = onRemoveSessionQuickPhrase,
+            onMoveSessionPhrase = onMoveSessionQuickPhrase,
+            learnedPhrases = resolvedQuickPhrases.filter { it.source == QuickPhraseSource.AUTO_LEARNED }.map { it.text },
+            onHideLearnedPhrase = onHideLearnedPhrase
         )
     }
 

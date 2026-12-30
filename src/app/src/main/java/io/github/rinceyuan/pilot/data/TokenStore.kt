@@ -188,6 +188,12 @@ class TokenStore internal constructor(
         prefs.edit { putString("custom_quick_phrases", cleaned.joinToString("\n")) }
     }
 
+    /** Phrases (lowercase) the user removed from the learned ones: never suggested again. */
+    var hiddenLearnedPhrases: Set<String>
+        get() = prefs.getString("hidden_learned_phrases_v1", null)
+            ?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+        set(value) = prefs.edit { putString("hidden_learned_phrases_v1", value.take(200).joinToString("\n")) }
+
     fun resetQuickPhrases(): List<String> {
         prefs.edit { remove("custom_quick_phrases") }
         return DEFAULT_QUICK_PHRASES

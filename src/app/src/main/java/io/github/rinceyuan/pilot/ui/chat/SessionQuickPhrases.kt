@@ -34,18 +34,21 @@ internal object SessionQuickPhrases {
         return true
     }
 
+    /** At most this many phrases are learned from a session's own history. */
+    internal const val MAX_LEARNED = 2
+
     /**
-     * Extracts high-signal short prompts automatically from a session's user turns:
-     * - Repeated prompts (count >= 2) are promoted first, sorted by (count desc, recency desc).
-     * - If fewer than 3 repeated prompts exist, supplements with up to [maxRecentFallback] most recent
-     *   clean short prompts from this session.
+     * Extracts high-signal short prompts automatically from a session's user turns, at most [max]:
+     * repeated prompts (count >= 2) first, sorted by (count desc, recency desc), then the most recent
+     * single-use clean short prompts. Prompts in [exclude] (lowercase: removed by the user, or already
+     * pinned / global) are skipped.
      */
     internal fun extractAutoLearnedPhrases(
         turns: List<ChatTurn>,
-        maxRepeated: Int = 4,
-        maxRecentFallback: Int = 2
+        max: Int = MAX_LEARNED,
+        exclude: Set<String> = emptySet()
     ): List<String> {
-        if (turns.isEmpty()) return emptyList()
+        if (turns.isEmpty() || max <= 0) return emptyList()
         data class Stats(val display: String, var count: Int, var lastIndex: Int)
         val statsByNorm = LinkedHashMap<String, Stats>()
 
@@ -53,6 +56,7 @@ internal object SessionQuickPhrases {
             val trimmed = turn.userText.trim()
             if (!isCleanShortQuickPhrase(trimmed)) return@forEachIndexed
             val norm = trimmed.lowercase()
+            if (norm in exclude) return@forEachIndexed
             val existing = statsByNorm[norm]
             if (existing != null) {
                 existing.count += 1
@@ -66,27 +70,18 @@ internal object SessionQuickPhrases {
         val repeated = statsByNorm.values
             .filter { it.count >= 2 }
             .sortedWith(compareByDescending<Stats> { it.count }.thenByDescending { it.lastIndex })
-            .take(maxRepeated)
-            .map { it.display }
-
-        val out = ArrayList<String>(repeated)
-        if (out.size < 3 && maxRecentFallback > 0) {
-            val repeatedNorms = repeated.mapTo(HashSet()) { it.lowercase() }
-            val recentSingle = statsByNorm.values
-                .filter { it.count == 1 && it.display.lowercase() !in repeatedNorms }
-                .sortedByDescending { it.lastIndex }
-                .take(maxRecentFallback)
-                .map { it.display }
-            out.addAll(recentSingle)
-        }
-        return out
+        val recentSingle = statsByNorm.values
+            .filter { it.count == 1 }
+            .sortedByDescending { it.lastIndex }
+        return (repeated + recentSingle).take(max).map { it.display }
     }
 
     /**
-     * Composes the per-session quick-reply bar from 3 priority layers:
-     * 1. Per-session pinned phrases
-     * 2. Auto-learned phrases from this session's turns + lightweight context hints
-     * 3. Global fallback phrases
+     * Composes the per-session quick-reply bar, the phrases the user chose first and in their order:
+     * 1. Per-session pinned phrases (and 确认执行 while a plan waits)
+     * 2. Global phrases
+     * 3. At most [SessionQuickPhrases.MAX_LEARNED] phrases learned from this session, minus [hiddenLearned]
+     * 4. Lightweight context hints
      */
     internal fun resolve(
         turns: List<ChatTurn>,
@@ -94,7 +89,8 @@ internal object SessionQuickPhrases {
         sessionPinnedPhrases: List<String> = emptyList(),
         hasChangesets: Boolean = false,
         hasPendingPlan: Boolean = false,
-        maxCount: Int = 8
+        hiddenLearned: Set<String> = emptySet(),
+        maxCount: Int = 14
     ): List<ResolvedQuickPhrase> {
         val result = ArrayList<ResolvedQuickPhrase>(maxCount)
         val seen = HashSet<String>()
@@ -108,23 +104,16 @@ internal object SessionQuickPhrases {
             }
         }
 
-        // Layer 1: Per-session pinned phrases
         sessionPinnedPhrases.forEach { addIfNew(it, QuickPhraseSource.SESSION_PINNED) }
-
-        // Layer 2a: Auto-learned frequent / recent short prompts from this session
-        extractAutoLearnedPhrases(turns).forEach { addIfNew(it, QuickPhraseSource.AUTO_LEARNED) }
-
-        // Layer 2b: Lightweight context-aware hints (zero LLM calls)
-        if (hasPendingPlan) {
-            addIfNew("确认执行", QuickPhraseSource.CONTEXT_HINT)
-        }
+        if (hasPendingPlan) addIfNew("确认执行", QuickPhraseSource.CONTEXT_HINT)
+        globalPhrases.forEach { addIfNew(it, QuickPhraseSource.GLOBAL) }
+        // Learned ones never repeat a chosen phrase, so they always get their slots.
+        val chosen = (sessionPinnedPhrases + globalPhrases).mapTo(HashSet()) { it.trim().lowercase() }
+        extractAutoLearnedPhrases(turns, exclude = hiddenLearned + chosen).forEach { addIfNew(it, QuickPhraseSource.AUTO_LEARNED) }
         if (hasChangesets) {
             addIfNew("跑下测试", QuickPhraseSource.CONTEXT_HINT)
             addIfNew("看下 diff", QuickPhraseSource.CONTEXT_HINT)
         }
-
-        // Layer 3: Global fallback phrases
-        globalPhrases.forEach { addIfNew(it, QuickPhraseSource.GLOBAL) }
 
         return result
     }

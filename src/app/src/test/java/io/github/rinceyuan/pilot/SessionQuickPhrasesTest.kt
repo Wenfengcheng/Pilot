@@ -26,7 +26,7 @@ class SessionQuickPhrasesTest {
     }
 
     @Test
-    fun resolve_promotesPinnedThenRepeatedAutoLearnedThenContextThenGlobal() {
+    fun resolve_putsChosenPhrasesFirstThenAtMostTwoLearnedThenHints() {
         val turns = listOf(
             turn("1", "查下最新 Teams 消息"),
             turn("2", "什么情况"),
@@ -34,37 +34,32 @@ class SessionQuickPhrasesTest {
             turn("4", "什么情况"),
             turn("5", "查下最新 Teams 消息"),
             turn("6", "什么情况"),
-            turn("7", "帮我汇总未读邮件")
+            turn("7", "帮我汇总未读邮件"),
+            turn("8", "继续")
         )
 
         val resolved = SessionQuickPhrases.resolve(
             turns = turns,
-            globalPhrases = listOf("确认", "暂停", "继续", "排查下有没有bug"),
+            globalPhrases = listOf("确认", "暂停", "继续"),
             sessionPinnedPhrases = listOf("看下发布状态"),
-            hasChangesets = true,
-            maxCount = 8
+            hasChangesets = true
         )
 
-        assertEquals("看下发布状态", resolved[0].text)
+        assertEquals(
+            listOf("看下发布状态", "确认", "暂停", "继续", "什么情况", "查下最新 Teams 消息", "跑下测试", "看下 diff"),
+            resolved.map { it.text }
+        )
         assertEquals(QuickPhraseSource.SESSION_PINNED, resolved[0].source)
+        assertEquals(QuickPhraseSource.GLOBAL, resolved[1].source)
+        assertEquals(QuickPhraseSource.AUTO_LEARNED, resolved[4].source)
+        assertEquals(QuickPhraseSource.CONTEXT_HINT, resolved[6].source)
+    }
 
-        // "什么情况" (count=3) ranked ahead of "查下最新 Teams 消息" (count=2)
-        assertEquals("什么情况", resolved[1].text)
-        assertEquals(QuickPhraseSource.AUTO_LEARNED, resolved[1].source)
-        assertEquals("查下最新 Teams 消息", resolved[2].text)
-        assertEquals(QuickPhraseSource.AUTO_LEARNED, resolved[2].source)
-
-        // Recent single-use clean short prompt supplements when < 3 repeated prompts
-        assertEquals("帮我汇总未读邮件", resolved[3].text)
-        assertEquals(QuickPhraseSource.AUTO_LEARNED, resolved[3].source)
-
-        // Context hints when hasChangesets = true
-        assertTrue(resolved.any { it.text == "跑下测试" && it.source == QuickPhraseSource.CONTEXT_HINT })
-        assertTrue(resolved.any { it.text == "看下 diff" && it.source == QuickPhraseSource.CONTEXT_HINT })
-
-        // Global fallback fills remaining slots up to maxCount = 8
-        assertEquals(8, resolved.size)
-        assertTrue(resolved.any { it.text == "确认" && it.source == QuickPhraseSource.GLOBAL })
+    @Test
+    fun resolve_skipsLearnedPhrasesTheUserRemoved() {
+        val turns = listOf(turn("1", "再看下"), turn("2", "adb看看"), turn("3", "再看下"), turn("4", "下载到NAS"))
+        val resolved = SessionQuickPhrases.resolve(turns = turns, globalPhrases = emptyList(), hiddenLearned = setOf("再看下"))
+        assertEquals(listOf("下载到NAS", "adb看看"), resolved.map { it.text })
     }
 
     @Test
