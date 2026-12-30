@@ -429,6 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Hosts of the latest opened sessions, newest first: prewarmed after the pinned ones. */
     private val recentlyOpenedHostIds = ArrayDeque<String>()
     private val recentlyOpenedSessions = io.github.rinceyuan.pilot.network.RecentlyOpenedSessions()
+    private val bandAlertCoalescer = io.github.rinceyuan.pilot.wear.BandAlertCoalescer()
     private val wearBridge = io.github.rinceyuan.pilot.wear.WearBridge(
         context = application,
         scope = viewModelScope,
@@ -4928,9 +4929,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CopilotIslandService.bandAlertSink = if (tokenStore.wearBridgeEnabled && tokenStore.wearNotifyEnabled) {
             // While Pilot's band app is open it buzzes for these itself (sendWearAlerts): no second notification.
             { title, body ->
-                if (!wearBridge.bandActive(WEAR_APP_OPEN_MS)) viewModelScope.launch {
-                    val result = wearBridge.notify(title, body)
-                    diagnosticsLog.record("Wear", "notify \"${title.take(30)}\" -> ${result.exceptionOrNull()?.message ?: "ok"}")
+                if (!wearBridge.bandActive(WEAR_APP_OPEN_MS)) {
+                    when (bandAlertCoalescer.offer(title, body, System.currentTimeMillis())) {
+                        io.github.rinceyuan.pilot.wear.BandAlertCoalescer.Offer.DUPLICATE ->
+                            diagnosticsLog.record("Wear", "notify \"${title.take(30)}\" skipped: sent already")
+                        io.github.rinceyuan.pilot.wear.BandAlertCoalescer.Offer.QUEUED -> Unit
+                        io.github.rinceyuan.pilot.wear.BandAlertCoalescer.Offer.QUEUED_FIRST -> viewModelScope.launch {
+                            delay(BAND_ALERT_BATCH_MS)
+                            val (t, b) = bandAlertCoalescer.drain() ?: return@launch
+                            val result = wearBridge.notify(t, b)
+                            diagnosticsLog.record("Wear", "notify \"${t.take(30)}\" -> ${result.exceptionOrNull()?.message ?: "ok"}")
+                        }
+                    }
                 }
             }
         } else null
@@ -6194,6 +6204,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREWARM_AFTER_BACK_MS = 10_000L
         /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
         private const val WEAR_PUSH_INTERVAL_MS = 1_500L
+        /** Band alerts arriving within this long of the first are sent as one. */
+        private const val BAND_ALERT_BATCH_MS = 1_500L
         private const val WEAR_LAST_LINE_REREAD_MS = 60_000L
         private const val ALERT_DETAIL_DEDUP_MS = 30_000L
         private const val ALERT_DETAIL_SETTLE_MS = 3_000L
