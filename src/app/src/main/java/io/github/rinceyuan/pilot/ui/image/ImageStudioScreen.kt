@@ -71,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -156,6 +158,7 @@ fun ImageStudioScreen(
     var selectedPreset by remember { mutableStateOf<ImageStylePreset?>(null) }
     var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
     var showSessionsSheet by remember { mutableStateOf(false) }
+    val promptFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -501,7 +504,9 @@ fun ImageStudioScreen(
                                 focusedTextColor = GhColors.TextPrimary,
                                 unfocusedTextColor = GhColors.TextPrimary
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(promptFocusRequester)
                         )
                         Spacer(Modifier.width(8.dp))
                         IconButton(
@@ -577,7 +582,10 @@ fun ImageStudioScreen(
                         activeChatTitle = activeChatTitle,
                         onPreview = { bytes -> previewBytes = bytes },
                         onSave = onSaveToGallery,
-                        onContinueEdit = { onSelectTurnAsReference(turn) },
+                        onContinueEdit = {
+                            onSelectTurnAsReference(turn)
+                            runCatching { promptFocusRequester.requestFocus() }
+                        },
                         onAttachToChat = onAttachToActiveChat
                     )
                 }

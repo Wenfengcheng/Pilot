@@ -4328,15 +4328,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun detectImageMime(bytes: ByteArray): String =
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) "image/jpeg" else "image/png"
+
     fun selectStudioTurnAsReference(turn: io.github.rinceyuan.pilot.ui.image.ImageStudioTurn) {
         val bytes = turn.resultBytes ?: return
+        val mime = detectImageMime(bytes)
         updateStudioActiveSession { s ->
             s.copy(
                 referenceBytes = bytes,
-                referenceMimeType = "image/png",
+                referenceMimeType = mime,
                 referenceLabel = turn.prompt.take(18)
             )
         }
+        _uiState.update { it.copy(toastMessage = "已设为改图参考图，请在下方输入修改要求或选风格") }
     }
 
     fun clearStudioReference() {
@@ -4434,6 +4439,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             updatedAtMs = System.currentTimeMillis(),
                             turns = updatedTurns,
                             referenceBytes = if (outBytes != null && isEdit) outBytes else sess.referenceBytes,
+                            referenceMimeType = if (outBytes != null && isEdit) detectImageMime(outBytes) else sess.referenceMimeType,
                             referenceLabel = if (outBytes != null && isEdit) displayPrompt.take(18) else sess.referenceLabel
                         )
                     }
