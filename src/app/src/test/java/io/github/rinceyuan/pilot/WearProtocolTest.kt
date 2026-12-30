@@ -116,4 +116,15 @@ class WearProtocolTest {
         assertEquals("已推送。", WearProtocol.lastSentence("修好了列表。测试通过！已推送。"))
         assertEquals("ok", WearProtocol.lastSentence("ok"))
     }
+
+    @Test
+    fun recentSteps_marksTheLastToolsAndSaysWhenItIsReplying() {
+        fun tool(id: String, status: io.github.rinceyuan.pilot.data.ToolCallStatus) =
+            ChatPart.ToolCall(id = id, toolName = "edit", displayName = "edit", input = """{"path":"$id.kt"}""", status = status)
+        val done = io.github.rinceyuan.pilot.data.ToolCallStatus.COMPLETED
+        val running = ChatTurn(id = "t", parts = listOf(tool("a", done), tool("b", done), tool("c", io.github.rinceyuan.pilot.data.ToolCallStatus.RUNNING)))
+        assertEquals(listOf("√ edit：a.kt", "√ edit：b.kt", "→ edit：c.kt"), WearProtocol.recentSteps(running))
+        val replying = ChatTurn(id = "t", parts = listOf(tool("a", done), tool("b", io.github.rinceyuan.pilot.data.ToolCallStatus.FAILED), ChatPart.Markdown("m", "好")))
+        assertEquals(listOf("√ edit：a.kt", "× edit：b.kt", "→ 正在回复"), WearProtocol.recentSteps(replying))
+    }
 }

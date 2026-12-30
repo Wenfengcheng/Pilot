@@ -115,6 +115,11 @@ class WearBridge(
         _state.update { it.copy(lastHeardAtMs = System.currentTimeMillis()) }
     }
 
+    /** The band app said it is closing. */
+    fun markGone() {
+        _state.update { it.copy(lastHeardAtMs = 0L) }
+    }
+
     /** The band app was heard from recently, i.e. it is probably open and worth pushing updates to. */
     fun bandActive(withinMs: Long = BAND_ACTIVE_MS): Boolean =
         System.currentTimeMillis() - _state.value.lastHeardAtMs < withinMs

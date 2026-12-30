@@ -4244,10 +4244,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // a streaming reply changes the state many times a second and identical payloads are not resent.
                 var pending: Job? = null
                 combine(_uiState, liveState) { _, _ -> Unit }.collect {
+                    if (!wearBridge.bandActive()) wearAlertSeen = null
                     if (pending?.isActive == true || !wearBridge.bandActive()) return@collect
                     pending = launch {
                         delay(WEAR_PUSH_INTERVAL_MS)
-                        if (wearBridge.bandActive()) pushWearUpdate()
+                        if (wearBridge.bandActive()) {
+                            sendWearAlerts()
+                            pushWearUpdate()
+                        }
                     }
                 }
             }
@@ -4260,7 +4264,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun applyBandAlertSink() {
         CopilotIslandService.bandAlertSink = if (tokenStore.wearBridgeEnabled && tokenStore.wearNotifyEnabled) {
-            { title, body -> viewModelScope.launch { wearBridge.notify(title, body) } }
+            // While Pilot's band app is open it buzzes for these itself (sendWearAlerts): no second notification.
+            { title, body ->
+                if (!wearBridge.bandActive(WEAR_APP_OPEN_MS)) viewModelScope.launch { wearBridge.notify(title, body) }
+            }
         } else null
     }
 
@@ -4356,6 +4363,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else null
     }
 
+    /** Each session's attention when the open band app was last told about it; null = not known yet (re-seed). */
+    private var wearAlertSeen: Map<String, SessionAttention>? = null
+
+    /**
+     * Tells the open band app when another session finishes or starts waiting for you (it buzzes and shows a toast),
+     * for changes since it opened only. The session shown on the band buzzes from its own detail updates.
+     */
+    private suspend fun sendWearAlerts() {
+        val st = _uiState.value
+        val now = st.attentionSessions
+        val seen = wearAlertSeen
+        wearAlertSeen = now
+        if (seen == null) return
+        val changed = now.filter { (sid, att) -> seen[sid] != att && sid != bandViewingSid }
+        // A burst (e.g. after reconnecting) gives one buzz for the most urgent change, not one per session.
+        val (sid, att) = changed.entries.minByOrNull { if (it.value == SessionAttention.NEEDS_ATTENTION) 0 else 1 } ?: return
+        val session = st.sessions.firstOrNull { it.id == sid } ?: return
+        val kind = if (att == SessionAttention.NEEDS_ATTENTION) io.github.rinceyuan.pilot.wear.WearProtocol.ALERT_WAIT
+        else io.github.rinceyuan.pilot.wear.WearProtocol.ALERT_DONE
+        diagnosticsLog.record("Wear", "alert $kind ${sid.take(8)}")
+        wearBridge.send(io.github.rinceyuan.pilot.wear.WearProtocol.alertMessage(sid, session.displayTitle, kind))
+    }
+
+    /** Another session waiting for an answer or approval (the band's 下一个待办), pinned ones first. */
+    private fun wearNextPending(exceptSid: String): SessionSummary? {
+        val st = _uiState.value
+        return st.sessions
+            .filter { it.id != exceptSid && st.attentionSessions[it.id] == SessionAttention.NEEDS_ATTENTION && it.isLiveCapable }
+            .sortedByDescending { st.isPinned(it) }
+            .firstOrNull()
+    }
+
     /** Same 待办 / 未读 as the session list on the phone (the band shows them in the same colours). */
     private fun wearAttention(session: SessionSummary): String? =
         when (_uiState.value.attentionSessions[session.id]) {
@@ -4446,6 +4485,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val turns = wearTurns(session)
         val reply = io.github.rinceyuan.pilot.wear.WearProtocol.lastReplyText(turns)
         val runningTurn = wearRunningTurn(session)
+        val next = wearNextPending(sid)
         val defaultPhrases = listOf("继续") + _uiState.value.quickPhrases.filter { it != "继续" && it != "暂停" }
         val input = if (current) wearPendingInput() else null
         val q = input?.questions?.singleOrNull()
@@ -4485,6 +4525,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 io.github.rinceyuan.pilot.wear.WearProtocol.toolDetail(it)
             } else null,
             step = runningTurn?.let { io.github.rinceyuan.pilot.wear.WearProtocol.currentStep(it) },
+            steps = runningTurn?.let { io.github.rinceyuan.pilot.wear.WearProtocol.recentSteps(it) }.orEmpty(),
+            nextSid = next?.id,
+            nextTitle = next?.displayTitle,
             runningSeconds = runningTurn?.startedAt?.let { io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(it) }
                 ?.let { wearElapsedSeconds(System.currentTimeMillis() - it.toEpochMilli()) },
             phrases = choices ?: defaultPhrases,
@@ -4545,8 +4588,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (msg) {
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Ping,
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Debug -> Unit
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Bye -> {
+                    wearBridge.markGone()
+                    wearAlertSeen = null
+                }
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Hello -> {
                     lastWearHelloAtMs = System.currentTimeMillis()
+                    wearAlertSeen = null
                     msg.version?.takeIf { it != tokenStore.wearBandAppVersion }?.let { v ->
                         tokenStore.wearBandAppVersion = v
                         _uiState.update { it.copy(bandAppVersion = v) }
@@ -5405,6 +5453,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
         private const val WEAR_PUSH_INTERVAL_MS = 1_500L
         private const val WEAR_LAST_LINE_REREAD_MS = 60_000L
+        /** The band app pings every 2 minutes while it is open. */
+        private const val WEAR_APP_OPEN_MS = 150_000L
         /** After launching the band app: push the list every interval, at most this often, until it says hello. */
         private const val WEAR_LAUNCH_PUSH_INTERVAL_MS = 3_000L
         private const val WEAR_LAUNCH_PUSH_TRIES = 20

@@ -26,7 +26,7 @@
         <text class="meta" style="color: {{ metaColor }}">{{ meta }}</text>
       </list-item>
       <list-item type="stline" class="lineitem" for="{{ stepLines }}">
-        <text class="stline">{{ $item }}</text>
+        <text class="stline" style="color: {{ $item.c }}">{{ $item.t }}</text>
       </list-item>
       <list-item type="sline" class="lineitem" for="{{ snippetLines }}">
         <text class="sline">{{ $item }}</text>
@@ -52,6 +52,9 @@
       </list-item>
       <list-item type="phrase" class="btn-item" for="{{ actionPhrases }}">
         <input type="button" class="dbtn wide phrase" style="opacity: {{ busy ? 0.5 : 1 }}" value="{{ $item }}" @click="sendText($item)" />
+      </list-item>
+      <list-item type="next" class="btn-item" if="{{ nextLabel }}">
+        <input type="button" class="dbtn wide next" value="{{ nextLabel }}" @click="openNext" />
       </list-item>
       <list-item type="stop" class="btn-item" if="{{ showStop }}">
         <input type="button" class="dbtn wide stop" style="opacity: {{ busy ? 0.5 : 1 }}" value="停止" @click="stop" />
@@ -90,6 +93,7 @@ const ATTN_LABEL = { approval: '待批准', input: '待办', done: '未读' }
 const ATTN_COLOR = { approval: '#d29922', input: '#d29922', done: '#a371f7' }
 // Pilot keeps pushing updates only while it heard from the band within a few minutes.
 const HEARTBEAT_MS = 120000
+const TICK_MS = 30000
 // The band drops what the app sends before its link is really up (seconds after launch; up to a minute right after
 // Mi Fitness reconnected). So hello repeats quickly at first, then every SLOW_WAIT_MS (already showing 未连接)
 // until the phone answers with a list; any message from the phone also proves the link and triggers a hello.
@@ -157,7 +161,7 @@ function toRow(item) {
 
 // Second line of a session: what a running one is doing, else its state, age and the last sentence of its reply.
 function describe(item) {
-  if (item.run && item.step && !item.attn) return '▶ ' + item.step
+  if (item.run && item.step && !item.attn) return '→ ' + item.step
   const parts = []
   if (item.pin) parts.push('置顶')
   const state = item.attn ? ATTN_LABEL[item.attn] || '' : item.off ? '离线' : item.run ? '运行中' : ''
@@ -168,6 +172,12 @@ function describe(item) {
   if (item.last) parts.push(item.last)
   else if (item.host) parts.push(item.host)
   return parts.join(' · ')
+}
+
+// The running turn's last steps: done ones gray, the current one green.
+function stepRows(msg) {
+  const steps = msg.steps && msg.steps.length ? msg.steps : msg.step ? ['→ ' + msg.step] : []
+  return steps.map((s) => ({ t: wrap(s, LINE_UNITS, 1, false)[0] || s, c: s.indexOf('→') === 0 ? '#3fb950' : s.indexOf('×') === 0 ? '#f85149' : '#8b949e' }))
 }
 
 function duration(sec) {
@@ -201,6 +211,10 @@ export default {
     blockedLines: [],
     stepLines: [],
     toolLines: [],
+    // Another session waiting for you (下一个待办).
+    nextSid: '',
+    nextTitle: '',
+    nextLabel: '',
     showApproval: false,
     showStop: false,
     actionPhrases: [],
@@ -234,7 +248,11 @@ export default {
         scrollTimer: null,
         // The open session's last state, to buzz when its turn ends or starts waiting for you.
         prevRun: null,
-        prevWait: null
+        prevWait: null,
+        // The open session's last detail and when it came, to keep its running time going between updates.
+        detail: null,
+        detailAt: 0,
+        tick: null
       })
     )
   },
@@ -263,8 +281,13 @@ export default {
   },
   onDestroy() {
     const rt = this.rt()
+    // Best effort: lets the phone go back to band notifications at once instead of after the heartbeat window.
+    try {
+      send({ t: 'bye', v: 1 })
+    } catch (e) {}
     if (rt.heartbeat) clearInterval(rt.heartbeat)
     rt.heartbeat = null
+    this.clearTick()
     this.clearWait()
     this.clearOpen()
     this.clearReplyTimer()
@@ -297,6 +320,8 @@ export default {
     } else if (msg.t === 'session') {
       if (msg.sid === this.sid) this.showDetail(msg)
       else if (!this.sid && !this.connected) send({ t: 'hello', v: 1, ver: VERSION })
+    } else if (msg.t === 'alert') {
+      if (msg.sid !== this.sid) this.showAlert(msg)
     } else if (msg.t === 'result') {
       if (msg.rid && msg.rid === this.pendingRid) this.showResult(msg)
     } else if (msg.t === 'page') {
@@ -387,6 +412,11 @@ export default {
     this.blockedLines = []
     this.stepLines = []
     this.toolLines = []
+    this.nextSid = ''
+    this.nextTitle = ''
+    this.nextLabel = ''
+    this.clearTick()
+    this.rt().detail = null
     this.rt().prevRun = null
     this.rt().prevWait = null
     this.showApproval = false
@@ -421,6 +451,7 @@ export default {
   },
   closeDetail() {
     this.clearOpen()
+    this.clearTick()
     this.clearReplyTimer()
     this.sid = ''
     this.reading = false
@@ -461,7 +492,7 @@ export default {
     this.snippetLines = wrap(this.snippet, SNIPPET_UNITS, MAX_SNIPPET_LINES, true)
     this.questionLines = wrap(this.question, LINE_UNITS, 6, false)
     this.blockedLines = wrap(this.blocked, LINE_UNITS, 3, false)
-    this.stepLines = msg.run && msg.step && !msg.tool && !msg.q ? wrap('▶ ' + msg.step, LINE_UNITS, 2, false) : []
+    this.stepLines = msg.run && !msg.tool && !msg.q ? stepRows(msg) : []
     this.toolLines = msg.tool && msg.td ? wrap(msg.td, LINE_UNITS, 4, false) : []
     this.buzzOnChange(!!msg.live, !!msg.run, !!(msg.q || msg.tool))
     this.more = !!msg.more
@@ -470,6 +501,25 @@ export default {
     this.actionPhrases = this.blocked ? [] : phrases
     this.showApproval = !this.blocked && !!this.tool
     this.showStop = !this.blocked && !!msg.run
+    const next = !msg.q && !msg.tool && msg.next && msg.next.sid !== this.sid ? msg.next : null
+    this.nextSid = next ? next.sid : ''
+    this.nextTitle = next ? next.title || '' : ''
+    // A 296 px button at 26 px holds about 11 units: 4 for the prefix, the rest for the title.
+    this.nextLabel = next ? '下一个：' + (wrap(this.nextTitle, 6, 1, false)[0] || '会话') : ''
+    rt.detail = msg
+    rt.detailAt = Date.now()
+    this.renderMeta()
+    if (msg.run && msg.el !== undefined) {
+      if (!rt.tick) rt.tick = setInterval(() => this.renderMeta(), TICK_MS)
+    } else {
+      this.clearTick()
+    }
+  },
+  /** The detail's state line; a running turn's time keeps counting between the phone's updates. */
+  renderMeta() {
+    const rt = this.rt()
+    const msg = rt.detail
+    if (!msg || msg.sid !== this.sid) return
     const host = msg.host ? msg.host + ' · ' : ''
     if (msg.connecting) {
       this.meta = host + '连接中…'
@@ -481,12 +531,30 @@ export default {
       this.meta = host + '等待批准'
       this.metaColor = '#d29922'
     } else if (msg.run) {
-      this.meta = host + '运行中' + (msg.el !== undefined ? ' · ' + duration(msg.el) : '')
+      const el = msg.el !== undefined ? msg.el + Math.floor((Date.now() - rt.detailAt) / 1000) : undefined
+      this.meta = host + '运行中' + (el !== undefined ? ' · ' + duration(el) : '')
       this.metaColor = '#3fb950'
     } else {
       this.meta = host + (msg.live ? '空闲' : '未连接')
       this.metaColor = msg.live ? '#58a6ff' : '#8b949e'
     }
+  },
+  clearTick() {
+    const rt = this.rt()
+    if (rt.tick) clearInterval(rt.tick)
+    rt.tick = null
+  },
+  openNext() {
+    if (!this.nextSid) return
+    this.open({ sid: this.nextSid, title: this.nextTitle })
+  },
+  /** Another session finished or needs you: buzz (long when it needs you) and say which. */
+  showAlert(msg) {
+    const wait = msg.kind === 'wait'
+    vibrator.vibrate({ mode: wait ? 'long' : 'short' })
+    prompt.showToast({ message: (wait ? '待处理：' : '已完成：') + (msg.title || '会话') })
+    // On the list the phone's next push updates the row; ask now so it does not wait for one.
+    if (!this.sid && this.connected) send({ t: 'list', v: 1 })
   },
   /** Short buzz when the open session's turn ends, long when it starts waiting for an answer or approval. */
   buzzOnChange(live, run, wait) {
@@ -856,6 +924,10 @@ export default {
 .stop {
   background-color: #30363d;
   border-color: #30363d;
+}
+.next {
+  background-color: #9e6a03;
+  border-color: #9e6a03;
 }
 .hint {
   width: 296px;

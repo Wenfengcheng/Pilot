@@ -37,6 +37,8 @@ object WearProtocol {
     const val ATTN_APPROVAL = "approval"
     const val ATTN_INPUT = "input"
     const val ATTN_DONE = "done"
+    const val ALERT_DONE = "done"
+    const val ALERT_WAIT = "wait"
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -49,6 +51,8 @@ object WearProtocol {
         data object ListRequest : Incoming
         /** The band app is still open (keeps updates coming); nothing else to do. */
         data object Ping : Incoming
+        /** The band app is closing: stop treating it as open. */
+        data object Bye : Incoming
         data class Open(val sid: String) : Incoming
         data class Send(val sid: String, val text: String, val rid: String) : Incoming
         data class Approve(val sid: String, val allow: Boolean, val rid: String) : Incoming
@@ -97,7 +101,12 @@ object WearProtocol {
         val approvalDetail: String? = null,
         /** The running turn's current step and how long it has run. */
         val step: String? = null,
-        val runningSeconds: Long? = null
+        val runningSeconds: Long? = null,
+        /** The running turn's last few steps, oldest first (see [recentSteps]). */
+        val steps: List<String> = emptyList(),
+        /** Another session waiting for an answer or approval, for the band's 下一个待办 button. */
+        val nextSid: String? = null,
+        val nextTitle: String? = null
     )
 
     /**
@@ -137,6 +146,7 @@ object WearProtocol {
                 if (sid.isEmpty()) null else Incoming.ReplyPage(sid, page.coerceAtLeast(0))
             }
             "dbg" -> Incoming.Debug(str("m").take(300))
+            "bye" -> Incoming.Bye
             else -> null
         }
     }
@@ -183,6 +193,20 @@ object WearProtocol {
         d.approvalDetail?.takeIf { it.isNotBlank() }?.let { put("td", clip(it, 160)) }
         d.step?.takeIf { it.isNotBlank() }?.let { put("step", clip(it, MAX_STEP_CHARS * 2)) }
         d.runningSeconds?.let { put("el", it) }
+        if (d.steps.isNotEmpty()) put("steps", buildJsonArray { d.steps.forEach { add(JsonPrimitive(clip(it, MAX_STEP_CHARS))) } })
+        if (d.nextSid != null) put("next", buildJsonObject {
+            put("sid", d.nextSid)
+            put("title", clip(d.nextTitle.orEmpty(), 12))
+        })
+    }
+
+    /** Another session finished ([ALERT_DONE]) or started waiting for you ([ALERT_WAIT]) while the band app is open. */
+    fun alertMessage(sid: String, title: String, kind: String): ByteArray = frame {
+        put("v", VERSION)
+        put("t", "alert")
+        put("sid", sid)
+        put("title", clip(title, 16))
+        put("kind", kind)
     }
 
     /** The full last reply as plain text, split into pages of [PAGE_CHARS]. */
@@ -274,11 +298,34 @@ object WearProtocol {
     /** What the running [turn] is doing: its latest running tool, else replying or thinking. */
     fun currentStep(turn: ChatTurn): String {
         val tool = turn.parts.filterIsInstance<ChatPart.ToolCall>().lastOrNull { it.status == ToolCallStatus.RUNNING }
-        if (tool != null) {
-            val name = tool.displayName.ifBlank { tool.toolName }
-            val what = toolDetail(tool)
-            return if (what.isBlank() || what == name) name else "$name：$what"
-        }
-        return if (turn.parts.lastOrNull() is ChatPart.Markdown) "正在回复" else "思考中"
+        return tool?.let(::stepText) ?: idleStep(turn)
     }
+
+    /**
+     * The running [turn]'s last [max] steps, oldest first, each marked √ done, × failed, ∥ waiting or → running
+     * (symbols the band's GB2312 font has).
+     * When no tool runs, the last line says it is replying or thinking.
+     */
+    fun recentSteps(turn: ChatTurn, max: Int = 3): List<String> {
+        val tools = turn.parts.filterIsInstance<ChatPart.ToolCall>().filterNot { AhpParser.isTaskCompleteTool(it) }
+        val lines = tools.takeLast(max).map { tool ->
+            val mark = when (tool.status) {
+                ToolCallStatus.RUNNING -> "→"
+                ToolCallStatus.COMPLETED -> "√"
+                ToolCallStatus.FAILED, ToolCallStatus.CANCELLED -> "×"
+                else -> "∥"
+            }
+            "$mark ${stepText(tool)}"
+        }
+        val busy = tools.any { it.status == ToolCallStatus.RUNNING || it.status.name.startsWith("PENDING") }
+        return if (busy) lines else (lines + "→ ${idleStep(turn)}").takeLast(max)
+    }
+
+    private fun stepText(tool: ChatPart.ToolCall): String {
+        val name = tool.displayName.ifBlank { tool.toolName }
+        val what = toolDetail(tool)
+        return if (what.isBlank() || what == name) name else "$name：$what"
+    }
+
+    private fun idleStep(turn: ChatTurn): String = if (turn.parts.lastOrNull() is ChatPart.Markdown) "正在回复" else "思考中"
 }
