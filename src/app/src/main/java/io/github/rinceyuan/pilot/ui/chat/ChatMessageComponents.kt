@@ -471,7 +471,7 @@ internal fun TurnItem(
                     text = metaText,
                     fontSize = 10.sp,
                     color = GhColors.TextSecondary.copy(alpha = 0.72f),
-                    modifier = Modifier.liftUp(2.dp).padding(start = 6.dp)
+                    modifier = Modifier.liftUp(4.dp).padding(start = 6.dp)
                 )
             }
         }
@@ -1037,7 +1037,7 @@ private fun AssistantMarkdownBubble(content: String) {
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().liftUp(2.dp),
+                modifier = Modifier.fillMaxWidth().liftUp(4.dp),
                 horizontalArrangement = Arrangement.End
             ) {
                 val bubbleHaptic = LocalHapticFeedback.current
