@@ -461,10 +461,7 @@ internal fun TurnItem(
             }
         }
         if (!turn.isActive && !canResumeTurn && turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {
-            val durLabel = turn.durationMs?.takeIf { it > 0L }?.let { ms ->
-                if (ms >= 60_000L) String.format(java.util.Locale.US, "%dm %ds", ms / 60_000L, (ms % 60_000L) / 1000L)
-                else String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
-            }
+            val durLabel = turn.durationMs?.takeIf { it > 0L }?.let(::formatDuration)
             val metaText = listOfNotNull(durLabel, turn.modelId?.takeIf { it.isNotBlank() }).joinToString(" · ")
             if (metaText.isNotBlank()) {
                 Text(
@@ -1637,6 +1634,20 @@ internal fun splitCodeFences(markdown: String): List<TextSegment> {
         }
     }
     return result
+}
+
+/** 8.0s · 42s · 1m · 5m 48s · 2h · 1h 15m */
+internal fun formatDuration(ms: Long): String {
+    val totalSec = ms.coerceAtLeast(0L) / 1000L
+    return when {
+        ms < 10_000L -> String.format(java.util.Locale.US, "%.1fs", (ms.coerceAtLeast(0L) / 100L) / 10.0)
+        totalSec < 60L -> "${totalSec}s"
+        totalSec < 3600L -> if (totalSec % 60L == 0L) "${totalSec / 60L}m" else "${totalSec / 60L}m ${totalSec % 60L}s"
+        else -> {
+            val minutes = (totalSec % 3600L) / 60L
+            if (minutes == 0L) "${totalSec / 3600L}h" else "${totalSec / 3600L}h ${minutes}m"
+        }
+    }
 }
 
 internal fun formatK(n: Long): String = when {

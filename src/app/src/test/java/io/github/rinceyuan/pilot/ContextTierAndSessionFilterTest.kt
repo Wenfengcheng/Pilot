@@ -13,6 +13,7 @@ import io.github.rinceyuan.pilot.network.mergeDeltaBypassTurns
 import io.github.rinceyuan.pilot.network.reduceAction
 import io.github.rinceyuan.pilot.network.resolveModelSelectionFromTurns
 import io.github.rinceyuan.pilot.network.stampMissingModel
+import io.github.rinceyuan.pilot.ui.chat.formatDuration
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.MainUiState
 import io.github.rinceyuan.pilot.ui.SessionFilter
@@ -574,6 +575,14 @@ class ContextTierAndSessionFilterTest {
             attentionSessions = mapOf("done" to SessionAttention.COMPLETED, "todo" to SessionAttention.NEEDS_ATTENTION)
         )
         assertEquals(listOf("p", "todo", "done", "x"), state.filteredSessions.map { it.id })
+    }
+
+    @Test
+    fun durationsUseTheCompactSpacedFormat() {
+        assertEquals(
+            listOf("8.0s", "9.9s", "42s", "1m", "5m 48s", "59m 59s", "1h", "1h 15m"),
+            listOf(8_000L, 9_960L, 42_700L, 60_400L, 348_000L, 3_599_000L, 3_600_000L, 4_512_000L).map(::formatDuration)
+        )
     }
 
     @Test

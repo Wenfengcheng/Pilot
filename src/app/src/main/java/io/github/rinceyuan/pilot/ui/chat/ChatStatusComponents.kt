@@ -1147,7 +1147,7 @@ internal fun ConnectionProgressCard(
     }
 
     val elapsedSec = elapsedMs / 1000.0
-    val elapsedText = String.format(java.util.Locale.US, "%.1fs", elapsedSec)
+    val elapsedText = formatDuration(elapsedMs)
     val steps = progress.steps
 
     Card(
