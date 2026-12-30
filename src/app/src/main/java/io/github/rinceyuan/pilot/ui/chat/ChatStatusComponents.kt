@@ -125,6 +125,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -725,6 +726,71 @@ internal fun QuickReplyBar(
                     contentDescription = "自定义快捷指令",
                     tint = GhColors.Primary,
                     modifier = Modifier.size(if (compact) 15.dp else 17.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Landscape: the quick phrases as a narrow column at the side of the chat (see ChatScreen). */
+@Composable
+internal fun QuickReplyColumn(
+    items: List<ResolvedQuickPhrase>,
+    canSend: Boolean,
+    onQuickSend: (String) -> Unit,
+    onManagePhrases: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chipShape = RoundedCornerShape(8.dp)
+    val textColor = if (canSend) GhColors.TextPrimary else GhColors.TextSecondary
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 5.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        items.forEach { item ->
+            val special = item.isSessionSpecific
+            Surface(
+                color = if (special) GhColors.Primary.copy(alpha = 0.08f) else GhColors.SurfaceVariant,
+                shape = chipShape,
+                border = BorderStroke(0.8.dp, if (special) GhColors.Primary.copy(alpha = 0.42f) else GhColors.Border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 32.dp)
+                    .clip(chipShape)
+                    .clickable { onQuickSend(item.text) }
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                    Text(
+                        text = item.text,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (special && canSend) GhColors.Primary else textColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+        Surface(
+            color = GhColors.Primary.copy(alpha = 0.12f),
+            shape = chipShape,
+            border = BorderStroke(0.8.dp, GhColors.Primary.copy(alpha = 0.4f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 30.dp)
+                .clip(chipShape)
+                .clickable(onClick = onManagePhrases)
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 5.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "自定义快捷指令",
+                    tint = GhColors.Primary,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

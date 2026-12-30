@@ -25,6 +25,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -765,6 +769,31 @@ fun ChatScreen(
             .firstOrNull()?.first
     }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Cloud tasks are read-only history but accept text follow-ups through the steer API.
+    val canSend = isLiveConnected || cloudSteerable
+    // While connecting one reply can be sent ahead; it goes out once connected (see MainViewModel.sendReply).
+    val canDeferSend = liveState.phase == ConnectionPhase.CONNECTING && !isNetworkOffline && deferredSendText == null
+    val canSubmit = canSend || canDeferSend
+    val canEditInput = liveState.phase != ConnectionPhase.READ_ONLY_HISTORY || cloudSteerable
+    val onQuickPhrase: (String) -> Unit = { phrase ->
+        if (phrase == "暂停" && canSend && hasActiveTurn) {
+            hapticCancelTurn()
+        } else if (canSubmit && !hasActiveTurn) {
+            if (!hapticSendReply(phrase, false)) {
+                onInputTextChange(if (inputText.isBlank()) phrase else "$inputText$phrase")
+            }
+        } else {
+            onInputTextChange(if (inputText.isBlank()) phrase else "$inputText $phrase")
+        }
+    }
+    // Landscape: the quick phrases sit in a column at the side of the chat, on the side away from a 3-button
+    // navigation bar (it moves to the left or right edge depending on which way the phone is turned).
+    val sideDensity = LocalDensity.current
+    val sideLayoutDir = LocalLayoutDirection.current
+    val navOnRight = WindowInsets.navigationBars.getRight(sideDensity, sideLayoutDir) > 0
+    val navOnLeft = WindowInsets.navigationBars.getLeft(sideDensity, sideLayoutDir) > 0
+    val quickSideOnLeft = navOnRight && !navOnLeft
+    val showQuickSide = isLandscape && canEditInput
     val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     val horizontalSafeInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
 
@@ -1010,25 +1039,8 @@ fun ChatScreen(
                         .imePadding()
                 ) {
                     HorizontalDivider(color = GhColors.Border)
-                    // Cloud tasks are read-only history but accept text follow-ups through the steer API.
-                    val canSend = isLiveConnected || cloudSteerable
-                    // While connecting one reply can be sent ahead; it goes out once connected (see MainViewModel.sendReply).
-                    val canDeferSend = liveState.phase == ConnectionPhase.CONNECTING && !isNetworkOffline && deferredSendText == null
-                    val canSubmit = canSend || canDeferSend
-                    val canEditInput = liveState.phase != ConnectionPhase.READ_ONLY_HISTORY || cloudSteerable
                     LaunchedEffect(hasActiveTurn) {
                         if (!hasActiveTurn) sendAsSteering = steerByDefault
-                    }
-                    val onQuickPhrase: (String) -> Unit = { phrase ->
-                        if (phrase == "暂停" && canSend && hasActiveTurn) {
-                            hapticCancelTurn()
-                        } else if (canSubmit && !hasActiveTurn) {
-                            if (!hapticSendReply(phrase, false)) {
-                                onInputTextChange(if (inputText.isBlank()) phrase else "$inputText$phrase")
-                            }
-                        } else {
-                            onInputTextChange(if (inputText.isBlank()) phrase else "$inputText $phrase")
-                        }
                     }
                     val inputPlaceholder = when {
                         isNetworkOffline && liveState.phase != ConnectionPhase.READ_ONLY_HISTORY ->
@@ -1263,16 +1275,8 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (canEditInput) {
-                                QuickReplyBar(
-                                    phrases = quickPhrases,
-                                    resolvedPhrases = resolvedQuickPhrases,
-                                    canSend = canSend,
-                                    onQuickSend = onQuickPhrase,
-                                    onManagePhrases = { showQuickPhrasesDialog = true },
-                                    inline = true
-                                )
+                                // The quick phrases are in the side column (showQuickSide).
                                 if (canSend && hasActiveTurn) {
-                                    Spacer(Modifier.width(4.dp))
                                     SteeringToggleChip(
                                         sendAsSteering = sendAsSteering,
                                         onToggle = { sendAsSteering = !sendAsSteering },
@@ -1585,10 +1589,18 @@ fun ChatScreen(
             }
         }
     ) { padding ->
+      Box(
+          modifier = Modifier
+              .fillMaxSize()
+              .padding(padding)
+      ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(
+                    start = if (showQuickSide && quickSideOnLeft) QUICK_SIDE_WIDTH else 0.dp,
+                    end = if (showQuickSide && !quickSideOnLeft) QUICK_SIDE_WIDTH else 0.dp
+                )
         ) {
             if (isLiveConnected && !isLandscape) {
                 LiveStatusStrip(
@@ -2260,6 +2272,27 @@ fun ChatScreen(
                 }
             }
         }
+        if (showQuickSide) {
+            Surface(
+                color = GhColors.Surface,
+                modifier = Modifier
+                    .align(if (quickSideOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(if (quickSideOnLeft) WindowInsetsSides.Left else WindowInsetsSides.Right)
+                    )
+                    .width(QUICK_SIDE_WIDTH)
+            ) {
+                QuickReplyColumn(
+                    items = resolvedQuickPhrases,
+                    canSend = canSend,
+                    onQuickSend = onQuickPhrase,
+                    onManagePhrases = { showQuickPhrasesDialog = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+      }
     }
 }
 
@@ -2336,3 +2369,5 @@ private fun BackToPreviousChip(title: String, onClick: () -> Unit) {
         )
     }
 }
+
+private val QUICK_SIDE_WIDTH = 92.dp
