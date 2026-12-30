@@ -613,18 +613,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** One small catch-up of a session at a time, for alert texts (they also run while the screen is off). */
     private val alertDetailMutex = kotlinx.coroutines.sync.Mutex()
 
+    /** When each alert text (session:attention) was last filled in; reconciles run on several threads. */
+    private val alertDetailStartedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     /**
      * Replaces the generic text of [alert] with what the session concluded or asks. The alert goes out at once;
      * the session's snapshot is usually older than the event, so it is caught up first (one incremental
      * reconnect, like a prewarm, also while the screen is off) and the alert is then updated silently.
      */
     private fun fillCrossHostAlertDetail(alert: PendingCrossHostAlert) {
+        // Two reconciles can both see the same transition as new (device: the same 已完成 filled twice, plus a prewarm,
+        // three catch-ups within 6 s); the alert itself is posted once anyway.
+        val key = "${alert.sessionId}:${alert.attention}"
+        val now = System.currentTimeMillis()
+        if (now - (alertDetailStartedAt[key] ?: 0L) < ALERT_DETAIL_DEDUP_MS) return
+        alertDetailStartedAt[key] = now
         viewModelScope.launch {
+            val live = liveState.value
+            val session0 = _uiState.value.sessions.firstOrNull { it.id == alert.sessionId } ?: return@launch
+            val isLive = isWearSessionCurrent(session0) && live.turns.isNotEmpty() && !ahpSuspendedForScreenOff
+            // The host still appends the turn's last events for a few seconds after the session turns idle (device: 20
+            // more actions 5 s later); a catch-up right away could miss the conclusion.
+            if (!isLive) delay(ALERT_DETAIL_SETTLE_MS)
             val st = _uiState.value
             val session = st.sessions.firstOrNull { it.id == alert.sessionId } ?: return@launch
-            val live = liveState.value
-            val turns = if (isWearSessionCurrent(session) && live.turns.isNotEmpty() && !ahpSuspendedForScreenOff) {
-                live.turns
+            val turns = if (isLive) {
+                liveState.value.turns
             } else {
                 if (st.isNetworkOffline || (st.pinnedPrewarmWifiOnly && !isUnmeteredNetwork())) return@launch
                 val token = tokenStore.token?.takeIf { it.isNotBlank() } ?: return@launch
@@ -633,6 +647,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val uri = session.ahpResourceUri?.takeIf { it.isNotBlank() } ?: return@launch
                 alertDetailMutex.withLock {
                     runCatching { ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) }.getOrNull()
+                        .also { if (it != null) pinnedPrewarmer.noteCaughtUp(session.id) }
                 }?.turns ?: return@launch
             }
             val detail = attentionDetail(turns, alert.attention) ?: return@launch
@@ -5650,6 +5665,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
         private const val WEAR_PUSH_INTERVAL_MS = 1_500L
         private const val WEAR_LAST_LINE_REREAD_MS = 60_000L
+        private const val ALERT_DETAIL_DEDUP_MS = 30_000L
+        private const val ALERT_DETAIL_SETTLE_MS = 3_000L
         /** Cards that get a last-sentence line (the list is newest first). */
         private const val SESSION_LAST_LINES_MAX = 40
         /** The band app pings every 2 minutes while it is open. */

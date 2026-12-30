@@ -321,6 +321,14 @@ internal class PinnedSessionPrewarmer(
         }
     }
 
+    /** [sessionId] was just caught up elsewhere (an alert text): start its cooldown and drop a queued prewarm. */
+    fun noteCaughtUp(sessionId: String) {
+        synchronized(lock) {
+            lastAttemptAtMs[sessionId] = nowMs()
+            queue.remove(sessionId)
+        }
+    }
+
     /** Immediately drops or aborts prewarming for [sessionId] when the user opens it. */
     fun cancelForSession(sessionId: String) {
         synchronized(lock) {
