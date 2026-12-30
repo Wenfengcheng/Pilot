@@ -263,7 +263,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
-    private val imageClient = io.github.rinceyuan.pilot.network.CopilotImageClient(imageHttp)
+    private val imageClient = io.github.rinceyuan.pilot.network.CopilotImageClient(
+        imageHttp,
+        onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) }
+    )
     private var imageStudioJob: Job? = null
     private val aiRefinedQuickPhraseMeta = mutableMapOf<String, Pair<Int, Long>>() // sessionKey -> (turnCount, timestampMs)
     private var aiQuickPhraseJob: Job? = null
@@ -4245,6 +4248,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             styleLabel = preset?.label,
             isEdit = isEdit,
             sizeLabel = aspect.label,
+            sourceImageBytes = refBytes,
+            sourceLabel = currentStudio.referenceLabel,
             isLoading = true
         )
         _uiState.update { st ->

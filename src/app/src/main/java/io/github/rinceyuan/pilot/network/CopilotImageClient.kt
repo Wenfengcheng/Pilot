@@ -38,7 +38,8 @@ enum class ImageAspectOption(val label: String, val apiSize: String) {
  */
 class CopilotImageClient(
     private val http: OkHttpClient,
-    private val json: Json = Json { ignoreUnknownKeys = true }
+    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val onDiagEvent: ((tag: String, message: String) -> Unit)? = null
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -47,6 +48,7 @@ class CopilotImageClient(
         prompt: String,
         size: String = ImageAspectOption.SQUARE.apiSize
     ): ByteArray = withContext(Dispatchers.IO) {
+        onDiagEvent?.invoke("ImageStudio", "generate start model=$MODEL_ID size=$size promptLen=${prompt.length}")
         val bodyJson = buildJsonObject {
             put("model", MODEL_ID)
             put("prompt", prompt)
@@ -61,7 +63,7 @@ class CopilotImageClient(
             .header("Editor-Version", "copilot-cli/1.0.129")
             .post(bodyJson.toRequestBody(jsonMediaType))
             .build()
-        executeImageRequest(req)
+        executeImageRequest(req, op = "generate")
     }
 
     suspend fun editImage(
@@ -71,6 +73,10 @@ class CopilotImageClient(
         sourceMimeType: String = "image/png",
         size: String = ImageAspectOption.SQUARE.apiSize
     ): ByteArray = withContext(Dispatchers.IO) {
+        onDiagEvent?.invoke(
+            "ImageStudio",
+            "edit start model=$MODEL_ID size=$size srcBytes=${sourceImageBytes.size} mime=$sourceMimeType promptLen=${prompt.length}"
+        )
         val ext = when {
             sourceMimeType.contains("jpeg", ignoreCase = true) || sourceMimeType.contains("jpg", ignoreCase = true) -> "jpg"
             sourceMimeType.contains("webp", ignoreCase = true) -> "webp"
@@ -95,23 +101,36 @@ class CopilotImageClient(
             .header("Editor-Version", "copilot-cli/1.0.129")
             .post(multipart)
             .build()
-        executeImageRequest(req)
+        executeImageRequest(req, op = "edit")
     }
 
-    private fun executeImageRequest(req: Request): ByteArray {
-        http.newCall(req).execute().use { resp ->
-            val raw = resp.body.string()
-            if (!resp.isSuccessful) {
-                val detail = extractErrorMessage(raw, json)
-                val friendly = when (resp.code) {
-                    401 -> "登录凭据已失效 (HTTP 401)，请重新登录"
-                    403 -> "当前账号无权调用 GPT Image 2.5 Flare (HTTP 403)"
-                    429 -> "生图请求过于频繁，请稍后再试 (HTTP 429)"
-                    else -> "生图失败 (HTTP ${resp.code})"
+    private fun executeImageRequest(req: Request, op: String): ByteArray {
+        val startedAt = System.currentTimeMillis()
+        try {
+            http.newCall(req).execute().use { resp ->
+                val elapsed = System.currentTimeMillis() - startedAt
+                val raw = resp.body.string()
+                if (!resp.isSuccessful) {
+                    val detail = extractErrorMessage(raw, json)
+                    onDiagEvent?.invoke("ImageStudio", "$op failed http=${resp.code} elapsed=${elapsed}ms detail=${detail.take(120)}")
+                    val friendly = when (resp.code) {
+                        401 -> "登录凭据已失效 (HTTP 401)，请重新登录"
+                        403 -> "当前账号无权调用 GPT Image 2.5 Flare (HTTP 403)"
+                        429 -> "生图请求过于频繁，请稍后再试 (HTTP 429)"
+                        else -> "生图失败 (HTTP ${resp.code})"
+                    }
+                    throw IllegalStateException(if (detail.isNotBlank()) "$friendly：$detail" else friendly)
                 }
-                throw IllegalStateException(if (detail.isNotBlank()) "$friendly：$detail" else friendly)
+                val bytes = parseImageResponseBytes(raw, json)
+                onDiagEvent?.invoke("ImageStudio", "$op ok http=${resp.code} outBytes=${bytes.size} elapsed=${elapsed}ms")
+                return bytes
             }
-            return parseImageResponseBytes(raw, json)
+        } catch (e: Exception) {
+            val elapsed = System.currentTimeMillis() - startedAt
+            if (e !is IllegalStateException) {
+                onDiagEvent?.invoke("ImageStudio", "$op error elapsed=${elapsed}ms ${e.javaClass.simpleName}: ${e.message?.take(120)}")
+            }
+            throw e
         }
     }
 

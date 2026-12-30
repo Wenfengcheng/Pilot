@@ -89,6 +89,8 @@ data class ImageStudioTurn(
     val styleLabel: String? = null,
     val isEdit: Boolean = false,
     val sizeLabel: String = ImageAspectOption.SQUARE.label,
+    val sourceImageBytes: ByteArray? = null,
+    val sourceLabel: String? = null,
     val resultBytes: ByteArray? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
@@ -316,9 +318,11 @@ fun ImageStudioScreen(
                             enabled = !state.isGenerating,
                             placeholder = {
                                 Text(
-                                    text = if (isEditMode) "描述想怎么改（或直接点上方风格芯片）…" else "描述你想生成的画面…",
+                                    text = if (isEditMode) "输入修改要求，或直接发送…" else "描述你想生成的画面…",
                                     fontSize = 13.sp,
-                                    color = GhColors.TextSecondary
+                                    color = GhColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             maxLines = 4,
@@ -501,6 +505,50 @@ private fun ImageStudioTurnCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = GhColors.TextPrimary
             )
+            turn.sourceImageBytes?.let { srcBytes ->
+                val srcThumb = remember(srcBytes) { decodeSampledThumbnail(srcBytes) }
+                if (srcThumb != null) {
+                    Surface(
+                        color = GhColors.Bg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.8.dp, GhColors.Border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onPreview(srcBytes) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                bitmap = srcThumb.asImageBitmap(),
+                                contentDescription = "参考原图",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "参考原图：${turn.sourceLabel ?: "已选图片"}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = GhColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "点击可查看大图对比",
+                                    fontSize = 10.sp,
+                                    color = GhColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             when {
                 turn.isLoading -> {
                     Row(
