@@ -52,7 +52,9 @@ import io.github.rinceyuan.pilot.service.PinnedSessionRefreshWorker
 import io.github.rinceyuan.pilot.service.selectPinnedSessions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -74,7 +76,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-enum class AppScreen { LOGIN, SESSIONS, CHAT }
+enum class AppScreen { LOGIN, SESSIONS, CHAT, IMAGE_STUDIO }
 
 /** [sessionKey] is the draft key of the chat it was typed in (session id). */
 data class DeferredSend(val sessionKey: String, val sessionUri: String?, val text: String, val steer: Boolean)
@@ -111,6 +113,8 @@ data class MainUiState(
     /** Learned quick phrases the user removed (lowercase). */
     val hiddenLearnedPhrases: Set<String> = emptySet(),
     val aiLearnedQuickPhrases: Map<String, List<String>> = emptyMap(),
+    val imageStudio: io.github.rinceyuan.pilot.ui.image.ImageStudioState = io.github.rinceyuan.pilot.ui.image.ImageStudioState(),
+    val imageStudioReturnScreen: AppScreen = AppScreen.SESSIONS,
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
     /** A reply sent while the chat was still connecting; it goes out as soon as the chat is connected. */
@@ -255,6 +259,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceAuth = GitHubDeviceAuth(restHttp)
     private val api = CmcApiClient(restHttp, onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) })
     private val quickPhraseAiRefiner = io.github.rinceyuan.pilot.network.QuickPhraseAiRefiner(restHttp)
+    private val imageHttp = restHttp.newBuilder()
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+    private val imageClient = io.github.rinceyuan.pilot.network.CopilotImageClient(
+        imageHttp,
+        onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) }
+    )
+    private val imageStudioStore = io.github.rinceyuan.pilot.data.ImageStudioStore(application)
+    private var imageStudioLoaded = false
+    private var imageStudioJob: Job? = null
     private val aiRefinedQuickPhraseMeta = mutableMapOf<String, Pair<Int, Long>>() // sessionKey -> (turnCount, timestampMs)
     private var aiQuickPhraseJob: Job? = null
     private val ahpClient = AhpSessionClient(wsHttp, api)
@@ -1651,6 +1666,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         networkChangeJob?.cancel()
         draftSyncJob?.cancel()
         completionJob?.cancel()
+        imageStudioJob?.cancel()
+        imageStudioLoaded = false
+        imageStudioStore.clearAll()
         directoryJob?.cancel()
         attachJob?.cancel()
         autoReconnectJob?.cancel()
@@ -4120,6 +4138,466 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun ensureStudioSession(st: io.github.rinceyuan.pilot.ui.image.ImageStudioState): Pair<io.github.rinceyuan.pilot.ui.image.ImageStudioState, io.github.rinceyuan.pilot.ui.image.ImageStudioSession> {
+        val existing = st.activeSession
+        if (existing != null) return st to existing
+        val created = io.github.rinceyuan.pilot.ui.image.ImageStudioSession(
+            id = java.util.UUID.randomUUID().toString(),
+            title = "新画板",
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val nextState = st.copy(sessions = listOf(created) + st.sessions, activeSessionId = created.id)
+        return nextState to created
+    }
+
+    private fun updateStudioActiveSession(
+        persist: Boolean = true,
+        transform: (io.github.rinceyuan.pilot.ui.image.ImageStudioSession) -> io.github.rinceyuan.pilot.ui.image.ImageStudioSession
+    ) {
+        var snapshotToSave: List<io.github.rinceyuan.pilot.ui.image.ImageStudioSession>? = null
+        _uiState.update { st ->
+            val (ensured, active) = ensureStudioSession(st.imageStudio)
+            val updated = transform(active).copy(updatedAtMs = System.currentTimeMillis())
+            val nextSessions = listOf(updated) + ensured.sessions.filterNot { it.id == updated.id }
+            snapshotToSave = nextSessions
+            st.copy(imageStudio = ensured.copy(sessions = nextSessions, activeSessionId = updated.id))
+        }
+        if (persist) {
+            snapshotToSave?.let { list ->
+                viewModelScope.launch(Dispatchers.IO) { imageStudioStore.saveAll(list) }
+            }
+        }
+    }
+
+    fun openImageStudio(sessionId: String? = null) {
+        _uiState.update { st ->
+            val ret = if (st.screen == AppScreen.CHAT) AppScreen.CHAT else AppScreen.SESSIONS
+            st.copy(
+                screen = AppScreen.IMAGE_STUDIO,
+                imageStudioReturnScreen = ret,
+                imageStudio = st.imageStudio.copy(
+                    activeSessionId = sessionId ?: st.imageStudio.activeSessionId,
+                    unreadCompletedSessionId = null,
+                    unreadCompletedLabel = null,
+                    unreadCompletedPreviewBytes = null
+                )
+            )
+        }
+        if (!imageStudioLoaded) {
+            imageStudioLoaded = true
+            viewModelScope.launch {
+                val loaded = withContext(Dispatchers.IO) { imageStudioStore.loadAll() }
+                _uiState.update { st ->
+                    if (st.imageStudio.sessions.isNotEmpty()) st
+                    else if (loaded.isNotEmpty()) {
+                        st.copy(
+                            imageStudio = st.imageStudio.copy(
+                                sessions = loaded,
+                                activeSessionId = sessionId?.takeIf { id -> loaded.any { it.id == id } } ?: loaded.first().id
+                            )
+                        )
+                    } else {
+                        val (ensured, _) = ensureStudioSession(st.imageStudio)
+                        st.copy(imageStudio = ensured)
+                    }
+                }
+            }
+        } else {
+            _uiState.update { st ->
+                val (ensured, _) = ensureStudioSession(st.imageStudio)
+                st.copy(imageStudio = ensured)
+            }
+        }
+    }
+
+    fun dismissImageStudioUnreadBanner() {
+        _uiState.update { st ->
+            st.copy(
+                imageStudio = st.imageStudio.copy(
+                    unreadCompletedSessionId = null,
+                    unreadCompletedLabel = null,
+                    unreadCompletedPreviewBytes = null
+                )
+            )
+        }
+    }
+
+    fun createNewImageStudioSession() {
+        if (_uiState.value.imageStudio.isGenerating) return
+        _uiState.update { st ->
+            // Drop any other untouched empty placeholder sessions so the list stays clean
+            val nonEmpty = st.imageStudio.sessions.filter { it.turns.isNotEmpty() || it.references.isNotEmpty() }
+            val fresh = io.github.rinceyuan.pilot.ui.image.ImageStudioSession(
+                id = java.util.UUID.randomUUID().toString(),
+                title = "新画板",
+                updatedAtMs = System.currentTimeMillis()
+            )
+            st.copy(
+                imageStudio = st.imageStudio.copy(
+                    sessions = listOf(fresh) + nonEmpty,
+                    activeSessionId = fresh.id
+                ),
+                toastMessage = "已新建空白生图画板"
+            )
+        }
+    }
+
+    fun selectImageStudioSession(sessionId: String) {
+        _uiState.update { st ->
+            if (st.imageStudio.sessions.none { it.id == sessionId }) st
+            else st.copy(imageStudio = st.imageStudio.copy(activeSessionId = sessionId))
+        }
+    }
+
+    fun deleteImageStudioSession(sessionId: String) {
+        var snapshotToSave: List<io.github.rinceyuan.pilot.ui.image.ImageStudioSession>? = null
+        _uiState.update { st ->
+            val remaining = st.imageStudio.sessions.filterNot { it.id == sessionId }
+            val nextActive = if (st.imageStudio.activeSessionId == sessionId) {
+                remaining.firstOrNull()?.id
+            } else {
+                st.imageStudio.activeSessionId
+            }
+            val nextStudio = if (remaining.isEmpty()) {
+                val fresh = io.github.rinceyuan.pilot.ui.image.ImageStudioSession(
+                    id = java.util.UUID.randomUUID().toString(),
+                    title = "新画板",
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                st.imageStudio.copy(sessions = listOf(fresh), activeSessionId = fresh.id)
+            } else {
+                st.imageStudio.copy(sessions = remaining, activeSessionId = nextActive)
+            }
+            snapshotToSave = nextStudio.sessions
+            st.copy(imageStudio = nextStudio)
+        }
+        snapshotToSave?.let { list ->
+            viewModelScope.launch(Dispatchers.IO) { imageStudioStore.saveAll(list) }
+        }
+    }
+
+    fun closeImageStudio() {
+        _uiState.update { st ->
+            val target = if (st.imageStudioReturnScreen == AppScreen.CHAT && st.activeSessionSummary != null) {
+                AppScreen.CHAT
+            } else {
+                AppScreen.SESSIONS
+            }
+            st.copy(screen = target)
+        }
+    }
+
+    fun setStudioReferenceFromUri(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = getApplication<Application>().contentResolver
+                    val raw = cr.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取所选图片")
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                        ?: error("图片解码失败")
+                    // Downscale to <= 1024px JPEG 88% so 4G upload stays ~150KB instead of multi-MB lossless PNG
+                    val maxEdge = 1024
+                    val scaled = if (bmp.width > maxEdge || bmp.height > maxEdge) {
+                        val scale = maxEdge.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
+                        android.graphics.Bitmap.createScaledBitmap(
+                            bmp,
+                            (bmp.width * scale).toInt().coerceAtLeast(1),
+                            (bmp.height * scale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else bmp
+                    val out = java.io.ByteArrayOutputStream()
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                    if (scaled !== bmp) scaled.recycle()
+                    bmp.recycle()
+                    out.toByteArray() to "image/jpeg"
+                }
+            }
+            loaded.onSuccess { (bytes, mime) ->
+                addStudioReferenceImage(bytes = bytes, label = "相册原图", mimeOverride = mime)
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = err.message ?: "读取参考图失败") }
+            }
+        }
+    }
+
+    private fun detectImageMime(bytes: ByteArray): String =
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) "image/jpeg" else "image/png"
+
+    fun addStudioReferenceImage(bytes: ByteArray, label: String, mimeOverride: String? = null) {
+        val currentRefs = _uiState.value.imageStudio.references
+        if (currentRefs.size >= 4) {
+            _uiState.update { it.copy(toastMessage = "最多同时添加 4 张参考图，请先点 × 移除不需要的图") }
+            return
+        }
+        // Avoid adding exact duplicate reference bytes twice
+        if (currentRefs.any { it.bytes.size == bytes.size && it.bytes.contentEquals(bytes) }) {
+            _uiState.update { it.copy(toastMessage = "该图片已在参考栏中，请在下方输入修改要求") }
+            return
+        }
+        val mime = mimeOverride ?: detectImageMime(bytes)
+        val ref = io.github.rinceyuan.pilot.ui.image.StudioReferenceImage(
+            bytes = bytes,
+            mimeType = mime,
+            label = label.ifBlank { "参考图" }
+        )
+        updateStudioActiveSession { s ->
+            s.copy(references = (s.references + ref).take(4))
+        }
+        val newCount = (_uiState.value.imageStudio.references.size).coerceAtLeast(1)
+        _uiState.update {
+            it.copy(toastMessage = "已加入参考栏（图$newCount），可在指令中用「图1」「图2」指定改法")
+        }
+    }
+
+    fun removeStudioReferenceImage(refId: String) {
+        updateStudioActiveSession { s ->
+            s.copy(references = s.references.filterNot { it.id == refId })
+        }
+    }
+
+    fun clearStudioReference() {
+        updateStudioActiveSession { s ->
+            s.copy(references = emptyList())
+        }
+    }
+
+    fun generateOrEditStudioImage(
+        userPrompt: String,
+        preset: io.github.rinceyuan.pilot.network.ImageStylePreset?,
+        aspect: io.github.rinceyuan.pilot.network.ImageAspectOption
+    ) {
+        val token = tokenStore.token?.takeIf { it.isNotBlank() }
+        if (token == null) {
+            _uiState.update { it.copy(toastMessage = "请先登录 GitHub 账号") }
+            return
+        }
+        val (ensuredState, activeSession) = ensureStudioSession(_uiState.value.imageStudio)
+        val targetSessionId = activeSession.id
+        val refs = activeSession.references
+        val isEdit = refs.isNotEmpty()
+        val effectivePrompt = io.github.rinceyuan.pilot.network.CopilotImageClient.buildEffectivePrompt(
+            userPrompt = userPrompt,
+            preset = preset,
+            isEdit = isEdit
+        )
+        if (effectivePrompt.isBlank()) return
+
+        val turnId = java.util.UUID.randomUUID().toString()
+        val displayPrompt = userPrompt.trim().ifEmpty { preset?.label ?: effectivePrompt }
+        val pendingTurn = io.github.rinceyuan.pilot.ui.image.ImageStudioTurn(
+            id = turnId,
+            prompt = displayPrompt,
+            styleLabel = preset?.label,
+            isEdit = isEdit,
+            sizeLabel = aspect.label,
+            sourceImages = refs,
+            isLoading = true
+        )
+        _uiState.update { st ->
+            val updatedActive = activeSession.copy(
+                title = if (activeSession.turns.isEmpty()) displayPrompt.take(16) else activeSession.title,
+                updatedAtMs = System.currentTimeMillis(),
+                turns = activeSession.turns + pendingTurn
+            )
+            val nextSessions = listOf(updatedActive) + ensuredState.sessions.filterNot { it.id == targetSessionId }
+            st.copy(
+                imageStudio = ensuredState.copy(
+                    sessions = nextSessions,
+                    activeSessionId = targetSessionId,
+                    isGenerating = true,
+                    generatingLabel = displayPrompt.take(16),
+                    unreadCompletedSessionId = null,
+                    unreadCompletedLabel = null,
+                    unreadCompletedPreviewBytes = null
+                )
+            )
+        }
+        imageStudioJob?.cancel()
+        imageStudioJob = viewModelScope.launch {
+            val result = runCatching {
+                if (refs.isNotEmpty()) {
+                    imageClient.editImages(
+                        token = token,
+                        prompt = effectivePrompt,
+                        sourceImages = refs.map { it.bytes to it.mimeType },
+                        size = aspect.apiSize
+                    )
+                } else {
+                    imageClient.generateImage(
+                        token = token,
+                        prompt = effectivePrompt,
+                        size = aspect.apiSize
+                    )
+                }
+            }
+            var snapshotToSave: List<io.github.rinceyuan.pilot.ui.image.ImageStudioSession>? = null
+            _uiState.update { st ->
+                val nextSessions = st.imageStudio.sessions.map { sess ->
+                    if (sess.id != targetSessionId) sess
+                    else {
+                        val updatedTurns = sess.turns.map { t ->
+                            if (t.id != turnId) t
+                            else result.fold(
+                                onSuccess = { bytes -> t.copy(resultBytes = bytes, isLoading = false, errorMessage = null) },
+                                onFailure = { err -> t.copy(isLoading = false, errorMessage = err.message ?: "生成失败，请重试") }
+                            )
+                        }
+                        val outBytes = result.getOrNull()
+                        // If single-image edit succeeded, keep original photo as 图1 and append result as 图2
+                        // (or replace the latest result if already >= 2) so comparing/refining against original is effortless!
+                        val nextRefs = if (outBytes != null && isEdit) {
+                            val newResultRef = io.github.rinceyuan.pilot.ui.image.StudioReferenceImage(
+                                bytes = outBytes,
+                                mimeType = detectImageMime(outBytes),
+                                label = "当前版本"
+                            )
+                            val base = if (sess.references.size >= 2) sess.references.dropLast(1) else sess.references
+                            (base + newResultRef).takeLast(4)
+                        } else {
+                            sess.references
+                        }
+                        sess.copy(
+                            updatedAtMs = System.currentTimeMillis(),
+                            turns = updatedTurns,
+                            references = nextRefs
+                        )
+                    }
+                }
+                snapshotToSave = nextSessions
+                val outBytes = result.getOrNull()
+                val awayFromStudio = st.screen != AppScreen.IMAGE_STUDIO
+                st.copy(
+                    imageStudio = st.imageStudio.copy(
+                        sessions = nextSessions,
+                        isGenerating = false,
+                        generatingLabel = null,
+                        unreadCompletedSessionId = if (outBytes != null && awayFromStudio) targetSessionId else st.imageStudio.unreadCompletedSessionId,
+                        unreadCompletedLabel = if (outBytes != null && awayFromStudio) displayPrompt.take(16) else st.imageStudio.unreadCompletedLabel,
+                        unreadCompletedPreviewBytes = if (outBytes != null && awayFromStudio) outBytes else st.imageStudio.unreadCompletedPreviewBytes
+                    )
+                )
+            }
+            snapshotToSave?.let { list ->
+                withContext(Dispatchers.IO) { imageStudioStore.saveAll(list) }
+            }
+            val outBytes = result.getOrNull()
+            if (outBytes != null && (_uiState.value.screen != AppScreen.IMAGE_STUDIO || !PinnedSessionRefreshWorker.isForegroundAppActive)) {
+                postImageStudioCompletedNotification(
+                    sessionId = targetSessionId,
+                    label = displayPrompt.take(24),
+                    imageBytes = outBytes
+                )
+            }
+        }
+    }
+
+    private fun postImageStudioCompletedNotification(sessionId: String, label: String, imageBytes: ByteArray) {
+        val ctx = getApplication<Application>()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+            val channelId = "pilot_image_studio"
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                nm.getNotificationChannel(channelId) == null
+            ) {
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel(
+                        channelId,
+                        "AI 生图完成提醒",
+                        android.app.NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                )
+            }
+            val intent = android.content.Intent(ctx, io.github.rinceyuan.pilot.MainActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(io.github.rinceyuan.pilot.MainActivity.EXTRA_OPEN_IMAGE_STUDIO_SESSION_ID, sessionId)
+            }
+            val pi = android.app.PendingIntent.getActivity(
+                ctx,
+                sessionId.hashCode(),
+                intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val builder = androidx.core.app.NotificationCompat.Builder(ctx, channelId)
+                .setSmallIcon(android.R.drawable.ic_menu_gallery)
+                .setContentTitle("AI 生图已完成")
+                .setContentText("「$label」已生成，点击查看")
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+            if (bmp != null) {
+                builder.setLargeIcon(bmp)
+                builder.setStyle(
+                    androidx.core.app.NotificationCompat.BigPictureStyle()
+                        .bigPicture(bmp)
+                        .bigLargeIcon(null as android.graphics.Bitmap?)
+                )
+            }
+            nm.notify(9401, builder.build())
+        }
+    }
+
+    fun saveStudioImageToGallery(bytes: ByteArray) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                io.github.rinceyuan.pilot.ui.image.savePngToGallery(getApplication(), bytes)
+            }
+            _uiState.update { st ->
+                st.copy(
+                    toastMessage = saved.fold(
+                        onSuccess = { name -> "已保存到相册 Pictures/Pilot/$name" },
+                        onFailure = { err -> "保存失败：${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun attachStudioImageToActiveChat(bytes: ByteArray) {
+        val active = _uiState.value.activeSessionSummary ?: return
+        viewModelScope.launch {
+            val encoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: error("图片解码失败")
+                    val out = java.io.ByteArrayOutputStream()
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                    bmp.recycle()
+                    val jpegBytes = out.toByteArray()
+                    val b64 = android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+                    PendingImageAttachment(
+                        id = java.util.UUID.randomUUID().toString(),
+                        label = "ai-image-${System.currentTimeMillis() % 10000}.jpg",
+                        contentType = "image/jpeg",
+                        base64Data = b64,
+                        sizeBytes = jpegBytes.size
+                    )
+                }
+            }
+            encoded.onSuccess { img ->
+                _uiState.update { st ->
+                    val nextImages = if (st.pendingImages.size >= 3) st.pendingImages else st.pendingImages + img
+                    st.copy(
+                        screen = AppScreen.CHAT,
+                        pendingImages = nextImages,
+                        toastMessage = "已添加到「${active.displayTitle.take(12)}」待发附件"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = err.message ?: "附加图片失败") }
+            }
+        }
+    }
+
     fun dismissError() {
         ahpClient.dismissError()
     }
@@ -5584,7 +6062,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AppScreen.SESSIONS -> {
                     refreshDashboard(forceHostDiscovery = false)
                 }
-                AppScreen.LOGIN -> Unit
+                AppScreen.LOGIN, AppScreen.IMAGE_STUDIO -> Unit
             }
         }
     }

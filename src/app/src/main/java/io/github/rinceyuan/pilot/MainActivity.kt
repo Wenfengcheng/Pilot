@@ -12,8 +12,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -64,6 +67,7 @@ class MainActivity : ComponentActivity() {
                 val liveState by vm.liveState.collectAsStateWithLifecycle()
                 val backgroundWaitLabel by vm.backgroundWaitLabel.collectAsStateWithLifecycle()
                 val pendingTargetSessionId by deepLinkSessionId.collectAsStateWithLifecycle()
+                val pendingImageStudioSessionId by deepLinkImageStudioSessionId.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 EyeComfortWindowFilter(rememberActiveEyeComfortLevel(uiState.eyeComfort, uiState.eyeComfortPreview))
@@ -73,6 +77,14 @@ class MainActivity : ComponentActivity() {
                     if (!targetId.isNullOrBlank()) {
                         deepLinkSessionId.value = null
                         vm.openSessionById(targetId)
+                    }
+                }
+
+                LaunchedEffect(pendingImageStudioSessionId) {
+                    val targetId = pendingImageStudioSessionId
+                    if (!targetId.isNullOrBlank()) {
+                        deepLinkImageStudioSessionId.value = null
+                        vm.openImageStudio(targetId)
                     }
                 }
 
@@ -120,7 +132,10 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                when (uiState.screen) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                ) {
+                    when (uiState.screen) {
                     AppScreen.LOGIN -> LoginScreen(
                         state = uiState,
                         onStartDeviceLogin = vm::startDeviceLogin,
@@ -141,6 +156,7 @@ class MainActivity : ComponentActivity() {
                             availableModels = liveState.availableModels,
                             hostActiveSessionUris = liveState.hostActiveSessionUris,
                             onRefresh = { vm.refreshDashboard(forceHostDiscovery = true) },
+                            onOpenImageStudio = { vm.openImageStudio() },
                             onSelectFilter = vm::setFilter,
                             onToggleHostFilter = vm::toggleHostFilter,
                             onRemoveOfflineHost = vm::removeOfflineHost,
@@ -231,6 +247,7 @@ class MainActivity : ComponentActivity() {
                                 vm.updateCompletionsForInput(text)
                             },
                             onPickImage = { imagePicker.launch("image/*") },
+                            onOpenImageStudio = { vm.openImageStudio() },
                             onRemovePendingImage = vm::removePendingImage,
                             onAddQuickPhrase = vm::addQuickPhrase,
                             onRemoveQuickPhrase = vm::removeQuickPhrase,
@@ -324,10 +341,43 @@ class MainActivity : ComponentActivity() {
                             onLoadCloudHistory = vm::loadCloudHistory
                         )
                     }
+
+                    AppScreen.IMAGE_STUDIO -> {
+                        androidx.activity.compose.BackHandler { vm.closeImageStudio() }
+                        io.github.rinceyuan.pilot.ui.image.ImageStudioScreen(
+                            state = uiState.imageStudio,
+                            canSendToActiveChat = uiState.activeSessionSummary != null,
+                            activeChatTitle = uiState.activeSessionSummary?.displayTitle,
+                            onBack = vm::closeImageStudio,
+                            onNewSession = vm::createNewImageStudioSession,
+                            onSelectSession = vm::selectImageStudioSession,
+                            onDeleteSession = vm::deleteImageStudioSession,
+                            onGenerateOrEdit = vm::generateOrEditStudioImage,
+                            onPickReferenceUri = vm::setStudioReferenceFromUri,
+                            onAddReferenceImage = { bytes, label -> vm.addStudioReferenceImage(bytes, label) },
+                            onRemoveReferenceImage = vm::removeStudioReferenceImage,
+                            onClearReference = vm::clearStudioReference,
+                            onSaveToGallery = vm::saveStudioImageToGallery,
+                            onAttachToActiveChat = vm::attachStudioImageToActiveChat
+                        )
+                    }
+                    }
+                    if (uiState.screen == AppScreen.SESSIONS || uiState.screen == AppScreen.CHAT) {
+                        io.github.rinceyuan.pilot.ui.image.ImageStudioStatusBanner(
+                            state = uiState.imageStudio,
+                            onOpenStudio = { sid -> vm.openImageStudio(sid) },
+                            onDismissUnread = vm::dismissImageStudioUnreadBanner,
+                            modifier = androidx.compose.ui.Modifier
+                                .align(androidx.compose.ui.Alignment.TopCenter)
+                                .padding(top = 56.dp)
+                        )
+                    }
                 }
             }
         }
     }
+
+    private val deepLinkImageStudioSessionId = MutableStateFlow<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -336,11 +386,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun captureSessionDeepLink(intent: Intent?) {
+        val studioId = intent?.getStringExtra(EXTRA_OPEN_IMAGE_STUDIO_SESSION_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (studioId != null) {
+            intent.removeExtra(EXTRA_OPEN_IMAGE_STUDIO_SESSION_ID)
+            deepLinkImageStudioSessionId.value = studioId
+            return
+        }
         val sessionId = intent?.getStringExtra(CopilotIslandService.EXTRA_TARGET_SESSION_ID)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: return
         intent.removeExtra(CopilotIslandService.EXTRA_TARGET_SESSION_ID)
         deepLinkSessionId.value = sessionId
+    }
+
+    companion object {
+        const val EXTRA_OPEN_IMAGE_STUDIO_SESSION_ID = "pilot_open_image_studio_session_id"
     }
 }

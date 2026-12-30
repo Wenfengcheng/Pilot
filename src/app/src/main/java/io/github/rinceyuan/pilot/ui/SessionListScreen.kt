@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
@@ -129,6 +130,7 @@ fun SessionListScreen(
     availableModels: List<ModelOption> = emptyList(),
     hostActiveSessionUris: Map<String, Set<String>> = emptyMap(),
     onRefresh: () -> Unit,
+    onOpenImageStudio: () -> Unit = {},
     onSelectFilter: (SessionFilter) -> Unit,
     onToggleHostFilter: (String?) -> Unit,
     /** Removes an offline host from the account; the callback gets whether the host left the offline list. */
@@ -678,6 +680,9 @@ fun SessionListScreen(
                         titleContentColor = GhColors.TextPrimary
                     ),
                     actions = {
+                        IconButton(onClick = onOpenImageStudio) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "AI 生图 · 改图", tint = GhColors.Primary)
+                        }
                         if (io.github.rinceyuan.pilot.ui.chat.AUTOMATIONS_ENTRY_ENABLED && onlineHosts.isNotEmpty()) {
                             IconButton(
                                 onClick = {
