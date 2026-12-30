@@ -186,7 +186,7 @@ internal fun LiveStatusStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
             )
             HorizontalDivider(color = GhColors.Border)
         }
