@@ -1006,16 +1006,6 @@ fun ChatScreen(
                                     Spacer(Modifier.width(5.dp))
                                     BackToPreviousChip(title = prev.displayTitle, onClick = { switchFromChat(prev) })
                                 }
-                                if (liveState.workingDirectory.isNotBlank()) {
-                                    Text(
-                                        text = " · ${liveState.workingDirectory}",
-                                        fontSize = 11.sp,
-                                        lineHeight = 13.sp,
-                                        color = GhColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
                         }
                         if (isLiveConnected) {

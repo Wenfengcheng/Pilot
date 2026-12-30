@@ -716,6 +716,17 @@ internal fun SessionControlBottomSheet(
                 }
             }
 
+            // The chat header no longer shows the working directory (too long for it): it is here, copyable.
+            if (liveState.workingDirectory.isNotBlank()) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        text = "工作目录：${liveState.workingDirectory}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhColors.TextSecondary
+                    )
+                }
+            }
+
             // Rename Session (`session/titleChanged`)
             Row(
                 modifier = Modifier.fillMaxWidth(),
