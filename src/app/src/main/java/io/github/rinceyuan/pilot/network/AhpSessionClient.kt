@@ -1539,11 +1539,11 @@ class AhpSessionClient(
     }
 
     /** [keepQueuedSends] = false detaches at once even while a send may wait in the host queue (dispose, logout). */
-    fun unsubscribeCurrent(keepQueuedSends: Boolean = true) {
+    fun unsubscribeCurrent(keepQueuedSends: Boolean = true, keepHistoryBackfill: Boolean = false) {
         val kept = keepQueuedSends && lingerIfSendQueued()
         discardReplayGate()
         cacheCurrentSessionSnapshot()
-        cancelHistoryBackfill()
+        if (!keepHistoryBackfill) cancelHistoryBackfill()
         lastSubscription = null
         closeChangeset()
         if (!kept) {
@@ -1737,7 +1737,8 @@ class AhpSessionClient(
         // the most recently used ones: parked sockets carry no chat stream, only their keep-alive, which does not
         // run while the CPU sleeps (device: kept sockets were reused 7-14 min later in ~2.5 s). The parking time
         // limit still closes them.
-        if (webSocket != null && connectedEnvId != null) parkCurrentSocket()
+        // The chat stays on screen: its cloud history download (a one-shot REST transfer) keeps going.
+        if (webSocket != null && connectedEnvId != null) parkCurrentSocket(keepHistoryBackfill = true)
         parkedPool.values.sortedByDescending { it.parkedAtMs }.drop(SCREEN_OFF_PARKED_KEEP)
             .forEach { closeParked(it, "screen off") }
         stopAhpKeepAliveTimer()
@@ -1922,13 +1923,13 @@ class AhpSessionClient(
     }
 
     /** Detaches the current authenticated socket into [parkedPool] instead of closing it. */
-    internal fun parkCurrentSocket(): Boolean {
+    internal fun parkCurrentSocket(keepHistoryBackfill: Boolean = false): Boolean {
         val ws = webSocket ?: return false
         val envId = connectedEnvId ?: return false
         val group = toHostGroup ?: return false
         val env = lastAuthEnv?.takeIf { it.id == envId } ?: return false
         if (authGap.value || maxParkedConnections <= 0) return false
-        if (currentSessionUri != null) unsubscribeCurrent()
+        if (currentSessionUri != null) unsubscribeCurrent(keepHistoryBackfill = keepHistoryBackfill)
         parkedPool[envId]?.let { closeParked(it, "replaced") }
         discardReplayGate()
         stopAhpKeepAliveTimer()

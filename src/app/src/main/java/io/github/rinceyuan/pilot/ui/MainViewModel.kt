@@ -3607,7 +3607,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (send.isRetry) {
             diagnosticsLog.record("ChatPerf", "credential-pin resend rejected again session=${send.sessionUri}")
-            restoreDraft("重新认证后宿主机仍无法绑定本机凭证，消息已放回输入框；可稍后重试，或退出后重新登录")
+            restoreDraft("电脑上这个会话仍无法绑定凭证（重新认证无效），消息已放回输入框；请点「重启宿主机恢复」或「新会话接力」")
             return
         }
         _uiState.update { it.copy(toastMessage = "宿主机未能绑定本机凭证，正在重新认证并自动重发…") }

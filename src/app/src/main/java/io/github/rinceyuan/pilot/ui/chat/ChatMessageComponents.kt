@@ -185,6 +185,8 @@ internal fun TurnItem(
     onHandoffStuckSession: () -> Unit = {},
     cloudRetryModelName: String? = null,
     onRetryWithCloudModel: () -> Unit = {},
+    /** This ended latest turn failed because the host could not pin the credentials: offer the ways out. */
+    credentialPinFailed: Boolean = false,
     onConfirmToolCall: (String, Boolean, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
     onConfirmToolCallResult: (String, Boolean) -> Unit = { _, _ -> },
     onLoadFullToolOutput: (String, String) -> Unit = { _, _ -> },
@@ -458,6 +460,29 @@ internal fun TurnItem(
                 )
                 Spacer(Modifier.width(3.dp))
                 Text("改用 $cloudRetryModelName 重发", fontSize = 11.5.sp, color = GhColors.Primary, maxLines = 1)
+            }
+        }
+        if (credentialPinFailed) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRestartHost,
+                    border = BorderStroke(1.dp, GhColors.Yellow.copy(alpha = 0.75f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("重启宿主机恢复", fontSize = 11.5.sp, color = GhColors.Yellow)
+                }
+                OutlinedButton(
+                    onClick = onHandoffStuckSession,
+                    border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.75f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("新会话接力", fontSize = 11.5.sp, color = GhColors.Primary)
+                }
             }
         }
         if (!turn.isActive && !canResumeTurn && turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {

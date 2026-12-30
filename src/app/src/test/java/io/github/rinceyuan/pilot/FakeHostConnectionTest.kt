@@ -1010,7 +1010,19 @@ class FakeHostConnectionTest {
     }
 
     @Test
+    fun screenOffSleep_unlockReusesTheParkedSocket() {
+        attach()
+        client.suspendForScreenOff()
+        assertTrue("parked through sleep", client.hasParkedConnection(host.env.id))
+        attach()
+        awaitState("back") { it.phase == ConnectionPhase.CONNECTED && it.sessionUri == host.sessionUri }
+        assertEquals("no new connection", 1, host.connectCount.get())
+        assertEquals(0, host.resumeCount.get())
+    }
+
+    @Test
     fun screenOffSleep_unlockWithinAMinuteResumesTheAwpsSession() {
+        client.maxParkedConnections = 0
         attach()
         client.suspendForScreenOff()
         attach(forceReconnect = true)

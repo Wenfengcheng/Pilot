@@ -179,6 +179,10 @@ internal object AhpExtrasParser {
      * UI opens; a dormant session the host wakes for a phone message has cloud models only.
      */
     fun turnErrorHint(message: String?): String? {
+        if (isCredentialPinFailure(message)) {
+            return "电脑上这个会话的运行时无法绑定你的凭证（重新认证也无效，其他会话不受影响）。重发不会好转，" +
+                "请点下方「重启宿主机恢复」或「新会话接力」。"
+        }
         val model = byokUnavailableModel(message) ?: return null
         return "「$model」是电脑 providers.json 里的自定义模型。会话在电脑上未打开时，由手机唤醒的会话不会加载自定义模型。" +
             "请先在电脑 CLI 打开这个会话（/resume），再从手机发送；或换成云端模型重发。"

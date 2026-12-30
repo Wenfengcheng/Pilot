@@ -83,7 +83,6 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LaptopMac
 import androidx.compose.material.icons.filled.PlayArrow
@@ -1518,23 +1517,6 @@ fun ChatScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Spacer(Modifier.width(4.dp))
-                            IconButton(
-                                onClick = onOpenImageStudio,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .background(
-                                        color = GhColors.SurfaceVariant,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = "AI 生图 · 改图",
-                                    tint = GhColors.Primary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
                             Spacer(Modifier.width(6.dp))
                             val inputColors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.Primary,
@@ -2256,6 +2238,10 @@ fun ChatScreen(
                                 onEndStuckTurn = hapticCancelTurn,
                                 onRestartHost = { showRestartHostConfirm = true },
                                 onHandoffStuckSession = onHandoffStuckSession,
+                                credentialPinFailed = turn.id == lastTurnId && !turn.isActive && isLiveConnected &&
+                                    turn.parts.lastOrNull()?.let { p ->
+                                        (p as? ChatPart.Markdown)?.content?.let(AhpExtrasParser::isCredentialPinFailure)
+                                    } == true,
                                 cloudRetryModelName = cloudRetryModel?.let { it.name.ifBlank { it.id } },
                                 onRetryWithCloudModel = { cloudRetryModel?.let { onRetryTurnWithModel(turn.id, it.id) } },
                                 onConfirmToolCall = { toolCallId, approved, optionId, editedInput, suggestion ->
