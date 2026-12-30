@@ -276,6 +276,7 @@ internal fun TurnItem(
                 } else {
                     ToolCallCard(
                         part = part,
+                        turnEnded = !turn.isActive,
                         isLiveConnected = isLiveConnected,
                         onConfirmToolCall = { approved, optionId, editedInput, suggestion ->
                             onConfirmToolCall(part.id, approved, optionId, editedInput, suggestion)
@@ -550,6 +551,9 @@ private fun ReasoningCard(part: ChatPart.Reasoning) {
 @Composable
 private fun ToolCallCard(
     part: ChatPart.ToolCall,
+    // The host can leave a step "running" after its turn ended (a tool call interrupted on the PC never got its
+    // completion): it then spun forever.
+    turnEnded: Boolean = false,
     isLiveConnected: Boolean = false,
     onConfirmToolCall: (Boolean, String?, String?, String?) -> Unit = { _, _, _, _ -> },
     onConfirmToolCallResult: (Boolean) -> Unit = {},
@@ -558,6 +562,7 @@ private fun ToolCallCard(
     val needsApproval = part.status == ToolCallStatus.PENDING_CONFIRMATION ||
         part.status == ToolCallStatus.PENDING_RESULT_CONFIRMATION
     val needsAuth = part.status == ToolCallStatus.AUTH_REQUIRED
+    val interrupted = turnEnded && part.status == ToolCallStatus.RUNNING
     var expanded by remember(part.id) { mutableStateOf(needsApproval || needsAuth) }
     var editingInput by remember(part.id) { mutableStateOf(false) }
     var editedInputText by remember(part.id, part.input) { mutableStateOf(part.input) }
@@ -573,7 +578,7 @@ private fun ToolCallCard(
         ToolCallStatus.PENDING_CONFIRMATION,
         ToolCallStatus.PENDING_RESULT_CONFIRMATION,
         ToolCallStatus.AUTH_REQUIRED -> Icons.Default.GppMaybe
-        ToolCallStatus.RUNNING -> Icons.Default.Build
+        ToolCallStatus.RUNNING -> if (interrupted) Icons.Default.Error else Icons.Default.Build
     }
     val statusColor = when (part.status) {
         ToolCallStatus.COMPLETED -> GhColors.Green
@@ -582,13 +587,14 @@ private fun ToolCallCard(
         ToolCallStatus.PENDING_CONFIRMATION,
         ToolCallStatus.PENDING_RESULT_CONFIRMATION,
         ToolCallStatus.AUTH_REQUIRED -> GhColors.Yellow
-        ToolCallStatus.RUNNING -> GhColors.Yellow
+        ToolCallStatus.RUNNING -> if (interrupted) GhColors.TextSecondary else GhColors.Yellow
     }
     val statusTag = when (part.status) {
         ToolCallStatus.PENDING_CONFIRMATION -> "待审批"
         ToolCallStatus.PENDING_RESULT_CONFIRMATION -> "待放行"
         ToolCallStatus.AUTH_REQUIRED -> "需授权"
         ToolCallStatus.CANCELLED -> "已取消"
+        ToolCallStatus.RUNNING -> if (interrupted) "已中断" else null
         else -> null
     }
 
@@ -611,7 +617,7 @@ private fun ToolCallCard(
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (part.status == ToolCallStatus.RUNNING) {
+                if (part.status == ToolCallStatus.RUNNING && !interrupted) {
                     LowPowerSpinner(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,

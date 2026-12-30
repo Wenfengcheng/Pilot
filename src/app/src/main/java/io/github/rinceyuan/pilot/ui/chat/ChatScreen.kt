@@ -1495,27 +1495,27 @@ fun ChatScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 10.dp, end = 12.dp, top = 3.dp, bottom = 7.dp),
+                                .padding(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            // Same size, corner and spacing as the send button on the right, so the row is symmetric.
                             IconButton(
                                 onClick = onPickImage,
                                 enabled = isLiveConnected,
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .background(
                                         color = GhColors.SurfaceVariant,
-                                        shape = RoundedCornerShape(12.dp)
+                                        shape = RoundedCornerShape(14.dp)
                                     )
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Image,
                                     contentDescription = "选择图片发送",
-                                    tint = if (isLiveConnected) GhColors.Primary else GhColors.TextSecondary,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = if (isLiveConnected) GhColors.Primary else GhColors.TextSecondary
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(8.dp))
                             val inputColors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.Primary,
                                 unfocusedBorderColor = GhColors.Border,
