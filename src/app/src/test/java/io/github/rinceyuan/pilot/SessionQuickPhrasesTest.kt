@@ -62,6 +62,13 @@ class SessionQuickPhrasesTest {
             aiRefinedLearned = listOf("查下最新未读消息", "什么情况")
         )
 
+        // Session-pinned and AI-learned frequent phrases sit ahead of global defaults
+        assertEquals("看下发布状态", resolved[0].text)
+        assertEquals(QuickPhraseSource.SESSION_PINNED, resolved[0].source)
+        assertEquals("查下最新未读消息", resolved[1].text)
+        assertEquals(QuickPhraseSource.AUTO_LEARNED, resolved[1].source)
+        assertEquals("确认", resolved[2].text)
+        assertEquals(QuickPhraseSource.GLOBAL, resolved[2].source)
         val learned = resolved.filter { it.source == QuickPhraseSource.AUTO_LEARNED }.map { it.text }
         assertEquals(listOf("查下最新未读消息"), learned)
     }

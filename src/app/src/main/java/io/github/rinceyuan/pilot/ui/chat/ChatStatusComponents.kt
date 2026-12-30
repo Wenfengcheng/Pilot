@@ -945,9 +945,9 @@ internal fun ManageQuickPhrasesDialog(
                     }
                     Text(
                         text = if (editingSessionScope) {
-                            "优先展示在当前会话底部；另外会从本会话历史中推荐最近常用的 ${SessionQuickPhrases.MAX_LEARNED} 条（排在全局之后，可在下方删除）。"
+                            "优先展示在当前会话最前面；下方也会展示自动学到的常用短句，可固定或删除。"
                         } else {
-                            "作为所有会话的兜底快捷指令。"
+                            "作为兜底快捷指令排在常用短句之后；可点击 × 删除不需要的系统默认项，或用 ↑↓ 调整顺序。"
                         },
                         fontSize = 11.sp,
                         color = GhColors.TextSecondary
