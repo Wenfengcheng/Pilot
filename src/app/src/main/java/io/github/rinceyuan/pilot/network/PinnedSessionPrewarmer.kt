@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -88,7 +89,35 @@ internal fun shouldPrewarmPinnedSession(
  * - Commits strictly monotonically (`newSeq >= existing.lastServerSeq`) and aborts if the user
  *   opened [sessionUri], cleared caches, or evicted the snapshot while the probe was in flight.
  */
+/** One prewarm per session at a time (see [prewarmPinnedSessionSnapshot]). */
+private val prewarmLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+/** A snapshot cached this recently is as good as a new probe. */
+private const val PREWARM_REUSE_MS = 3_000L
+
+/**
+ * Catches [sessionUri]'s cached snapshot up with the host. Callers racing for the same session share one probe:
+ * device logs showed the background prewarmer and an alert-text fill each replaying the same actions from the same seq
+ * within 2 s (14 of 48 prewarms), so a waiter reuses the snapshot the first one just cached.
+ */
 internal suspend fun AhpSessionClient.prewarmPinnedSessionSnapshot(
+    token: String,
+    env: EnvironmentInfo,
+    sessionUri: String
+): CachedSessionSnapshot? {
+    val lock = prewarmLocks.getOrPut(sessionUri) { kotlinx.coroutines.sync.Mutex() }
+    val contended = lock.isLocked
+    return lock.withLock {
+        if (contended) {
+            loadCachedSessionSnapshot(sessionUri)
+                ?.takeIf { System.currentTimeMillis() - it.cachedAtMs < PREWARM_REUSE_MS }
+                ?.let { return@withLock it }
+        }
+        probePinnedSessionSnapshot(token, env, sessionUri)
+    }
+}
+
+private suspend fun AhpSessionClient.probePinnedSessionSnapshot(
     token: String,
     env: EnvironmentInfo,
     sessionUri: String

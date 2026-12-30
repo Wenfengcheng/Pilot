@@ -194,6 +194,8 @@ internal suspend fun <T> AhpSessionClient.withDormantSessionHint(block: suspend 
 
 internal const val DORMANT_SESSION_HINT_AFTER_MS = 3_000L
 
+internal const val REAUTH_TIMEOUT_MS = 25_000L
+
 internal fun AhpSessionClient.advanceStep(label: String, detail: String? = null) {
     _state.update { s ->
         val idx = s.connectionProgress.steps.indexOfFirst { it.label == label }
@@ -431,7 +433,10 @@ internal fun AhpSessionClient.reauthenticateAfterReconnect(
                     put("resource", "https://api.github.com")
                     put("token", sealedToken)
                 },
-                timeoutMs = 12_000
+                // A host still waking a large session answers late (device: 89 turns, a 15 s reconnect, then no
+                // answer within 12 s): dropping the working socket then cost another 30 s of reconnects. A dead
+                // socket is caught by its failure callback and the keep-alive long before this.
+                timeoutMs = REAUTH_TIMEOUT_MS
             )
         }.exceptionOrNull() ?: return@launch
         // The attach already succeeded, so its failure path (which re-reads the host's keys before the next
