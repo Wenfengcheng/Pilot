@@ -310,10 +310,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
 
-    /** Pinned sessions, and those waiting for the user (待办 / 未读): the ones opened next. */
+    /** Pinned sessions, those waiting for the user (待办 / 未读) and the ones opened last: the ones opened next. */
     private fun isPrewarmTarget(session: SessionSummary): Boolean {
         val st = _uiState.value
-        return st.isPinned(session) || st.attentionSessions[session.id] != null
+        return st.isPinned(session) || st.attentionSessions[session.id] != null ||
+            recentlyOpenedSessions.contains(session.id, System.currentTimeMillis())
     }
 
     private fun isUnmeteredNetwork(): Boolean {
@@ -427,6 +428,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var prewarmRetryJob: Job? = null
     /** Hosts of the latest opened sessions, newest first: prewarmed after the pinned ones. */
     private val recentlyOpenedHostIds = ArrayDeque<String>()
+    private val recentlyOpenedSessions = io.github.rinceyuan.pilot.network.RecentlyOpenedSessions()
     private val wearBridge = io.github.rinceyuan.pilot.wear.WearBridge(
         context = application,
         scope = viewModelScope,
@@ -1962,10 +1964,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (isAppInForeground && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
                     val attention = _uiState.value.attentionSessions
                     // 待办 / 未读 first: the session the user opens next is usually one of them.
+                    val recentIds = recentlyOpenedSessions.ids(System.currentTimeMillis())
                     val pinnedToCheck = (
                         mergedInitial.filter { attention[it.id] == SessionAttention.NEEDS_ATTENTION && it.isLiveCapable } +
                             mergedInitial.filter { attention[it.id] == SessionAttention.COMPLETED && it.isLiveCapable } +
-                            selectPinnedSessions(mergedInitial, pins, _uiState.value.localPinnedSessionIds)
+                            selectPinnedSessions(mergedInitial, pins, _uiState.value.localPinnedSessionIds) +
+                            recentIds.mapNotNull { id -> mergedInitial.firstOrNull { it.id == id && it.isLiveCapable } }
                         ).distinctBy { it.id }
                     if (pinnedToCheck.isNotEmpty()) {
                         pinnedPrewarmer.enqueue(
@@ -2185,6 +2189,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 while (recentlyOpenedHostIds.size > MAX_RECENT_PREWARM_HOSTS) recentlyOpenedHostIds.removeLast()
             }
         }
+        // The window counts from leaving a chat, so the one left now is noted again.
+        _uiState.value.activeSessionSummary?.takeIf { it.id != session.id }?.let {
+            recentlyOpenedSessions.note(it.id, System.currentTimeMillis())
+        }
+        recentlyOpenedSessions.note(session.id, System.currentTimeMillis())
         pendingDeepLinkSessionId = null
         ahpSuspendedForScreenOff = false
         readOnlyAwaitingHostId = null
@@ -3366,6 +3375,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun backToSessions() {
+        _uiState.value.activeSessionSummary?.let { recentlyOpenedSessions.note(it.id, System.currentTimeMillis()) }
         cancelDeferredSend()
         pendingDeepLinkSessionId = null
         pendingNewSessionModel = null

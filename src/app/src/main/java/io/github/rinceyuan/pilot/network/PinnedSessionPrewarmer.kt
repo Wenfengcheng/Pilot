@@ -32,6 +32,34 @@ private const val PINNED_PREWARM_RPC_TIMEOUT_MS = 12_000L
 private const val PINNED_PREWARM_STREAMING_CAP_MS = 30_000L
 
 /**
+ * The sessions the user opened last, also prewarmed (like pinned and 待办 / 未读 ones) when they change. Device: a
+ * session prewarmed within 5 min opened in 1.1 s (p50, p90 2.3 s); one left alone 5-30 min took 3.1 s (p90 10 s),
+ * mostly the host waking it. A session watched until its turn ended is never 未读, so it was not prewarmed.
+ */
+internal class RecentlyOpenedSessions(
+    private val maxCount: Int = 4,
+    private val windowMs: Long = 3 * 60 * 60_000L
+) {
+    private val openedAtById = LinkedHashMap<String, Long>()
+
+    @Synchronized
+    fun note(sessionId: String, nowMs: Long) {
+        openedAtById.remove(sessionId)
+        openedAtById[sessionId] = nowMs
+        while (openedAtById.size > maxCount) openedAtById.remove(openedAtById.keys.first())
+    }
+
+    /** Newest first. */
+    @Synchronized
+    fun ids(nowMs: Long): List<String> =
+        openedAtById.entries.filter { nowMs - it.value < windowMs }.map { it.key }.asReversed()
+
+    @Synchronized
+    fun contains(sessionId: String, nowMs: Long): Boolean =
+        openedAtById[sessionId]?.let { nowMs - it < windowMs } == true
+}
+
+/**
  * States where a turn has settled (finished or paused for user input), making a single incremental
  * `fromSeq` prewarm high-value instead of chasing an actively streaming turn.
  */

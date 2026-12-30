@@ -13,6 +13,7 @@ import io.github.rinceyuan.pilot.network.CmcApiClient
 import io.github.rinceyuan.pilot.network.PINNED_PREWARM_COOLDOWN_MS
 import io.github.rinceyuan.pilot.network.PINNED_PREWARM_FAILURE_COOLDOWN_MS
 import io.github.rinceyuan.pilot.network.PinnedSessionPrewarmer
+import io.github.rinceyuan.pilot.network.RecentlyOpenedSessions
 import io.github.rinceyuan.pilot.network.attachToSession
 import io.github.rinceyuan.pilot.network.commitPrewarmedSnapshot
 import io.github.rinceyuan.pilot.network.isSettledStateForPrewarm
@@ -43,6 +44,21 @@ import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 
 class PinnedSessionRefreshTest {
+
+    @Test
+    fun recentlyOpenedSessions_keepsTheLastOpenedWithinTheWindow_newestFirst() {
+        val recent = RecentlyOpenedSessions(maxCount = 2, windowMs = 1_000L)
+        recent.note("a", nowMs = 0L)
+        recent.note("b", nowMs = 100L)
+        recent.note("a", nowMs = 200L)
+        recent.note("c", nowMs = 300L)
+        assertEquals(listOf("c", "a"), recent.ids(nowMs = 400L))
+        assertFalse(recent.contains("b", nowMs = 400L))
+        // "a" was opened 1 s before: out of the window, "c" still in.
+        assertEquals(listOf("c"), recent.ids(nowMs = 1_200L))
+        assertTrue(recent.contains("c", nowMs = 1_200L))
+        assertFalse(recent.contains("a", nowMs = 1_200L))
+    }
 
     private fun sampleHost(
         id: String = "env-1",
