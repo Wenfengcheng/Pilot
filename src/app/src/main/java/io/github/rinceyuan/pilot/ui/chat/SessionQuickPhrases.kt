@@ -94,6 +94,30 @@ internal object SessionQuickPhrases {
         return (2.0 * overlap) / (a.length + b.length)
     }
 
+    internal const val AI_REFRESH_MIN_TURN_DELTA = 5
+    internal const val AI_REFRESH_MIN_INTERVAL_MS = 10L * 60L * 1000L
+
+    /**
+     * Throttles AI quick-phrase refinement so active sessions neither spam the API nor jump
+     * chips under the user's thumb on every message:
+     * - First refinement runs once a session has >= 2 turns (when idle).
+     * - Subsequent refinements require BOTH >= [AI_REFRESH_MIN_TURN_DELTA] new turns AND
+     *   >= [AI_REFRESH_MIN_INTERVAL_MS] elapsed since the previous refinement.
+     */
+    internal fun shouldRefreshAiQuickPhrases(
+        turnCount: Int,
+        lastRefinedTurnCount: Int?,
+        lastRefinedAtMs: Long?,
+        nowMs: Long,
+        isTurnActive: Boolean
+    ): Boolean {
+        if (turnCount < 2 || isTurnActive) return false
+        if (lastRefinedTurnCount == null || lastRefinedAtMs == null) return true
+        val turnDelta = turnCount - lastRefinedTurnCount
+        val elapsedMs = nowMs - lastRefinedAtMs
+        return turnDelta >= AI_REFRESH_MIN_TURN_DELTA && elapsedMs >= AI_REFRESH_MIN_INTERVAL_MS
+    }
+
     /** At most this many phrases are learned from a session's own history. */
     internal const val MAX_LEARNED = 2
 

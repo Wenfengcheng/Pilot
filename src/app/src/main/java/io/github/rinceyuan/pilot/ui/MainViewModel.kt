@@ -252,7 +252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceAuth = GitHubDeviceAuth(restHttp)
     private val api = CmcApiClient(restHttp, onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) })
     private val quickPhraseAiRefiner = io.github.rinceyuan.pilot.network.QuickPhraseAiRefiner(restHttp)
-    private val aiRefinedQuickPhraseTurnCounts = mutableMapOf<String, Int>()
+    private val aiRefinedQuickPhraseMeta = mutableMapOf<String, Pair<Int, Long>>() // sessionKey -> (turnCount, timestampMs)
     private var aiQuickPhraseJob: Job? = null
     private val ahpClient = AhpSessionClient(wsHttp, api)
     private val taskFeedClient = TaskFeedClient(wsHttp, api)
@@ -710,20 +710,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            liveState.map { s -> Triple(s.sessionUri, s.turns.size, s.sessionTitle) }
+            liveState.map { s -> Triple(s.sessionUri, s.turns.size, s.activeTurnId != null) }
                 .distinctUntilChanged()
-                .collect { (sessionUri, turnCount, title) ->
-                    if (sessionUri.isNullOrBlank() || turnCount < 2) return@collect
+                .collect { (sessionUri, turnCount, isTurnActive) ->
+                    if (sessionUri.isNullOrBlank() || turnCount < 2 || isTurnActive) return@collect
                     val sessionKey = _uiState.value.activeSessionSummary?.id
                         ?: sessionUri.removePrefix("ahp-session:/")
                     if (sessionKey.isBlank()) return@collect
-                    if (aiRefinedQuickPhraseTurnCounts[sessionKey] == turnCount) return@collect
+                    val prev = aiRefinedQuickPhraseMeta[sessionKey]
+                    val nowMs = System.currentTimeMillis()
+                    if (!io.github.rinceyuan.pilot.ui.chat.SessionQuickPhrases.shouldRefreshAiQuickPhrases(
+                            turnCount = turnCount,
+                            lastRefinedTurnCount = prev?.first,
+                            lastRefinedAtMs = prev?.second,
+                            nowMs = nowMs,
+                            isTurnActive = isTurnActive
+                        )
+                    ) return@collect
                     val token = tokenStore.token?.takeIf { it.isNotBlank() } ?: return@collect
                     val userMsgs = liveState.value.turns.mapNotNull { t -> t.userText.trim().takeIf { it.isNotEmpty() } }
                     if (userMsgs.size < 2) return@collect
+                    val title = liveState.value.sessionTitle
                     aiQuickPhraseJob?.cancel()
                     aiQuickPhraseJob = viewModelScope.launch {
-                        delay(800L)
+                        delay(1500L)
+                        if (liveState.value.activeTurnId != null) return@launch
                         val ui = _uiState.value
                         val exclude = (ui.quickPhrases + ui.sessionQuickPhrases[sessionKey].orEmpty() +
                             ui.hiddenLearnedPhrases).toSet()
@@ -734,7 +745,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             excludePhrases = exclude
                         )
                         if (refined != null) {
-                            aiRefinedQuickPhraseTurnCounts[sessionKey] = turnCount
+                            aiRefinedQuickPhraseMeta[sessionKey] = turnCount to System.currentTimeMillis()
                             _uiState.update { st ->
                                 st.copy(aiLearnedQuickPhrases = st.aiLearnedQuickPhrases + (sessionKey to refined))
                             }

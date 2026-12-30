@@ -67,6 +67,21 @@ class SessionQuickPhrasesTest {
     }
 
     @Test
+    fun shouldRefreshAiQuickPhrases_throttlesByTurnDeltaTimeAndIdleState() {
+        val t0 = 1_000_000L
+        // First time: runs when >= 2 turns and idle, skipped while streaming
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(1, null, null, t0, isTurnActive = false))
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(3, null, null, t0, isTurnActive = true))
+        assertTrue(SessionQuickPhrases.shouldRefreshAiQuickPhrases(3, null, null, t0, isTurnActive = false))
+
+        // Subsequent: needs BOTH >= 5 new turns AND >= 10 minutes
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(7, 3, t0, t0 + 600_000L, isTurnActive = false)) // only +4 turns
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(10, 3, t0, t0 + 300_000L, isTurnActive = false)) // only 5 min
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(10, 3, t0, t0 + 600_000L, isTurnActive = true)) // turn active
+        assertTrue(SessionQuickPhrases.shouldRefreshAiQuickPhrases(8, 3, t0, t0 + 600_000L, isTurnActive = false))
+    }
+
+    @Test
     fun parseAiQuickPhrasesResponse_handlesPlainAndFencedJson_andRejectsGarbage() {
         assertEquals(
             listOf("查下最新未读消息", "什么情况"),
