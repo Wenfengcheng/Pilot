@@ -107,6 +107,7 @@ data class MainUiState(
     val sessionQuickPhrases: Map<String, List<String>> = emptyMap(),
     /** Learned quick phrases the user removed (lowercase). */
     val hiddenLearnedPhrases: Set<String> = emptySet(),
+    val aiLearnedQuickPhrases: Map<String, List<String>> = emptyMap(),
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
     /** A reply sent while the chat was still connecting; it goes out as soon as the chat is connected. */
@@ -250,6 +251,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val tokenStore = TokenStore(application)
     private val deviceAuth = GitHubDeviceAuth(restHttp)
     private val api = CmcApiClient(restHttp, onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) })
+    private val quickPhraseAiRefiner = io.github.rinceyuan.pilot.network.QuickPhraseAiRefiner(restHttp)
+    private val aiRefinedQuickPhraseTurnCounts = mutableMapOf<String, Int>()
+    private var aiQuickPhraseJob: Job? = null
     private val ahpClient = AhpSessionClient(wsHttp, api)
     private val taskFeedClient = TaskFeedClient(wsHttp, api)
 
@@ -704,6 +708,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pendingChatSendAtMs = 0L
                 }
             }
+        }
+        viewModelScope.launch {
+            liveState.map { s -> Triple(s.sessionUri, s.turns.size, s.sessionTitle) }
+                .distinctUntilChanged()
+                .collect { (sessionUri, turnCount, title) ->
+                    if (sessionUri.isNullOrBlank() || turnCount < 2) return@collect
+                    val sessionKey = _uiState.value.activeSessionSummary?.id
+                        ?: sessionUri.removePrefix("ahp-session:/")
+                    if (sessionKey.isBlank()) return@collect
+                    if (aiRefinedQuickPhraseTurnCounts[sessionKey] == turnCount) return@collect
+                    val token = tokenStore.token?.takeIf { it.isNotBlank() } ?: return@collect
+                    val userMsgs = liveState.value.turns.mapNotNull { t -> t.userText.trim().takeIf { it.isNotEmpty() } }
+                    if (userMsgs.size < 2) return@collect
+                    aiQuickPhraseJob?.cancel()
+                    aiQuickPhraseJob = viewModelScope.launch {
+                        delay(800L)
+                        val ui = _uiState.value
+                        val exclude = (ui.quickPhrases + ui.sessionQuickPhrases[sessionKey].orEmpty() +
+                            ui.hiddenLearnedPhrases).toSet()
+                        val refined = quickPhraseAiRefiner.refine(
+                            token = token,
+                            sessionTitle = title,
+                            recentUserMessages = userMsgs,
+                            excludePhrases = exclude
+                        )
+                        if (refined != null) {
+                            aiRefinedQuickPhraseTurnCounts[sessionKey] = turnCount
+                            _uiState.update { st ->
+                                st.copy(aiLearnedQuickPhrases = st.aiLearnedQuickPhrases + (sessionKey to refined))
+                            }
+                        }
+                    }
+                }
         }
         ahpClient.seedOversizedChatUris(tokenStore.getOversizedChatUris(), tokenStore.getDefinitiveOversizedChatUris())
         ahpClient.cloudHistoryIncompleteChatUris += tokenStore.getCloudHistoryIncompleteChatUris()

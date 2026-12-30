@@ -22,6 +22,8 @@ internal object SessionQuickPhrases {
     private const val MAX_LEN = 24
     private val URL_REGEX = Regex("""(?i)(https?://|www\.)""")
     private val PATH_REGEX = Regex("""([A-Za-z]:\\|\\\\|\.(kt|java|py|js|ts|json|yaml|yml|xml|log|txt|md|apk)\b)""")
+    private val STRIP_PUNCT_AND_SPACE = Regex("""[\s\p{P}\p{S}]+""")
+    private val TRAILING_MODAL_PARTICLES = Regex("""[吗呢吧啊呀嘛哦哈]+$""")
 
     internal fun isCleanShortQuickPhrase(raw: String): Boolean {
         val text = raw.trim()
@@ -34,14 +36,71 @@ internal object SessionQuickPhrases {
         return true
     }
 
+    internal fun normalizeForSimilarity(raw: String): String {
+        val stripped = STRIP_PUNCT_AND_SPACE.replace(raw.trim().lowercase(), "")
+        return TRAILING_MODAL_PARTICLES.replace(stripped, "")
+    }
+
+    internal fun areNearDuplicatePhrases(aRaw: String, bRaw: String): Boolean {
+        val a = normalizeForSimilarity(aRaw)
+        val b = normalizeForSimilarity(bRaw)
+        if (a.isEmpty() || b.isEmpty()) return a == b
+        if (a == b) return true
+
+        val minLen = minOf(a.length, b.length)
+        val maxLen = maxOf(a.length, b.length)
+        if (minLen >= 3 && (a.contains(b) || b.contains(a)) && minLen.toDouble() / maxLen >= 0.60) {
+            return true
+        }
+        if (minLen < 4) return false
+
+        if (bigramDice(a, b) >= 0.50) return true
+        if (charMultisetDice(a, b) >= 0.65) return true
+        return false
+    }
+
+    private fun bigramDice(a: String, b: String): Double {
+        if (a.length < 2 || b.length < 2) return 0.0
+        val countsA = HashMap<String, Int>()
+        for (i in 0 until a.length - 1) {
+            val bg = a.substring(i, i + 2)
+            countsA[bg] = (countsA[bg] ?: 0) + 1
+        }
+        var overlap = 0
+        for (i in 0 until b.length - 1) {
+            val bg = b.substring(i, i + 2)
+            val c = countsA[bg] ?: 0
+            if (c > 0) {
+                overlap += 1
+                countsA[bg] = c - 1
+            }
+        }
+        return (2.0 * overlap) / ((a.length - 1) + (b.length - 1))
+    }
+
+    private fun charMultisetDice(a: String, b: String): Double {
+        val countsA = HashMap<Char, Int>()
+        for (ch in a) {
+            countsA[ch] = (countsA[ch] ?: 0) + 1
+        }
+        var overlap = 0
+        for (ch in b) {
+            val c = countsA[ch] ?: 0
+            if (c > 0) {
+                overlap += 1
+                countsA[ch] = c - 1
+            }
+        }
+        return (2.0 * overlap) / (a.length + b.length)
+    }
+
     /** At most this many phrases are learned from a session's own history. */
     internal const val MAX_LEARNED = 2
 
     /**
      * Extracts high-signal short prompts automatically from a session's user turns, at most [max]:
-     * repeated prompts (count >= 2) first, sorted by (count desc, recency desc), then the most recent
-     * single-use clean short prompts. Prompts in [exclude] (lowercase: removed by the user, or already
-     * pinned / global) are skipped.
+     * clusters near-duplicate phrasing variations and minor typos, selects the highest-frequency
+     * (tie-break: most recent, then shorter) variant per cluster, and skips anything matching [exclude].
      */
     internal fun extractAutoLearnedPhrases(
         turns: List<ChatTurn>,
@@ -49,38 +108,65 @@ internal object SessionQuickPhrases {
         exclude: Set<String> = emptySet()
     ): List<String> {
         if (turns.isEmpty() || max <= 0) return emptyList()
-        data class Stats(val display: String, var count: Int, var lastIndex: Int)
-        val statsByNorm = LinkedHashMap<String, Stats>()
 
+        data class VariantStats(val display: String, var count: Int, var lastIndex: Int)
+        class Cluster(
+            val variants: LinkedHashMap<String, VariantStats> = LinkedHashMap(),
+            var totalCount: Int = 0,
+            var lastIndex: Int = -1
+        ) {
+            fun add(display: String, turnIndex: Int) {
+                val key = display.lowercase()
+                val existing = variants[key]
+                if (existing != null) {
+                    existing.count += 1
+                    existing.lastIndex = turnIndex
+                } else {
+                    variants[key] = VariantStats(display = display, count = 1, lastIndex = turnIndex)
+                }
+                totalCount += 1
+                if (turnIndex > lastIndex) lastIndex = turnIndex
+            }
+
+            fun bestRepresentative(): String = variants.values
+                .sortedWith(
+                    compareByDescending<VariantStats> { it.count }
+                        .thenByDescending { it.lastIndex }
+                        .thenBy { it.display.length }
+                )
+                .first()
+                .display
+
+            fun matches(candidate: String): Boolean =
+                variants.values.any { areNearDuplicatePhrases(it.display, candidate) }
+        }
+
+        val clusters = ArrayList<Cluster>()
         turns.forEachIndexed { idx, turn ->
             val trimmed = turn.userText.trim()
             if (!isCleanShortQuickPhrase(trimmed)) return@forEachIndexed
-            val norm = trimmed.lowercase()
-            if (norm in exclude) return@forEachIndexed
-            val existing = statsByNorm[norm]
-            if (existing != null) {
-                existing.count += 1
-                existing.lastIndex = idx
-            } else {
-                statsByNorm[norm] = Stats(display = trimmed, count = 1, lastIndex = idx)
-            }
+            if (exclude.any { areNearDuplicatePhrases(it, trimmed) }) return@forEachIndexed
+            val target = clusters.firstOrNull { it.matches(trimmed) }
+                ?: Cluster().also { clusters.add(it) }
+            target.add(trimmed, idx)
         }
-        if (statsByNorm.isEmpty()) return emptyList()
+        if (clusters.isEmpty()) return emptyList()
 
-        val repeated = statsByNorm.values
-            .filter { it.count >= 2 }
-            .sortedWith(compareByDescending<Stats> { it.count }.thenByDescending { it.lastIndex })
-        val recentSingle = statsByNorm.values
-            .filter { it.count == 1 }
+        val repeated = clusters
+            .filter { it.totalCount >= 2 }
+            .sortedWith(compareByDescending<Cluster> { it.totalCount }.thenByDescending { it.lastIndex })
+        val recentSingle = clusters
+            .filter { it.totalCount == 1 }
             .sortedByDescending { it.lastIndex }
-        return (repeated + recentSingle).take(max).map { it.display }
+        return (repeated + recentSingle).take(max).map { it.bestRepresentative() }
     }
 
     /**
      * Composes the per-session quick-reply bar, the phrases the user chose first and in their order:
      * 1. Per-session pinned phrases (and 确认执行 while a plan waits)
      * 2. Global phrases
-     * 3. At most [SessionQuickPhrases.MAX_LEARNED] phrases learned from this session, minus [hiddenLearned]
+     * 3. At most [SessionQuickPhrases.MAX_LEARNED] phrases learned from this session (preferring
+     *    [aiRefinedLearned] when available, falling back to local near-duplicate clustering), minus [hiddenLearned]
      * 4. Lightweight context hints
      */
     internal fun resolve(
@@ -90,29 +176,51 @@ internal object SessionQuickPhrases {
         hasChangesets: Boolean = false,
         hasPendingPlan: Boolean = false,
         hiddenLearned: Set<String> = emptySet(),
+        aiRefinedLearned: List<String>? = null,
         maxCount: Int = 14
     ): List<ResolvedQuickPhrase> {
         val result = ArrayList<ResolvedQuickPhrase>(maxCount)
-        val seen = HashSet<String>()
 
-        fun addIfNew(raw: String, source: QuickPhraseSource) {
+        fun addExactIfNew(raw: String, source: QuickPhraseSource) {
             if (result.size >= maxCount) return
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return
-            if (seen.add(trimmed.lowercase())) {
+            if (result.none { it.text.equals(trimmed, ignoreCase = true) }) {
                 result.add(ResolvedQuickPhrase(trimmed, source))
             }
         }
 
-        sessionPinnedPhrases.forEach { addIfNew(it, QuickPhraseSource.SESSION_PINNED) }
-        if (hasPendingPlan) addIfNew("确认执行", QuickPhraseSource.CONTEXT_HINT)
-        globalPhrases.forEach { addIfNew(it, QuickPhraseSource.GLOBAL) }
-        // Learned ones never repeat a chosen phrase, so they always get their slots.
+        fun addDistinctIfNew(raw: String, source: QuickPhraseSource) {
+            if (result.size >= maxCount) return
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return
+            if (result.none { areNearDuplicatePhrases(it.text, trimmed) }) {
+                result.add(ResolvedQuickPhrase(trimmed, source))
+            }
+        }
+
+        sessionPinnedPhrases.forEach { addExactIfNew(it, QuickPhraseSource.SESSION_PINNED) }
+        if (hasPendingPlan) addDistinctIfNew("确认执行", QuickPhraseSource.CONTEXT_HINT)
+        globalPhrases.forEach { addExactIfNew(it, QuickPhraseSource.GLOBAL) }
+
         val chosen = (sessionPinnedPhrases + globalPhrases).mapTo(HashSet()) { it.trim().lowercase() }
-        extractAutoLearnedPhrases(turns, exclude = hiddenLearned + chosen).forEach { addIfNew(it, QuickPhraseSource.AUTO_LEARNED) }
+        val exclude = hiddenLearned + chosen
+        val aiCandidates = aiRefinedLearned
+            .orEmpty()
+            .filter { cand ->
+                isCleanShortQuickPhrase(cand) && exclude.none { areNearDuplicatePhrases(it, cand) }
+            }
+            .take(MAX_LEARNED)
+        val learned = if (aiCandidates.isNotEmpty()) {
+            aiCandidates
+        } else {
+            extractAutoLearnedPhrases(turns, max = MAX_LEARNED, exclude = exclude)
+        }
+        learned.forEach { addDistinctIfNew(it, QuickPhraseSource.AUTO_LEARNED) }
+
         if (hasChangesets) {
-            addIfNew("跑下测试", QuickPhraseSource.CONTEXT_HINT)
-            addIfNew("看下 diff", QuickPhraseSource.CONTEXT_HINT)
+            addDistinctIfNew("跑下测试", QuickPhraseSource.CONTEXT_HINT)
+            addDistinctIfNew("看下 diff", QuickPhraseSource.CONTEXT_HINT)
         }
 
         return result

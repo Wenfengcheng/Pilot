@@ -220,6 +220,7 @@ class MainActivity : ComponentActivity() {
                             onRemoveSessionQuickPhrase = { phrase -> vm.removeSessionQuickPhrase(draftKey, phrase) },
                             onMoveSessionQuickPhrase = { phrase, delta -> vm.moveSessionQuickPhrase(draftKey, phrase, delta) },
                             hiddenLearnedPhrases = uiState.hiddenLearnedPhrases,
+                            aiLearnedPhrases = uiState.aiLearnedQuickPhrases[draftKey],
                             onHideLearnedPhrase = vm::hideLearnedPhrase,
                             switchableSessions = switchableLiveSessions,
                             attentionSessions = uiState.attentionSessions,
