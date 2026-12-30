@@ -636,9 +636,9 @@ fun SessionListScreen(
                     }
                 }
             } else {
-                // Single-line title on a 48dp bar leaves more height for the host/session list.
+                // Single-line title on a 44dp bar leaves more height for the host/session list.
                 TopAppBar(
-                    expandedHeight = 48.dp,
+                    expandedHeight = 44.dp,
                     title = {
                         Row(
                             modifier = Modifier
@@ -817,7 +817,7 @@ fun SessionListScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
@@ -951,7 +951,7 @@ fun SessionListScreen(
                     contentPadding = PaddingValues(
                         start = if (isLandscape) 12.dp else 16.dp,
                         end = if (isLandscape) 12.dp else 16.dp,
-                        top = 2.dp,
+                        top = 4.dp,
                         bottom = if (isLandscape) 72.dp else 88.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)
@@ -1083,7 +1083,7 @@ private fun HostStatusBanner(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         color = if (hosts.isNotEmpty()) GhColors.Green.copy(alpha = 0.10f) else GhColors.Surface,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
@@ -1124,8 +1124,8 @@ private fun HostStatusBanner(
             }
         } else {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -1171,7 +1171,7 @@ private fun HostStatusBanner(
                                 if (isSelected) GhColors.Green else GhColors.Green.copy(alpha = 0.35f)
                             ),
                             modifier = Modifier
-                                .padding(top = 4.dp, end = 6.dp)
+                                .padding(top = 6.dp, end = 6.dp)
                                 .clip(chipShape)
                                 .clickable { onToggleHostFilter(host.id) }
                         ) {
@@ -1200,7 +1200,7 @@ private fun HostStatusBanner(
                         }
                     }
                     offlineHosts.forEach { host ->
-                        OfflineHostChip(host, Modifier.padding(top = 4.dp)) { offlineInfo = host }
+                        OfflineHostChip(host, Modifier.padding(top = 6.dp)) { offlineInfo = host }
                     }
                 }
             }
