@@ -3506,7 +3506,12 @@ class AhpSessionClient(
             "chat/turnStarted", "chat/pendingMessageRemoved", "chat/turnCancelled", "chat/turnError", "chat/error"
         )
         /** A parked socket that heard from its host this recently is restored without an awaited ping. */
-        internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
+        /**
+ * A parked socket heard from this recently is restored at once and verified in the background. Device: 31 restores
+ * still awaited a ping (~0.57 s each) and none failed; the one dead socket was caught by the background check. Longer
+ * quiet (e.g. after screen-off sleep) still pings first.
+ */
+internal const val PARKED_RECENTLY_HEARD_MS = 120_000L
 /** Parked sockets kept through screen-off sleep (device: with 2, the first chat opened after unlocking was on the third). */
 internal const val SCREEN_OFF_PARKED_KEEP = 3
         /** A relay ack takes one round trip to the relay (well under a second on device); allow for a weak network. */
