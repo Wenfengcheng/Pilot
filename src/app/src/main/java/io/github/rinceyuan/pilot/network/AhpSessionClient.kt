@@ -1427,6 +1427,21 @@ class AhpSessionClient(
         }
     }
 
+    /** Keeps [failed]'s turns for display but never replays from its seq again (see the hot-replay failure path). */
+    internal fun dropCachedReplaySeq(failed: CachedSessionSnapshot) {
+        if (failed.lastServerSeq <= 0L) return
+        val cleared = synchronized(sessionSnapshotCacheLock) {
+            val cur = sessionSnapshotCache[failed.sessionUri] ?: failed
+            if (cur.lastServerSeq != failed.lastServerSeq) return@synchronized null
+            cur.copy(lastServerSeq = 0L).also { sessionSnapshotCache[failed.sessionUri] = it }
+        } ?: return
+        onDiagEvent?.invoke("AhpPerf", "dropped replay seq ${failed.lastServerSeq} of ${failed.sessionUri}")
+        val disk = snapshotDiskCache ?: return
+        if (cleared.turns.isEmpty()) return
+        val generation = disk.writeGeneration(cleared.sessionUri)
+        backfillScope.launch { disk.save(cleared, generation) }
+    }
+
     internal fun getCachedSessionSnapshot(sessionUri: String?): CachedSessionSnapshot? {
         if (sessionUri.isNullOrBlank()) return null
         return synchronized(sessionSnapshotCacheLock) {

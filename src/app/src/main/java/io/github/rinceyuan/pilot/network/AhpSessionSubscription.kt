@@ -2456,8 +2456,12 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         throw ce
     } catch (t: Throwable) {
         Log.w("AhpClient", "Hot incremental replay unavailable (${t.message}), falling back to subscribe")
-        hotReplayFailedAtMs[cached.sessionUri] = System.currentTimeMillis()
+        val failedBefore = hotReplayFailedAtMs.put(cached.sessionUri, System.currentTimeMillis()) != null
         onDiagEvent?.invoke("AhpPerf", "hotIncremental error (${t.message}); resetting socket for clean subscribe")
+        // The host closing the relay mid-replay means the backlog since this seq is too large, and the seq is not
+        // replaced while later attaches stay untrusted (history still loading): device, a firmware chat replayed from
+        // the same seq on every open, lost the socket each time and took 13-23 s instead of ~5 s.
+        if (failedBefore || t.message?.contains("宿主机主动断开") == true) dropCachedReplaySeq(cached)
         // `reconnect` may have reached the host and wiped auth generation before timing out locally.
         // Close the poisoned socket so the caller re-establishes a clean authenticated connection.
         closeSocketInternal()
