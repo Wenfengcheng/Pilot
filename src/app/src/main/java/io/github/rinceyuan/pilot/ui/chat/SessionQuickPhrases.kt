@@ -5,7 +5,6 @@ import io.github.rinceyuan.pilot.data.ChatTurn
 enum class QuickPhraseSource {
     SESSION_PINNED,
     AUTO_LEARNED,
-    CONTEXT_HINT,
     GLOBAL
 }
 
@@ -187,7 +186,7 @@ internal object SessionQuickPhrases {
 
     /**
      * Composes the per-session quick-reply bar with the most frequently used session phrases first:
-     * 1. Per-session pinned phrases (and 确认执行 while a plan waits)
+     * 1. Per-session pinned phrases
      * 2. At most [SessionQuickPhrases.MAX_LEARNED] AI-refined / auto-learned phrases from this session
      *    (minus [hiddenLearned]), so the session's most-used prompts sit on the first screen
      * 3. Global phrases in the user's configured order (removable and reorderable)
@@ -196,7 +195,6 @@ internal object SessionQuickPhrases {
         turns: List<ChatTurn>,
         globalPhrases: List<String>,
         sessionPinnedPhrases: List<String> = emptyList(),
-        hasPendingPlan: Boolean = false,
         hiddenLearned: Set<String> = emptySet(),
         aiRefinedLearned: List<String>? = null,
         maxCount: Int = 14
@@ -222,7 +220,6 @@ internal object SessionQuickPhrases {
         }
 
         sessionPinnedPhrases.forEach { addExactIfNew(it, QuickPhraseSource.SESSION_PINNED) }
-        if (hasPendingPlan) addDistinctIfNew("确认执行", QuickPhraseSource.CONTEXT_HINT)
 
         // Place session-specific learned phrases ahead of global defaults so frequent prompts
         // are immediately reachable without scrolling past generic defaults.

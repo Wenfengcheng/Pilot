@@ -786,7 +786,6 @@ private fun QuickPhraseMenu(
             QuickPhraseAction.PIN to "固定到本会话",
             QuickPhraseAction.HIDE to "不再推荐"
         )
-        QuickPhraseSource.CONTEXT_HINT -> listOf(QuickPhraseAction.PIN to "固定到本会话")
     }
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = GhColors.Surface) {
         actions.forEach { (action, label) ->
