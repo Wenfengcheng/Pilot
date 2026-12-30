@@ -54,6 +54,8 @@ class CopilotImageClient(
             put("prompt", prompt)
             put("n", 1)
             put("size", size)
+            put("output_format", "jpeg")
+            put("output_compression", 85)
         }.toString()
         val req = Request.Builder()
             .url(GENERATIONS_URL)
@@ -87,6 +89,8 @@ class CopilotImageClient(
             .addFormDataPart("model", MODEL_ID)
             .addFormDataPart("prompt", prompt)
             .addFormDataPart("size", size)
+            .addFormDataPart("output_format", "jpeg")
+            .addFormDataPart("output_compression", "85")
             .addFormDataPart(
                 "image",
                 "input.$ext",

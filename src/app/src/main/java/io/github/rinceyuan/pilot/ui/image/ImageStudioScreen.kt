@@ -887,11 +887,14 @@ fun ImageStudioStatusBanner(
 }
 
 internal fun savePngToGallery(context: Context, bytes: ByteArray): Result<String> = runCatching {
-    val filename = "Pilot_${System.currentTimeMillis()}.png"
+    val isJpeg = bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
+    val ext = if (isJpeg) "jpg" else "png"
+    val mime = if (isJpeg) "image/jpeg" else "image/png"
+    val filename = "Pilot_${System.currentTimeMillis()}.$ext"
     val resolver = context.contentResolver
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.MIME_TYPE, mime)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Pilot")
             put(MediaStore.Images.Media.IS_PENDING, 1)
