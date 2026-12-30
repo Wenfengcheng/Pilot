@@ -4374,16 +4374,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return AhpParser.findPendingInputRequest(listOf(last))
     }
 
-    /** Last-sentence lines of sessions that are not the live chat, by id, with the lastUpdatedAt they were read at. */
-    private val wearLastLines = HashMap<String, Pair<String?, String>>()
+    private class WearLastLine(val updatedAt: String?, val readAtMs: Long, val line: String)
 
-    /** The list's second line for [s]: from the live chat, else from its cached snapshot (re-read only on change). */
+    /** Last-sentence lines of sessions that are not the live chat, by id (main thread only). */
+    private val wearLastLines = HashMap<String, WearLastLine>()
+
+    /**
+     * The list's second line for [s]: from the live chat, else from its cached snapshot. A busy session's
+     * lastUpdatedAt changes all the time while its snapshot does not, so that is re-read at most once a minute.
+     */
     private suspend fun wearLastLine(s: SessionSummary): String {
         val p = io.github.rinceyuan.pilot.wear.WearProtocol
         if (isWearSessionCurrent(s) && liveState.value.turns.isNotEmpty()) return p.lastSentence(p.lastReplyText(liveState.value.turns))
-        wearLastLines[s.id]?.takeIf { it.first == s.lastUpdatedAt }?.let { return it.second }
+        val now = System.currentTimeMillis()
+        wearLastLines[s.id]?.takeIf { it.updatedAt == s.lastUpdatedAt || now - it.readAtMs < WEAR_LAST_LINE_REREAD_MS }
+            ?.let { return it.line }
         val line = p.lastSentence(p.lastReplyText(wearTurns(s)))
-        wearLastLines[s.id] = s.lastUpdatedAt to line
+        wearLastLines[s.id] = WearLastLine(s.lastUpdatedAt, now, line)
         return line
     }
 
@@ -4409,8 +4416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     updatedMinutesAgo = updatedMs?.let { ((now - it) / 60_000L).coerceAtLeast(0L) },
                     pinned = st.isPinned(s),
                     offline = !(s.isLiveCapable && (s.state == "in_progress" || s.state == "idle")),
-                    step = wearRunningTurn(s)?.let { io.github.rinceyuan.pilot.wear.WearProtocol.currentStep(it) },
-                    lastLine = wearLastLine(s)
+                    step = wearRunningTurn(s)?.let { io.github.rinceyuan.pilot.wear.WearProtocol.currentStep(it) }
                 ) to (updatedMs ?: 0L)
             }
             .sortedWith(compareBy<Pair<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem, Long>> { (item, _) ->
@@ -4422,6 +4428,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.thenByDescending { it.second })
             .map { it.first }
             .take(io.github.rinceyuan.pilot.wear.WearProtocol.MAX_LIST_ITEMS)
+            // Only for the rows sent: a session's line may need reading its snapshot from disk.
+            .map { item -> st.sessions.firstOrNull { it.id == item.sid }?.let { item.copy(lastLine = wearLastLine(it)) } ?: item }
     }
 
     /** The session's turns: the live chat's when it is the phone's current one, else its cached snapshot. */
@@ -4478,10 +4486,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else null,
             step = runningTurn?.let { io.github.rinceyuan.pilot.wear.WearProtocol.currentStep(it) },
             runningSeconds = runningTurn?.startedAt?.let { io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(it) }
-                ?.let { ((System.currentTimeMillis() - it.toEpochMilli()) / 1000L).coerceAtLeast(0L) },
+                ?.let { wearElapsedSeconds(System.currentTimeMillis() - it.toEpochMilli()) },
             phrases = choices ?: defaultPhrases,
             blockedReason = wearBlockedReason(sid) ?: if (!session.isLiveCapable) "会话不在线" else null
         )
+    }
+
+    /** Elapsed time in the steps the band shows (15 s, then whole minutes), so it does not defeat de-duplication. */
+    private fun wearElapsedSeconds(ms: Long): Long {
+        val s = (ms / 1000L).coerceAtLeast(0L)
+        return if (s < 60L) s / 15L * 15L else s / 60L * 60L
     }
 
     private suspend fun pushWearUpdate(force: Boolean = false) {
@@ -5390,6 +5404,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREWARM_AFTER_BACK_MS = 10_000L
         /** Band updates go over Bluetooth through Mi Fitness (about 1-3 s each); more often only queues them. */
         private const val WEAR_PUSH_INTERVAL_MS = 1_500L
+        private const val WEAR_LAST_LINE_REREAD_MS = 60_000L
         /** After launching the band app: push the list every interval, at most this often, until it says hello. */
         private const val WEAR_LAUNCH_PUSH_INTERVAL_MS = 3_000L
         private const val WEAR_LAUNCH_PUSH_TRIES = 20

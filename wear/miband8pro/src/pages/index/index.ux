@@ -157,7 +157,7 @@ function toRow(item) {
 
 // Second line of a session: what a running one is doing, else its state, age and the last sentence of its reply.
 function describe(item) {
-  if (item.run && item.step) return '▶ ' + item.step
+  if (item.run && item.step && !item.attn) return '▶ ' + item.step
   const parts = []
   if (item.pin) parts.push('置顶')
   const state = item.attn ? ATTN_LABEL[item.attn] || '' : item.off ? '离线' : item.run ? '运行中' : ''
@@ -463,7 +463,7 @@ export default {
     this.blockedLines = wrap(this.blocked, LINE_UNITS, 3, false)
     this.stepLines = msg.run && msg.step && !msg.tool && !msg.q ? wrap('▶ ' + msg.step, LINE_UNITS, 2, false) : []
     this.toolLines = msg.tool && msg.td ? wrap(msg.td, LINE_UNITS, 4, false) : []
-    this.buzzOnChange(!!msg.run, !!(msg.q || msg.tool))
+    this.buzzOnChange(!!msg.live, !!msg.run, !!(msg.q || msg.tool))
     this.more = !!msg.more
     // While Copilot waits on a question the phone sends its answers (none: answer it on the phone).
     const phrases = msg.q ? msg.phrases || [] : msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
@@ -489,8 +489,14 @@ export default {
     }
   },
   /** Short buzz when the open session's turn ends, long when it starts waiting for an answer or approval. */
-  buzzOnChange(run, wait) {
+  buzzOnChange(live, run, wait) {
     const rt = this.rt()
+    // While the phone is still attaching, run/wait are guesses from the list and would buzz falsely.
+    if (!live) {
+      rt.prevRun = null
+      rt.prevWait = null
+      return
+    }
     const known = rt.prevRun !== null
     if (known && wait && !rt.prevWait) {
       vibrator.vibrate({ mode: 'long' })
