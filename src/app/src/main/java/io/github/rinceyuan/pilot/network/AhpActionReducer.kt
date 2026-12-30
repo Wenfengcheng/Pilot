@@ -861,7 +861,7 @@ private fun alignAnchoredGaps(
         for (h in hist.subList(prevHist + 1, nextHist)) {
             result += if (h.id !in liveIds && paired < liveGap.size) {
                 val l = liveGap[paired++]
-                l.copy(userText = longer(l.userText, h.userText))
+                l.withMetaFrom(h).copy(userText = longer(l.userText, h.userText))
             } else h
         }
         result += liveGap.drop(paired).filter { it.id !in preReconnectTurnIds || it.parts.isNotEmpty() }
@@ -880,6 +880,48 @@ private fun sameUserText(a: String, b: String): Boolean {
     // One side may be a shortened preview of the other.
     return minOf(x.length, y.length) >= 100 && (x.startsWith(y) || y.startsWith(x))
 }
+
+internal val TURN_BOUNDARY_ACTIONS = setOf(
+    "chat/turnStarted", "chat/turnComplete", "chat/turnCancelled", "chat/turnError", "chat/error"
+)
+
+/**
+ * Turns started or ended by these actions that still have no model get the session's current one: a turnStarted can
+ * come without `message.model`, and a turn rebuilt from replay after its turnStarted has none (device: turns finished
+ * as 「2m37s」 / 「17m46s」 with no model after an app reinstall).
+ */
+internal fun List<ChatTurn>.stampMissingModel(
+    turnIds: Set<String>,
+    modelId: String?,
+    effort: String?,
+    contextTier: String?,
+    providerId: String?
+): List<ChatTurn> {
+    if (turnIds.isEmpty() || modelId.isNullOrBlank()) return this
+    if (none { it.id in turnIds && it.modelId.isNullOrBlank() }) return this
+    return map { t ->
+        if (t.id !in turnIds || !t.modelId.isNullOrBlank()) t
+        else t.copy(
+            modelId = modelId,
+            modelReasoningEffort = t.modelReasoningEffort ?: effort,
+            modelContextTier = t.modelContextTier ?: contextTier,
+            modelProviderId = t.modelProviderId ?: providerId
+        )
+    }
+}
+
+/**
+ * A live turn rebuilt from replayed actions without its turnStarted has no model (device: a turn running across an app
+ * reinstall finished as 「2m37s」 with no model); the cloud copy still knows it.
+ */
+private fun ChatTurn.withMetaFrom(hist: ChatTurn): ChatTurn = copy(
+    startedAt = startedAt ?: hist.startedAt,
+    durationMs = durationMs ?: hist.durationMs,
+    modelId = modelId?.takeIf { it.isNotBlank() } ?: hist.modelId,
+    modelReasoningEffort = modelReasoningEffort ?: hist.modelReasoningEffort,
+    modelContextTier = modelContextTier ?: hist.modelContextTier,
+    modelProviderId = modelProviderId ?: hist.modelProviderId
+)
 
 /** Cache previews only ever shorten text, so the longer copy of a field is the complete one. */
 private fun longer(live: String, hist: String): String = if (hist.length > live.length) hist else live
@@ -902,7 +944,7 @@ fun AhpParser.mergeDeltaBypassTurns(
         val live = liveById[hist.id] ?: return@map hist
         val livePartsById = live.parts.associateBy { it.id }
         val histPartIds = hist.parts.mapTo(HashSet()) { it.id }
-        live.copy(
+        live.withMetaFrom(hist).copy(
             userText = longer(live.userText, hist.userText),
             parts = hist.parts.map { h -> livePartsById[h.id]?.let { richerPart(it, h) } ?: h } +
                 live.parts.filter { it.id !in histPartIds }

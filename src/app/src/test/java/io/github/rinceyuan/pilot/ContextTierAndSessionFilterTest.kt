@@ -12,6 +12,7 @@ import io.github.rinceyuan.pilot.network.AhpParser
 import io.github.rinceyuan.pilot.network.mergeDeltaBypassTurns
 import io.github.rinceyuan.pilot.network.reduceAction
 import io.github.rinceyuan.pilot.network.resolveModelSelectionFromTurns
+import io.github.rinceyuan.pilot.network.stampMissingModel
 import io.github.rinceyuan.pilot.data.SessionAttention
 import io.github.rinceyuan.pilot.ui.MainUiState
 import io.github.rinceyuan.pilot.ui.SessionFilter
@@ -573,6 +574,23 @@ class ContextTierAndSessionFilterTest {
             attentionSessions = mapOf("done" to SessionAttention.COMPLETED, "todo" to SessionAttention.NEEDS_ATTENTION)
         )
         assertEquals(listOf("p", "todo", "done", "x"), state.filteredSessions.map { it.id })
+    }
+
+    @Test
+    fun historyBackfillFillsModelTheLiveTurnLacks() {
+        val live = ChatTurn(id = "t1", userText = "a", durationMs = 157_000L)
+        val cloud = ChatTurn(id = "t1", userText = "a", modelId = "m1", modelReasoningEffort = "high", durationMs = 1L)
+        val merged = AhpParser.mergeDeltaBypassTurns(listOf(cloud), listOf(live), preReconnectTurnIds = emptySet()).single()
+        assertEquals("m1", merged.modelId)
+        assertEquals("high", merged.modelReasoningEffort)
+        assertEquals(157_000L, merged.durationMs)
+        val own = AhpParser.mergeDeltaBypassTurns(listOf(cloud), listOf(live.copy(modelId = "m2")), emptySet()).single()
+        assertEquals("m2", own.modelId)
+
+        val stamped = listOf(live, live.copy(id = "t2"), live.copy(id = "t3", modelId = "m2"))
+            .stampMissingModel(setOf("t1", "t3"), "cur", "low", null, null)
+        assertEquals(listOf("cur", null, "m2"), stamped.map { it.modelId })
+        assertEquals("low", stamped[0].modelReasoningEffort)
     }
 
     @Test
