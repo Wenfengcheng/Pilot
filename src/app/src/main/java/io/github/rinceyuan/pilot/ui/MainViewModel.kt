@@ -5016,9 +5016,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return st.sessions.firstOrNull { it.id == sid } ?: st.activeSessionSummary?.takeIf { it.id == sid }
     }
 
-    /** The phone's chat is this session (it may still be connecting). */
-    private fun isWearSessionCurrent(session: SessionSummary): Boolean =
-        _uiState.value.activeSessionSummary?.id == session.id && liveState.value.sessionUri == session.ahpResourceUri
+    /**
+     * The phone's chat is this session (it may still be connecting). A minute after leaving the chat for the list it
+     * is unsubscribed while its state still reads connected: the band then neither reconnected it nor could send
+     * (device: 尚未连接到实时会话 on every band send until the chat was opened on the phone).
+     */
+    private fun isWearSessionCurrent(session: SessionSummary): Boolean {
+        val live = liveState.value
+        return _uiState.value.activeSessionSummary?.id == session.id && live.sessionUri == session.ahpResourceUri &&
+            (live.phase != ConnectionPhase.CONNECTED || ahpClient.currentSessionUri == session.ahpResourceUri)
+    }
 
     /** Someone looking at another chat on the phone is not switched away from it by the band. */
     private fun wearBlockedReason(sid: String): String? {
