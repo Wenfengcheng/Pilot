@@ -2736,6 +2736,17 @@ class AhpSessionClient(
             // before this update runs, and the action then landed in that chat. The state's own chat decides.
             if (channel != null && s.chatUri != null && s.chatUri != channel) return@update s
             var nextTurns = reduceTurnsInOrder(s.turns, if (silentlyEndedTurnIds.isEmpty()) actions else actions.map(::asCompletionIfSilentlyEnded))
+                .stampMissingModel(
+                    turnIds = actions.mapNotNullTo(HashSet()) { a ->
+                        a["turnId"]?.jsonPrimitive?.contentOrNull?.takeIf {
+                            a["type"]?.jsonPrimitive?.contentOrNull in TURN_BOUNDARY_ACTIONS
+                        }
+                    },
+                    modelId = s.selectedModelId,
+                    effort = s.selectedReasoningEffort,
+                    contextTier = s.selectedContextTier,
+                    providerId = s.selectedProviderId
+                )
             var nextStuckTurnId = s.stuckTurnId
             var nextUnrecoverableStuckTurnId = s.unrecoverableStuckTurnId
             var nextPending = s.pendingMessages

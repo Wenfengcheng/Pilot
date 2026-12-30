@@ -120,6 +120,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -460,17 +461,14 @@ internal fun TurnItem(
             }
         }
         if (!turn.isActive && !canResumeTurn && turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {
-            val durLabel = turn.durationMs?.takeIf { it > 0L }?.let { ms ->
-                if (ms >= 60_000L) String.format(java.util.Locale.US, "%dm%ds", ms / 60_000L, (ms % 60_000L) / 1000L)
-                else String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
-            }
+            val durLabel = turn.durationMs?.takeIf { it > 0L }?.let(::formatDuration)
             val metaText = listOfNotNull(durLabel, turn.modelId?.takeIf { it.isNotBlank() }).joinToString(" · ")
             if (metaText.isNotBlank()) {
                 Text(
                     text = metaText,
                     fontSize = 10.sp,
                     color = GhColors.TextSecondary.copy(alpha = 0.72f),
-                    modifier = Modifier.padding(start = 6.dp)
+                    modifier = Modifier.liftUp(4.dp).padding(start = 6.dp)
                 )
             }
         }
@@ -1004,6 +1002,15 @@ private fun TaskCompleteBubble(part: ChatPart.ToolCall) {
     }
 }
 
+/** Draws the element [by] higher and takes that much less height, so what follows moves up too. */
+private fun Modifier.liftUp(by: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val shift = by.roundToPx()
+    layout(placeable.width, (placeable.height - shift).coerceAtLeast(0)) {
+        placeable.place(0, -shift)
+    }
+}
+
 internal fun copyTextWithToast(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -1027,7 +1034,7 @@ private fun AssistantMarkdownBubble(content: String) {
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().liftUp(4.dp),
                 horizontalArrangement = Arrangement.End
             ) {
                 val bubbleHaptic = LocalHapticFeedback.current
@@ -1627,6 +1634,20 @@ internal fun splitCodeFences(markdown: String): List<TextSegment> {
         }
     }
     return result
+}
+
+/** 8.0s · 42s · 1m · 5m 48s · 2h · 1h 15m */
+internal fun formatDuration(ms: Long): String {
+    val totalSec = ms.coerceAtLeast(0L) / 1000L
+    return when {
+        ms < 10_000L -> String.format(java.util.Locale.US, "%.1fs", (ms.coerceAtLeast(0L) / 100L) / 10.0)
+        totalSec < 60L -> "${totalSec}s"
+        totalSec < 3600L -> if (totalSec % 60L == 0L) "${totalSec / 60L}m" else "${totalSec / 60L}m ${totalSec % 60L}s"
+        else -> {
+            val minutes = (totalSec % 3600L) / 60L
+            if (minutes == 0L) "${totalSec / 3600L}h" else "${totalSec / 3600L}h ${minutes}m"
+        }
+    }
 }
 
 internal fun formatK(n: Long): String = when {

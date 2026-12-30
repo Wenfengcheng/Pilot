@@ -109,7 +109,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
@@ -947,7 +946,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .height(46.dp)
+                            .height(42.dp)
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -987,15 +986,6 @@ fun ChatScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
-                                if (otherNeedsCount + otherUnreadCount > 0) {
-                                    Spacer(Modifier.width(4.dp))
-                                    OtherAttentionBadge(
-                                        needsCount = otherNeedsCount,
-                                        unreadCount = otherUnreadCount,
-                                        onClick = { nextAttentionSession?.let(switchFromChat) },
-                                        onLongClick = { showSessionSwitcherSheet = true }
-                                    )
-                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1004,19 +994,18 @@ fun ChatScreen(
                                     lineHeight = 13.sp,
                                     color = statusColor
                                 )
+                                if (otherNeedsCount + otherUnreadCount > 0) {
+                                    Spacer(Modifier.width(5.dp))
+                                    OtherAttentionBadge(
+                                        needsCount = otherNeedsCount,
+                                        unreadCount = otherUnreadCount,
+                                        onClick = { nextAttentionSession?.let(switchFromChat) },
+                                        onLongClick = { showSessionSwitcherSheet = true }
+                                    )
+                                }
                                 previousSession?.let { prev ->
                                     Spacer(Modifier.width(5.dp))
                                     BackToPreviousChip(title = prev.displayTitle, onClick = { switchFromChat(prev) })
-                                }
-                                if (liveState.workingDirectory.isNotBlank()) {
-                                    Text(
-                                        text = " · ${liveState.workingDirectory}",
-                                        fontSize = 11.sp,
-                                        lineHeight = 13.sp,
-                                        color = GhColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -1510,7 +1499,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 10.dp, end = 12.dp, top = 3.dp, bottom = 7.dp),
-                            verticalAlignment = Alignment.Bottom
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
                                 onClick = onPickImage,
@@ -1547,30 +1536,58 @@ fun ChatScreen(
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
-                            OutlinedTextField(
+                            val inputColors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.Primary,
+                                unfocusedBorderColor = GhColors.Border,
+                                focusedContainerColor = GhColors.Bg,
+                                unfocusedContainerColor = GhColors.Bg,
+                                focusedTextColor = GhColors.TextPrimary,
+                                unfocusedTextColor = GhColors.TextPrimary
+                            )
+                            val inputInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            // OutlinedTextField with 14dp instead of its fixed 16dp inner padding.
+                            BasicTextField(
                                 value = inputText,
                                 onValueChange = onInputTextChange,
                                 // Keep editable & selectable/copyable even during reconnect or disconnect so typed text is never trapped or lost
                                 enabled = canEditInput,
-                                placeholder = {
-                                    Text(
-                                        text = inputPlaceholder,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = GhColors.TextSecondary
-                                    )
-                                },
                                 maxLines = 5,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.Primary,
-                                    unfocusedBorderColor = GhColors.Border,
-                                    focusedContainerColor = GhColors.Bg,
-                                    unfocusedContainerColor = GhColors.Bg,
-                                    focusedTextColor = GhColors.TextPrimary,
-                                    unfocusedTextColor = GhColors.TextPrimary
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = GhColors.TextPrimary),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(
+                                    if (hasActiveTurn && sendAsSteering) GhColors.Yellow else GhColors.Primary
                                 ),
+                                interactionSource = inputInteraction,
                                 modifier = Modifier.weight(1f)
-                            )
+                            ) { innerTextField ->
+                                OutlinedTextFieldDefaults.DecorationBox(
+                                    value = inputText,
+                                    innerTextField = innerTextField,
+                                    enabled = canEditInput,
+                                    singleLine = false,
+                                    visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+                                    interactionSource = inputInteraction,
+                                    placeholder = {
+                                        Text(
+                                            text = inputPlaceholder,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = GhColors.TextSecondary
+                                        )
+                                    },
+                                    colors = inputColors,
+                                    contentPadding = OutlinedTextFieldDefaults.contentPadding(
+                                        start = 14.dp, top = 14.dp, end = 14.dp, bottom = 14.dp
+                                    ),
+                                    container = {
+                                        OutlinedTextFieldDefaults.Container(
+                                            enabled = canEditInput,
+                                            isError = false,
+                                            interactionSource = inputInteraction,
+                                            colors = inputColors,
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
+                                    }
+                                )
+                            }
                             Spacer(Modifier.width(8.dp))
                             if (canSend && hasActiveTurn && !hasPayloadToSend) {
                                 IconButton(

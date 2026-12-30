@@ -602,7 +602,7 @@ fun SessionListScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             if (onlineHosts.isNotEmpty()) {
-                                Box(
+                                if (io.github.rinceyuan.pilot.ui.chat.AUTOMATIONS_ENTRY_ENABLED) Box(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(CircleShape)
@@ -638,9 +638,9 @@ fun SessionListScreen(
                     }
                 }
             } else {
-                // Single-line title on a 48dp bar leaves more height for the host/session list.
+                // Single-line title on a 44dp bar leaves more height for the host/session list.
                 TopAppBar(
-                    expandedHeight = 48.dp,
+                    expandedHeight = 44.dp,
                     title = {
                         Row(
                             modifier = Modifier
@@ -683,7 +683,7 @@ fun SessionListScreen(
                         IconButton(onClick = onOpenImageStudio) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = "AI 生图 · 改图", tint = GhColors.Primary)
                         }
-                        if (onlineHosts.isNotEmpty()) {
+                        if (io.github.rinceyuan.pilot.ui.chat.AUTOMATIONS_ENTRY_ENABLED && onlineHosts.isNotEmpty()) {
                             IconButton(
                                 onClick = {
                                     automationHostId = state.selectedHostFilterId ?: onlineHosts.firstOrNull()?.id
@@ -814,11 +814,15 @@ fun SessionListScreen(
                     onRemoveOfflineHost = onRemoveOfflineHost
                 )
 
-                // Filter row: default Live first
+                // Filter row: default Live first. The chips stay 32 dp; without the 48 dp minimum touch size the row
+                // no longer carries 8 dp of empty space above and below them.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
@@ -848,6 +852,7 @@ fun SessionListScreen(
                             )
                         }
                     )
+                }
                 }
             }
 
@@ -951,7 +956,7 @@ fun SessionListScreen(
                     contentPadding = PaddingValues(
                         start = if (isLandscape) 12.dp else 16.dp,
                         end = if (isLandscape) 12.dp else 16.dp,
-                        top = 6.dp,
+                        top = 4.dp,
                         bottom = if (isLandscape) 72.dp else 88.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)
@@ -1083,7 +1088,7 @@ private fun HostStatusBanner(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         color = if (hosts.isNotEmpty()) GhColors.Green.copy(alpha = 0.10f) else GhColors.Surface,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
