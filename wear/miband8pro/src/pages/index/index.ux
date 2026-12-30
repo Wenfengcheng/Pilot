@@ -25,6 +25,9 @@
         <text class="dtitle">{{ dTitle }}</text>
         <text class="meta" style="color: {{ metaColor }}">{{ meta }}</text>
       </list-item>
+      <list-item type="stline" class="lineitem" for="{{ stepLines }}">
+        <text class="stline">{{ $item }}</text>
+      </list-item>
       <list-item type="sline" class="lineitem" for="{{ snippetLines }}">
         <text class="sline">{{ $item }}</text>
       </list-item>
@@ -36,6 +39,9 @@
       </list-item>
       <list-item type="qline" class="lineitem" for="{{ questionLines }}">
         <text class="qline">{{ $item }}</text>
+      </list-item>
+      <list-item type="tdline" class="lineitem" for="{{ toolLines }}">
+        <text class="tdline">{{ $item }}</text>
       </list-item>
       <list-item type="approval" class="approval" if="{{ showApproval }}">
         <text class="tool">待批准：{{ tool }}</text>
@@ -149,15 +155,25 @@ function toRow(item) {
   }
 }
 
+// Second line of a session: what a running one is doing, else its state, age and the last sentence of its reply.
 function describe(item) {
+  if (item.run && item.step) return '▶ ' + item.step
   const parts = []
   if (item.pin) parts.push('置顶')
-  if (item.host) parts.push(item.host)
-  parts.push(item.attn ? ATTN_LABEL[item.attn] || '' : item.off ? '离线' : item.run ? '运行中' : '空闲')
+  const state = item.attn ? ATTN_LABEL[item.attn] || '' : item.off ? '离线' : item.run ? '运行中' : ''
+  if (state) parts.push(state)
   if (item.ago !== undefined) {
     parts.push(item.ago < 1 ? '刚刚' : item.ago < 60 ? item.ago + '分钟前' : Math.floor(item.ago / 60) + '小时前')
   }
+  if (item.last) parts.push(item.last)
+  else if (item.host) parts.push(item.host)
   return parts.join(' · ')
+}
+
+function duration(sec) {
+  if (sec < 60) return sec + '秒'
+  if (sec < 3600) return Math.floor(sec / 60) + '分钟'
+  return Math.floor(sec / 3600) + '小时' + Math.floor((sec % 3600) / 60) + '分'
 }
 
 // One page for both the list and a session's detail: on the Band 8 Pro a second page never got its sends out (1.0.11
@@ -183,6 +199,8 @@ export default {
     snippetLines: [],
     questionLines: [],
     blockedLines: [],
+    stepLines: [],
+    toolLines: [],
     showApproval: false,
     showStop: false,
     actionPhrases: [],
@@ -213,7 +231,10 @@ export default {
         savedList: '',
         savedAt: 0,
         listIndex: 0,
-        scrollTimer: null
+        scrollTimer: null,
+        // The open session's last state, to buzz when its turn ends or starts waiting for you.
+        prevRun: null,
+        prevWait: null
       })
     )
   },
@@ -364,6 +385,10 @@ export default {
     this.snippetLines = []
     this.questionLines = []
     this.blockedLines = []
+    this.stepLines = []
+    this.toolLines = []
+    this.rt().prevRun = null
+    this.rt().prevWait = null
     this.showApproval = false
     this.showStop = false
     // No buttons until the phone confirms the session (it may be blocked or offline).
@@ -436,6 +461,9 @@ export default {
     this.snippetLines = wrap(this.snippet, SNIPPET_UNITS, MAX_SNIPPET_LINES, true)
     this.questionLines = wrap(this.question, LINE_UNITS, 6, false)
     this.blockedLines = wrap(this.blocked, LINE_UNITS, 3, false)
+    this.stepLines = msg.run && msg.step && !msg.tool && !msg.q ? wrap('▶ ' + msg.step, LINE_UNITS, 2, false) : []
+    this.toolLines = msg.tool && msg.td ? wrap(msg.td, LINE_UNITS, 4, false) : []
+    this.buzzOnChange(!!msg.run, !!(msg.q || msg.tool))
     this.more = !!msg.more
     // While Copilot waits on a question the phone sends its answers (none: answer it on the phone).
     const phrases = msg.q ? msg.phrases || [] : msg.phrases && msg.phrases.length ? msg.phrases : ['继续']
@@ -453,12 +481,25 @@ export default {
       this.meta = host + '等待批准'
       this.metaColor = '#d29922'
     } else if (msg.run) {
-      this.meta = host + '运行中'
+      this.meta = host + '运行中' + (msg.el !== undefined ? ' · ' + duration(msg.el) : '')
       this.metaColor = '#3fb950'
     } else {
       this.meta = host + (msg.live ? '空闲' : '未连接')
       this.metaColor = msg.live ? '#58a6ff' : '#8b949e'
     }
+  },
+  /** Short buzz when the open session's turn ends, long when it starts waiting for an answer or approval. */
+  buzzOnChange(run, wait) {
+    const rt = this.rt()
+    const known = rt.prevRun !== null
+    if (known && wait && !rt.prevWait) {
+      vibrator.vibrate({ mode: 'long' })
+    } else if (known && rt.prevRun && !run && !wait) {
+      vibrator.vibrate({ mode: 'short' })
+      prompt.showToast({ message: '已完成' })
+    }
+    rt.prevRun = run
+    rt.prevWait = wait
   },
   /** Shows the cached list (if any) until the phone answers; only before the first real list. */
   loadCachedList() {
@@ -736,6 +777,20 @@ export default {
   font-size: 22px;
   color: #c9d1d9;
   background-color: #161b22;
+  lines: 1;
+}
+.stline {
+  width: 296px;
+  height: 30px;
+  font-size: 20px;
+  color: #3fb950;
+  lines: 1;
+}
+.tdline {
+  width: 296px;
+  height: 30px;
+  font-size: 20px;
+  color: #c9d1d9;
   lines: 1;
 }
 .qline {

@@ -101,4 +101,19 @@ class WearProtocolTest {
         val obj = unwrap(WearProtocol.listMessage(items))
         assertEquals(WearProtocol.MAX_LIST_ITEMS, (obj["items"] as JsonArray).size)
     }
+    @Test
+    fun toolDetail_prefersTheCommandOrPathOverTheRawInput() {
+        val shell = ChatPart.ToolCall(id = "a", toolName = "powershell", displayName = "powershell", input = """{"command":"git  push\n origin main","description":"Push"}""")
+        assertEquals("git push origin main", WearProtocol.toolDetail(shell))
+        val edit = ChatPart.ToolCall(id = "b", toolName = "edit", displayName = "edit", input = """{"path":"C:\\a.kt"}""")
+        assertEquals("C:\\a.kt", WearProtocol.toolDetail(edit))
+        val opaque = ChatPart.ToolCall(id = "c", toolName = "x", displayName = "x", input = """{"n":1}""", intention = "Doing x")
+        assertEquals("Doing x", WearProtocol.toolDetail(opaque))
+    }
+
+    @Test
+    fun lastSentence_keepsTheConclusion() {
+        assertEquals("已推送。", WearProtocol.lastSentence("修好了列表。测试通过！已推送。"))
+        assertEquals("ok", WearProtocol.lastSentence("ok"))
+    }
 }

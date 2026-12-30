@@ -2,6 +2,8 @@ package io.github.rinceyuan.pilot.wear
 
 import io.github.rinceyuan.pilot.data.ChatPart
 import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.data.ToolCallStatus
+import io.github.rinceyuan.pilot.network.AhpParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -28,6 +30,8 @@ object WearProtocol {
     const val MAX_SEND_CHARS = 500
     /** One page of the full last reply (about 900 bytes of CJK text). */
     const val PAGE_CHARS = 300
+    const val MAX_STEP_CHARS = 30
+    const val MAX_LAST_LINE_CHARS = 40
 
     /** Attention, most urgent first; the band sorts and colours by it. */
     const val ATTN_APPROVAL = "approval"
@@ -64,7 +68,11 @@ object WearProtocol {
         val updatedMinutesAgo: Long?,
         val pinned: Boolean = false,
         /** Not drivable now (host offline or session closed); listed only because it is pinned. */
-        val offline: Boolean = false
+        val offline: Boolean = false,
+        /** What a running turn is doing right now (see [currentStep]). */
+        val step: String? = null,
+        /** The last sentence of the last reply, for the list's second line. */
+        val lastLine: String? = null
     )
 
     data class Detail(
@@ -84,7 +92,12 @@ object WearProtocol {
         /** Why actions are unavailable, shown instead of them (e.g. the phone shows another chat). */
         val blockedReason: String?,
         /** The last reply is longer than [snippet]: the band can page through it (ReplyPage). */
-        val more: Boolean = false
+        val more: Boolean = false,
+        /** What the tool waiting for approval would do (command, path, …). */
+        val approvalDetail: String? = null,
+        /** The running turn's current step and how long it has run. */
+        val step: String? = null,
+        val runningSeconds: Long? = null
     )
 
     /**
@@ -142,6 +155,8 @@ object WearProtocol {
                     item.updatedMinutesAgo?.let { put("ago", it) }
                     if (item.pinned) put("pin", true)
                     if (item.offline) put("off", true)
+                    item.step?.takeIf { it.isNotBlank() }?.let { put("step", clip(it, MAX_STEP_CHARS)) }
+                    item.lastLine?.takeIf { it.isNotBlank() }?.let { put("last", clip(it, MAX_LAST_LINE_CHARS)) }
                 })
             }
         })
@@ -165,6 +180,9 @@ object WearProtocol {
         })
         d.blockedReason?.let { put("blocked", it) }
         if (d.more) put("more", true)
+        d.approvalDetail?.takeIf { it.isNotBlank() }?.let { put("td", clip(it, 160)) }
+        d.step?.takeIf { it.isNotBlank() }?.let { put("step", clip(it, MAX_STEP_CHARS * 2)) }
+        d.runningSeconds?.let { put("el", it) }
     }
 
     /** The full last reply as plain text, split into pages of [PAGE_CHARS]. */
@@ -212,14 +230,55 @@ object WearProtocol {
         return if (keepEnd) "…" + plain.takeLast(max - 1).trimStart() else plain.take(max - 1).trimEnd() + "…"
     }
 
-    /** The last thing the assistant said in [turns]: its latest reply text, else the latest user prompt. */
+    /**
+     * The last thing the assistant said in [turns]: its latest reply text or task-complete summary (autopilot turns
+     * end with the summary in a task_complete call, not in a reply), else the latest user prompt.
+     */
     fun lastReplyText(turns: List<ChatTurn>): String {
         for (turn in turns.asReversed()) {
             if (turn.isInternal) continue
-            val reply = turn.parts.filterIsInstance<ChatPart.Markdown>().lastOrNull { it.content.isNotBlank() }
-            if (reply != null) return reply.content
+            for (part in turn.parts.asReversed()) {
+                val text = when {
+                    part is ChatPart.Markdown -> part.content
+                    part is ChatPart.ToolCall && AhpParser.isTaskCompleteTool(part) -> AhpParser.extractTaskCompleteSummary(part)
+                    else -> ""
+                }
+                if (text.isNotBlank()) return text
+            }
             if (turn.userText.isNotBlank()) return "你：" + turn.userText
         }
         return ""
+    }
+
+    /** The last sentence of [reply] (its conclusion), for one short list line. */
+    fun lastSentence(reply: String): String {
+        val plain = clip(reply, Int.MAX_VALUE)
+        val sentences = plain.split(Regex("(?<=[。！？!?；;])\\s*")).map { it.trim() }.filter { it.length >= 2 }
+        return clip(sentences.lastOrNull() ?: plain, MAX_LAST_LINE_CHARS)
+    }
+
+    private val DETAIL_KEYS = listOf("command", "cmd", "path", "file_path", "filePath", "url", "query", "pattern", "description")
+
+    /** What [tool] does in a few words: its command, path or query instead of the raw JSON input. */
+    fun toolDetail(tool: ChatPart.ToolCall): String {
+        val input = tool.input.trim()
+        val fromInput = if (input.startsWith("{")) {
+            runCatching {
+                val obj = json.parseToJsonElement(input) as? JsonObject
+                DETAIL_KEYS.firstNotNullOfOrNull { k -> (obj?.get(k) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } }
+            }.getOrNull()
+        } else input.takeIf { it.isNotBlank() }
+        return (fromInput ?: tool.intention.ifBlank { tool.confirmationTitle }).replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** What the running [turn] is doing: its latest running tool, else replying or thinking. */
+    fun currentStep(turn: ChatTurn): String {
+        val tool = turn.parts.filterIsInstance<ChatPart.ToolCall>().lastOrNull { it.status == ToolCallStatus.RUNNING }
+        if (tool != null) {
+            val name = tool.displayName.ifBlank { tool.toolName }
+            val what = toolDetail(tool)
+            return if (what.isBlank() || what == name) name else "$name：$what"
+        }
+        return if (turn.parts.lastOrNull() is ChatPart.Markdown) "正在回复" else "思考中"
     }
 }

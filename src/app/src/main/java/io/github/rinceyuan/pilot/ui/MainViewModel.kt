@@ -4372,7 +4372,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return AhpParser.findPendingInputRequest(listOf(last))
     }
 
-    private fun wearListItems(): List<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem> {
+    /** Last-sentence lines of sessions that are not the live chat, by id, with the lastUpdatedAt they were read at. */
+    private val wearLastLines = HashMap<String, Pair<String?, String>>()
+
+    /** The list's second line for [s]: from the live chat, else from its cached snapshot (re-read only on change). */
+    private suspend fun wearLastLine(s: SessionSummary): String {
+        val p = io.github.rinceyuan.pilot.wear.WearProtocol
+        if (isWearSessionCurrent(s) && liveState.value.turns.isNotEmpty()) return p.lastSentence(p.lastReplyText(liveState.value.turns))
+        wearLastLines[s.id]?.takeIf { it.first == s.lastUpdatedAt }?.let { return it.second }
+        val line = p.lastSentence(p.lastReplyText(wearTurns(s)))
+        wearLastLines[s.id] = s.lastUpdatedAt to line
+        return line
+    }
+
+    /** The live chat's running turn, if [s] is the live chat and it runs. */
+    private fun wearRunningTurn(s: SessionSummary): io.github.rinceyuan.pilot.data.ChatTurn? =
+        if (isWearSessionCurrent(s)) liveState.value.turns.lastOrNull { it.isActive && !it.isInternal } else null
+
+    private suspend fun wearListItems(): List<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem> {
         val st = _uiState.value
         val now = System.currentTimeMillis()
         // Same order as the phone's list: pinned first, then 待办, then the rest (newest first within each).
@@ -4389,7 +4406,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     attention = wearAttention(s),
                     updatedMinutesAgo = updatedMs?.let { ((now - it) / 60_000L).coerceAtLeast(0L) },
                     pinned = st.isPinned(s),
-                    offline = !(s.isLiveCapable && (s.state == "in_progress" || s.state == "idle"))
+                    offline = !(s.isLiveCapable && (s.state == "in_progress" || s.state == "idle")),
+                    step = wearRunningTurn(s)?.let { io.github.rinceyuan.pilot.wear.WearProtocol.currentStep(it) },
+                    lastLine = wearLastLine(s)
                 ) to (updatedMs ?: 0L)
             }
             .sortedWith(compareBy<Pair<io.github.rinceyuan.pilot.wear.WearProtocol.ListItem, Long>> { (item, _) ->
@@ -4416,6 +4435,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = isWearSessionCurrent(session)
         val turns = wearTurns(session)
         val reply = io.github.rinceyuan.pilot.wear.WearProtocol.lastReplyText(turns)
+        val runningTurn = wearRunningTurn(session)
         val defaultPhrases = listOf("继续") + _uiState.value.quickPhrases.filter { it != "继续" && it != "暂停" }
         val input = if (current) wearPendingInput() else null
         val q = input?.questions?.singleOrNull()
@@ -4451,6 +4471,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 tc.displayName.ifBlank { tc.toolName }
             } else null,
             question = question,
+            approvalDetail = if (current) AhpParser.findPendingApprovalTool(live.turns)?.second?.let {
+                io.github.rinceyuan.pilot.wear.WearProtocol.toolDetail(it)
+            } else null,
+            step = runningTurn?.let { io.github.rinceyuan.pilot.wear.WearProtocol.currentStep(it) },
+            runningSeconds = runningTurn?.startedAt?.let { io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(it) }
+                ?.let { ((System.currentTimeMillis() - it.toEpochMilli()) / 1000L).coerceAtLeast(0L) },
             phrases = choices ?: defaultPhrases,
             blockedReason = wearBlockedReason(sid) ?: if (!session.isLiveCapable) "会话不在线" else null
         )
