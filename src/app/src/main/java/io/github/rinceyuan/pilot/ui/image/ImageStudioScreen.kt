@@ -116,7 +116,11 @@ data class ImageStudioSession(
 data class ImageStudioState(
     val sessions: List<ImageStudioSession> = emptyList(),
     val activeSessionId: String? = null,
-    val isGenerating: Boolean = false
+    val isGenerating: Boolean = false,
+    val generatingLabel: String? = null,
+    val unreadCompletedSessionId: String? = null,
+    val unreadCompletedLabel: String? = null,
+    val unreadCompletedPreviewBytes: ByteArray? = null
 ) {
     val activeSession: ImageStudioSession?
         get() = sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
@@ -798,6 +802,89 @@ private fun decodeSampledThumbnail(bytes: ByteArray): Bitmap? = runCatching {
     while (opts.outWidth / sample > 160 || opts.outHeight / sample > 160) sample *= 2
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
+
+@Composable
+fun ImageStudioStatusBanner(
+    state: ImageStudioState,
+    onOpenStudio: (sessionId: String?) -> Unit,
+    onDismissUnread: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val showGenerating = state.isGenerating
+    val showCompleted = !showGenerating && state.unreadCompletedSessionId != null
+    if (!showGenerating && !showCompleted) return
+
+    Surface(
+        color = GhColors.Surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, GhColors.Primary.copy(alpha = 0.55f)),
+        shadowElevation = 4.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onOpenStudio(state.unreadCompletedSessionId ?: state.activeSessionId) }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (showGenerating) {
+                LowPowerSpinner(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GhColors.Primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "正在绘制「${state.generatingLabel ?: "图片"}」…",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "后台运行中 · 点击返回画板",
+                        fontSize = 10.sp,
+                        color = GhColors.TextSecondary
+                    )
+                }
+            } else {
+                val thumb = remember(state.unreadCompletedPreviewBytes) {
+                    state.unreadCompletedPreviewBytes?.let { decodeSampledThumbnail(it) }
+                }
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                    )
+                } else {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GhColors.Primary, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "「${state.unreadCompletedLabel ?: "AI 生图"}」已生成",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhColors.Primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "点击查看成图、继续改图或存相册",
+                        fontSize = 10.sp,
+                        color = GhColors.TextSecondary
+                    )
+                }
+                IconButton(onClick = onDismissUnread, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "关闭提示", tint = GhColors.TextSecondary, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+    }
+}
 
 internal fun savePngToGallery(context: Context, bytes: ByteArray): Result<String> = runCatching {
     val filename = "Pilot_${System.currentTimeMillis()}.png"

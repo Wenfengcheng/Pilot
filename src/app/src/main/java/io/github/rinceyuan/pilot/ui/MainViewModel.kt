@@ -4169,10 +4169,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openImageStudio() {
+    fun openImageStudio(sessionId: String? = null) {
         _uiState.update { st ->
             val ret = if (st.screen == AppScreen.CHAT) AppScreen.CHAT else AppScreen.SESSIONS
-            st.copy(screen = AppScreen.IMAGE_STUDIO, imageStudioReturnScreen = ret)
+            st.copy(
+                screen = AppScreen.IMAGE_STUDIO,
+                imageStudioReturnScreen = ret,
+                imageStudio = st.imageStudio.copy(
+                    activeSessionId = sessionId ?: st.imageStudio.activeSessionId,
+                    unreadCompletedSessionId = null,
+                    unreadCompletedLabel = null,
+                    unreadCompletedPreviewBytes = null
+                )
+            )
         }
         if (!imageStudioLoaded) {
             imageStudioLoaded = true
@@ -4184,7 +4193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         st.copy(
                             imageStudio = st.imageStudio.copy(
                                 sessions = loaded,
-                                activeSessionId = loaded.first().id
+                                activeSessionId = sessionId?.takeIf { id -> loaded.any { it.id == id } } ?: loaded.first().id
                             )
                         )
                     } else {
@@ -4198,6 +4207,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val (ensured, _) = ensureStudioSession(st.imageStudio)
                 st.copy(imageStudio = ensured)
             }
+        }
+    }
+
+    fun dismissImageStudioUnreadBanner() {
+        _uiState.update { st ->
+            st.copy(
+                imageStudio = st.imageStudio.copy(
+                    unreadCompletedSessionId = null,
+                    unreadCompletedLabel = null,
+                    unreadCompletedPreviewBytes = null
+                )
+            )
         }
     }
 
@@ -4275,7 +4296,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?: error("无法读取所选图片")
                     val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
                         ?: error("图片解码失败")
-                    val maxEdge = 1536
+                    // Downscale to <= 1024px JPEG 88% so 4G upload stays ~150KB instead of multi-MB lossless PNG
+                    val maxEdge = 1024
                     val scaled = if (bmp.width > maxEdge || bmp.height > maxEdge) {
                         val scale = maxEdge.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
                         android.graphics.Bitmap.createScaledBitmap(
@@ -4286,10 +4308,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } else bmp
                     val out = java.io.ByteArrayOutputStream()
-                    scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
                     if (scaled !== bmp) scaled.recycle()
                     bmp.recycle()
-                    out.toByteArray() to "image/png"
+                    out.toByteArray() to "image/jpeg"
                 }
             }
             loaded.onSuccess { (bytes, mime) ->
@@ -4368,7 +4390,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 imageStudio = ensuredState.copy(
                     sessions = nextSessions,
                     activeSessionId = targetSessionId,
-                    isGenerating = true
+                    isGenerating = true,
+                    generatingLabel = displayPrompt.take(16),
+                    unreadCompletedSessionId = null,
+                    unreadCompletedLabel = null,
+                    unreadCompletedPreviewBytes = null
                 )
             )
         }
@@ -4413,16 +4439,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 snapshotToSave = nextSessions
+                val outBytes = result.getOrNull()
+                val awayFromStudio = st.screen != AppScreen.IMAGE_STUDIO
                 st.copy(
                     imageStudio = st.imageStudio.copy(
                         sessions = nextSessions,
-                        isGenerating = false
+                        isGenerating = false,
+                        generatingLabel = null,
+                        unreadCompletedSessionId = if (outBytes != null && awayFromStudio) targetSessionId else st.imageStudio.unreadCompletedSessionId,
+                        unreadCompletedLabel = if (outBytes != null && awayFromStudio) displayPrompt.take(16) else st.imageStudio.unreadCompletedLabel,
+                        unreadCompletedPreviewBytes = if (outBytes != null && awayFromStudio) outBytes else st.imageStudio.unreadCompletedPreviewBytes
                     )
                 )
             }
             snapshotToSave?.let { list ->
                 withContext(Dispatchers.IO) { imageStudioStore.saveAll(list) }
             }
+            val outBytes = result.getOrNull()
+            if (outBytes != null && (_uiState.value.screen != AppScreen.IMAGE_STUDIO || !PinnedSessionRefreshWorker.isForegroundAppActive)) {
+                postImageStudioCompletedNotification(
+                    sessionId = targetSessionId,
+                    label = displayPrompt.take(24),
+                    imageBytes = outBytes
+                )
+            }
+        }
+    }
+
+    private fun postImageStudioCompletedNotification(sessionId: String, label: String, imageBytes: ByteArray) {
+        val ctx = getApplication<Application>()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+            val channelId = "pilot_image_studio"
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                nm.getNotificationChannel(channelId) == null
+            ) {
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel(
+                        channelId,
+                        "AI 生图完成提醒",
+                        android.app.NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                )
+            }
+            val intent = android.content.Intent(ctx, io.github.rinceyuan.pilot.MainActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(io.github.rinceyuan.pilot.MainActivity.EXTRA_OPEN_IMAGE_STUDIO_SESSION_ID, sessionId)
+            }
+            val pi = android.app.PendingIntent.getActivity(
+                ctx,
+                sessionId.hashCode(),
+                intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val builder = androidx.core.app.NotificationCompat.Builder(ctx, channelId)
+                .setSmallIcon(android.R.drawable.ic_menu_gallery)
+                .setContentTitle("AI 生图已完成")
+                .setContentText("「$label」已生成，点击查看")
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+            if (bmp != null) {
+                builder.setLargeIcon(bmp)
+                builder.setStyle(
+                    androidx.core.app.NotificationCompat.BigPictureStyle()
+                        .bigPicture(bmp)
+                        .bigLargeIcon(null as android.graphics.Bitmap?)
+                )
+            }
+            nm.notify(9401, builder.build())
         }
     }
 

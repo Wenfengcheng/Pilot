@@ -108,11 +108,17 @@ class CopilotImageClient(
         val startedAt = System.currentTimeMillis()
         try {
             http.newCall(req).execute().use { resp ->
-                val elapsed = System.currentTimeMillis() - startedAt
+                val headersAt = System.currentTimeMillis()
                 val raw = resp.body.string()
+                val bodyDoneAt = System.currentTimeMillis()
+                val ttfbMs = headersAt - startedAt
+                val downloadMs = bodyDoneAt - headersAt
                 if (!resp.isSuccessful) {
                     val detail = extractErrorMessage(raw, json)
-                    onDiagEvent?.invoke("ImageStudio", "$op failed http=${resp.code} elapsed=${elapsed}ms detail=${detail.take(120)}")
+                    onDiagEvent?.invoke(
+                        "ImageStudio",
+                        "$op failed http=${resp.code} ttfb=${ttfbMs}ms dl=${downloadMs}ms detail=${detail.take(120)}"
+                    )
                     val friendly = when (resp.code) {
                         401 -> "登录凭据已失效 (HTTP 401)，请重新登录"
                         403 -> "当前账号无权调用 GPT Image 2.5 Flare (HTTP 403)"
@@ -122,7 +128,12 @@ class CopilotImageClient(
                     throw IllegalStateException(if (detail.isNotBlank()) "$friendly：$detail" else friendly)
                 }
                 val bytes = parseImageResponseBytes(raw, json)
-                onDiagEvent?.invoke("ImageStudio", "$op ok http=${resp.code} outBytes=${bytes.size} elapsed=${elapsed}ms")
+                val decodeMs = System.currentTimeMillis() - bodyDoneAt
+                val totalMs = System.currentTimeMillis() - startedAt
+                onDiagEvent?.invoke(
+                    "ImageStudio",
+                    "$op ok http=${resp.code} rawLen=${raw.length} outBytes=${bytes.size} ttfb=${ttfbMs}ms dl=${downloadMs}ms decode=${decodeMs}ms total=${totalMs}ms"
+                )
                 return bytes
             }
         } catch (e: Exception) {
