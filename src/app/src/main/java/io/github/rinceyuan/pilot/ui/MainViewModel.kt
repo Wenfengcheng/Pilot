@@ -646,8 +646,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?.let { id -> st.environments.firstOrNull { it.id == id && it.status == "online" } } ?: return@launch
                 val uri = session.ahpResourceUri?.takeIf { it.isNotBlank() } ?: return@launch
                 alertDetailMutex.withLock {
-                    runCatching { ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) }.getOrNull()
-                        .also { if (it != null) pinnedPrewarmer.noteCaughtUp(session.id) }
+                    // The prewarm triggered by the same event may have caught it up already (device: a prewarm, then
+                    // this 3 s later fetching just 2 more actions): use that snapshot.
+                    ahpClient.getCachedSessionSnapshot(uri)?.takeIf { it.cachedAtMs >= now - 2_000L }
+                        ?: runCatching { ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) }.getOrNull()
+                            .also { if (it != null) pinnedPrewarmer.noteCaughtUp(session.id) }
                 }?.turns ?: return@launch
             }
             val detail = attentionDetail(turns, alert.attention) ?: return@launch
