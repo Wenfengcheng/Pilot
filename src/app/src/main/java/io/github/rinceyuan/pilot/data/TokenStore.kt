@@ -193,6 +193,45 @@ class TokenStore internal constructor(
         return DEFAULT_QUICK_PHRASES
     }
 
+    fun getAllSessionQuickPhrases(): Map<String, List<String>> {
+        val raw = prefs.getString("session_quick_phrases_v1", null) ?: return emptyMap()
+        return runCatching {
+            val decoded = snapshotJson.decodeFromString<Map<String, List<String>>>(raw)
+            val out = LinkedHashMap<String, List<String>>()
+            for ((k, v) in decoded) {
+                val list = v.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+                if (k.isNotBlank() && list.isNotEmpty()) out[k] = list
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveSessionQuickPhrases(sessionKey: String, phrases: List<String>): Map<String, List<String>> {
+        val key = sessionKey.trim()
+        if (key.isEmpty()) return getAllSessionQuickPhrases()
+        val cleaned = phrases
+            .map { it.replace('\r', ' ').replace('\n', ' ').trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(10)
+        val current = LinkedHashMap(getAllSessionQuickPhrases())
+        current.remove(key)
+        if (cleaned.isNotEmpty()) {
+            current[key] = cleaned
+        }
+        // Bounded 50-session LRU
+        while (current.size > 50) {
+            val oldestKey = current.keys.firstOrNull() ?: break
+            current.remove(oldestKey)
+        }
+        val encoded = snapshotJson.encodeToString<Map<String, List<String>>>(current)
+        prefs.edit { putString("session_quick_phrases_v1", encoded) }
+        return current
+    }
+
+    fun removeSessionQuickPhrases(sessionKey: String): Map<String, List<String>> =
+        saveSessionQuickPhrases(sessionKey, emptyList())
+
     /**
      * Session URIs whose last turn failed because a providers.json model was unavailable: the session was woken by the
      * host for the phone and is not open in a terminal on the PC. Entries expire after [PC_NOT_OPEN_TTL_MS].
