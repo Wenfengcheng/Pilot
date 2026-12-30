@@ -281,6 +281,20 @@ object WearProtocol {
         return clip(sentences.lastOrNull() ?: plain, MAX_LAST_LINE_CHARS)
     }
 
+    /**
+     * The conclusion of [reply] for a notification: its last paragraph (with the one before when that is only a
+     * line), as plain text, at most [maxChars] (keeping the end).
+     */
+    fun conclusion(reply: String, maxChars: Int = 300): String {
+        val paragraphs = reply.split(Regex("\\n\\s*\\n"))
+            .map { clip(it, Int.MAX_VALUE).replace(TASK_COMPLETED_PREFIX, "") }
+            .filter { it.isNotBlank() }
+        if (paragraphs.isEmpty()) return ""
+        var out = paragraphs.last()
+        if (out.length < 30 && paragraphs.size > 1) out = paragraphs[paragraphs.size - 2] + " " + out
+        return clip(out, maxChars, keepEnd = true)
+    }
+
     /** The host's "✓ Task completed:" label in front of a task_complete summary. */
     private val TASK_COMPLETED_PREFIX = Regex("^\\s*✓?\\s*Task completed:\\s*", RegexOption.IGNORE_CASE)
 

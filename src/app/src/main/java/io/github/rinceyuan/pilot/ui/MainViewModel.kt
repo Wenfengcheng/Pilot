@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -605,7 +606,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sessionTitle = alert.sessionTitle,
                 attention = alert.attention
             )
+            fillCrossHostAlertDetail(alert)
         }
+    }
+
+    /** One small catch-up of a session at a time, for alert texts (they also run while the screen is off). */
+    private val alertDetailMutex = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Replaces the generic text of [alert] with what the session concluded or asks. The alert goes out at once;
+     * the session's snapshot is usually older than the event, so it is caught up first (one incremental
+     * reconnect, like a prewarm, also while the screen is off) and the alert is then updated silently.
+     */
+    private fun fillCrossHostAlertDetail(alert: PendingCrossHostAlert) {
+        viewModelScope.launch {
+            val st = _uiState.value
+            val session = st.sessions.firstOrNull { it.id == alert.sessionId } ?: return@launch
+            val live = liveState.value
+            val turns = if (isWearSessionCurrent(session) && live.turns.isNotEmpty() && !ahpSuspendedForScreenOff) {
+                live.turns
+            } else {
+                if (st.isNetworkOffline || (st.pinnedPrewarmWifiOnly && !isUnmeteredNetwork())) return@launch
+                val token = tokenStore.token?.takeIf { it.isNotBlank() } ?: return@launch
+                val env = session.environmentId
+                    ?.let { id -> st.environments.firstOrNull { it.id == id && it.status == "online" } } ?: return@launch
+                val uri = session.ahpResourceUri?.takeIf { it.isNotBlank() } ?: return@launch
+                alertDetailMutex.withLock {
+                    runCatching { ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) }.getOrNull()
+                }?.turns ?: return@launch
+            }
+            val detail = attentionDetail(turns, alert.attention) ?: return@launch
+            diagnosticsLog.record("Attention", "alert text filled ${alert.sessionId.take(8)} ${alert.attention}")
+            CopilotIslandService.notifyCrossHostSessionAttention(
+                context = getApplication(),
+                sessionId = alert.sessionId,
+                hostName = alert.hostName,
+                sessionTitle = alert.sessionTitle,
+                attention = alert.attention,
+                detail = detail,
+                update = true
+            )
+            refreshSessionLastLine(alert.sessionId)
+        }
+    }
+
+    /** What a session waiting for the user asks (question, or the command to approve), else what it concluded. */
+    private fun attentionDetail(turns: List<io.github.rinceyuan.pilot.data.ChatTurn>, attention: SessionAttention): String? {
+        val p = io.github.rinceyuan.pilot.wear.WearProtocol
+        if (attention == SessionAttention.NEEDS_ATTENTION) {
+            AhpParser.findPendingInputRequest(turns)?.let { req ->
+                val q = req.questions.singleOrNull()
+                val text = q?.let { listOf(it.title, it.message).firstOrNull { s -> s.isNotBlank() } } ?: req.message
+                if (text.isNotBlank()) return p.clip(text, 300)
+            }
+            AhpParser.findPendingApprovalTool(turns)?.second?.let { tool ->
+                return "待批准：" + p.toolDetail(tool).ifBlank { tool.displayName }.let { p.clip(it, 280) }
+            }
+        }
+        val reply = p.lastReplyText(turns)
+        if (reply.isBlank() || reply.startsWith("你：")) return null
+        return p.conclusion(reply).takeIf { it.isNotBlank() }
     }
 
     init {

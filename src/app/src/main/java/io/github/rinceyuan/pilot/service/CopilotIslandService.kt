@@ -589,6 +589,9 @@ class CopilotIslandService : Service() {
         // One fixed id with a per-session tag: hashing ids into slots let two sessions replace / cancel each other.
         private fun crossHostNotificationTag(sessionId: String): String = "xhost:$sessionId"
 
+        /** When each cross-host alert was first posted, so filling in its text keeps its time. */
+        private val crossHostAlertTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
         /**
          * Posts a system notification for a background / cross-host session that just finished
          * or paused waiting for approval/input. Tapping the notification deep-links directly
@@ -599,13 +602,26 @@ class CopilotIslandService : Service() {
             sessionId: String,
             hostName: String?,
             sessionTitle: String,
-            attention: SessionAttention
+            attention: SessionAttention,
+            /** What it concluded / asks (shown instead of the generic text). */
+            detail: String? = null,
+            /** Fill [detail] into the alert already shown: silently, and only while it is still there. */
+            update: Boolean = false
         ) {
             val alertKey = "$sessionId:${attention.name}"
-            if (activeCrossHostAlerts[sessionId] == alertKey) return
-            activeCrossHostAlerts[sessionId] = alertKey
-
             val appCtx = context.applicationContext
+            if (update) {
+                if (activeCrossHostAlerts[sessionId] != alertKey || detail.isNullOrBlank()) return
+                val nm = appCtx.getSystemService(NotificationManager::class.java)
+                val shown = runCatching {
+                    nm.activeNotifications.any { it.id == CROSS_HOST_ALERT_BASE_ID && it.tag == crossHostNotificationTag(sessionId) }
+                }.getOrDefault(false)
+                if (!shown) return
+            } else {
+                if (activeCrossHostAlerts[sessionId] == alertKey) return
+                activeCrossHostAlerts[sessionId] = alertKey
+            }
+
             val channelId = if (attention == SessionAttention.NEEDS_ATTENTION) {
                 ensureAlertChannel(appCtx)
                 ALERT_CHANNEL_ID
@@ -629,13 +645,19 @@ class CopilotIslandService : Service() {
 
             val hostPrefix = hostName?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
             val cleanTitle = sessionTitle.ifBlank { "Copilot 会话" }
-            val (title, body) = when (attention) {
+            val (title, genericBody) = when (attention) {
                 SessionAttention.NEEDS_ATTENTION ->
                     "${hostPrefix}待处理 · $cleanTitle" to "宿主机上的 Copilot 会话正在等待你的审批或回复 · 点击直达"
                 SessionAttention.COMPLETED ->
                     "${hostPrefix}已完成 · $cleanTitle" to "后台会话已完成运行 · 点击直达"
             }
-            bandAlertSink?.invoke(title, body)
+            val body = detail?.takeIf { it.isNotBlank() } ?: genericBody
+            val postedAt = if (update) {
+                crossHostAlertTimes[sessionId] ?: System.currentTimeMillis()
+            } else {
+                System.currentTimeMillis().also { crossHostAlertTimes[sessionId] = it }
+            }
+            if (!update) bandAlertSink?.invoke(title, body)
 
             val builder = Notification.Builder(appCtx, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -649,8 +671,9 @@ class CopilotIslandService : Service() {
                     else Notification.CATEGORY_STATUS
                 )
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setWhen(System.currentTimeMillis())
+                .setWhen(postedAt)
                 .setShowWhen(true)
+                .setOnlyAlertOnce(update)
 
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             runCatching { nm.notify(crossHostNotificationTag(sessionId), CROSS_HOST_ALERT_BASE_ID, builder.build()) }

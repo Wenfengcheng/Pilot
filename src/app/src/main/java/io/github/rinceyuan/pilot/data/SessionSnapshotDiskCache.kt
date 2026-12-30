@@ -324,11 +324,13 @@ class SessionSnapshotDiskCache internal constructor(
         private const val DIR_NAME = "session_snapshots_v1"
         private const val FILE_EXT = ".enc"
         private const val SCHEMA_VERSION = 1
-        internal const val MAX_DISK_SESSIONS = 8
+        // A snapshot file is 0.7-1 MB for a busy agentic chat: 5 MB / 8 kept only ~6 of the ~20 live sessions, and
+        // reopening an evicted long chat meant a full 39-chunk download (device: 20-23 s instead of ~2 s).
+        internal const val MAX_DISK_SESSIONS = 32
         internal const val MAX_DISK_TURNS_PER_SESSION = 25
         internal const val MAX_TOOL_FIELD_CHARS = 4_096
         internal const val MAX_MARKDOWN_CHARS = 16_384
-        internal const val MAX_TOTAL_DISK_BYTES = 5L * 1024L * 1024L
+        internal const val MAX_TOTAL_DISK_BYTES = 32L * 1024L * 1024L
         internal const val MAX_SINGLE_FILE_BYTES = 1024L * 1024L
         private const val TRUNCATION_SUFFIX = "\n… (cached preview truncated)"
         internal val CACHE_AAD: ByteArray =

@@ -128,4 +128,11 @@ class WearProtocolTest {
         val replying = ChatTurn(id = "t", parts = listOf(tool("a", done), tool("b", io.github.rinceyuan.pilot.data.ToolCallStatus.FAILED), ChatPart.Markdown("m", "好")))
         assertEquals(listOf("√ edit：a.kt", "× edit：b.kt", "→ 正在回复"), WearProtocol.recentSteps(replying))
     }
+
+    @Test
+    fun conclusion_isTheLastParagraphWithoutTheTaskCompletedLabel() {
+        val reply = "✓ Task completed: 修好了。\n\n**原因**：缓存太小。\n\n已推送 abc123，请更新手环。"
+        assertEquals("原因：缓存太小。 已推送 abc123，请更新手环。", WearProtocol.conclusion(reply))
+        assertEquals("已完成。", WearProtocol.conclusion("✓ Task completed: 已完成。"))
+    }
 }
