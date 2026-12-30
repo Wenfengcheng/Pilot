@@ -592,6 +592,18 @@ class CopilotIslandService : Service() {
         /** When each cross-host alert was first posted, so filling in its text keeps its time. */
         private val crossHostAlertTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+        /** Text of each session's cross-host alert as last shown (generic or filled in). */
+        private val crossHostAlertBodies = ConcurrentHashMap<String, String>()
+
+        /**
+         * Alerts withdrawn because the session's state flipped away, not because the user opened it: sessionId to
+         * (alert key, when). Device: a session's state went completed -> in_progress -> completed within ~5 s at the
+         * end of a turn, and each flip back posted (and buzzed) the same 已完成 again.
+         */
+        private val flapCancelledCrossHostAlerts = ConcurrentHashMap<String, Pair<String, Long>>()
+        private const val CROSS_HOST_FLAP_WINDOW_MS = 60_000L
+        private const val QUIET_CROSS_HOST_GROUP = "pilot_cross_host_quiet"
+
         /**
          * Posts a system notification for a background / cross-host session that just finished
          * or paused waiting for approval/input. Tapping the notification deep-links directly
@@ -621,6 +633,9 @@ class CopilotIslandService : Service() {
                 if (activeCrossHostAlerts[sessionId] == alertKey) return
                 activeCrossHostAlerts[sessionId] = alertKey
             }
+            // The same alert back within a minute of a state flip: show it again quietly, as it was.
+            val flapped = !update && flapCancelledCrossHostAlerts.remove(sessionId)
+                ?.takeIf { (key, at) -> key == alertKey && System.currentTimeMillis() - at < CROSS_HOST_FLAP_WINDOW_MS } != null
 
             val channelId = if (attention == SessionAttention.NEEDS_ATTENTION) {
                 ensureAlertChannel(appCtx)
@@ -651,13 +666,16 @@ class CopilotIslandService : Service() {
                 SessionAttention.COMPLETED ->
                     "${hostPrefix}已完成 · $cleanTitle" to "后台会话已完成运行 · 点击直达"
             }
-            val body = detail?.takeIf { it.isNotBlank() } ?: genericBody
-            val postedAt = if (update) {
+            val body = detail?.takeIf { it.isNotBlank() }
+                ?: crossHostAlertBodies[sessionId]?.takeIf { flapped }
+                ?: genericBody
+            crossHostAlertBodies[sessionId] = body
+            val postedAt = if (update || flapped) {
                 crossHostAlertTimes[sessionId] ?: System.currentTimeMillis()
             } else {
                 System.currentTimeMillis().also { crossHostAlertTimes[sessionId] = it }
             }
-            if (!update) bandAlertSink?.invoke(title, body)
+            if (!update && !flapped) bandAlertSink?.invoke(title, body)
 
             val builder = Notification.Builder(appCtx, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -674,13 +692,23 @@ class CopilotIslandService : Service() {
                 .setWhen(postedAt)
                 .setShowWhen(true)
                 .setOnlyAlertOnce(update)
+            if (flapped) {
+                // A grouped notification that alerts only through its group's summary (never posted) makes no sound.
+                builder.setGroup(QUIET_CROSS_HOST_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            }
 
             val nm = appCtx.getSystemService(NotificationManager::class.java)
             runCatching { nm.notify(crossHostNotificationTag(sessionId), CROSS_HOST_ALERT_BASE_ID, builder.build()) }
         }
 
         fun cancelCrossHostSessionAlert(context: Context, sessionId: String, force: Boolean = false) {
-            val removed = activeCrossHostAlerts.remove(sessionId) != null
+            val removedKey = activeCrossHostAlerts.remove(sessionId)
+            if (force) {
+                flapCancelledCrossHostAlerts.remove(sessionId)
+            } else if (removedKey != null) {
+                flapCancelledCrossHostAlerts[sessionId] = removedKey to System.currentTimeMillis()
+            }
+            val removed = removedKey != null
             if (!removed && !force) return
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
             runCatching { nm.cancel(crossHostNotificationTag(sessionId), CROSS_HOST_ALERT_BASE_ID) }
@@ -689,6 +717,7 @@ class CopilotIslandService : Service() {
         fun cancelAllCrossHostAlerts(context: Context) {
             val ids = activeCrossHostAlerts.keys.toList()
             activeCrossHostAlerts.clear()
+            flapCancelledCrossHostAlerts.clear()
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
             for (sid in ids) {
                 runCatching { nm.cancel(crossHostNotificationTag(sid), CROSS_HOST_ALERT_BASE_ID) }

@@ -2413,6 +2413,11 @@ internal suspend fun AhpSessionClient.tryHotIncrementalReplay(
         if (!appliedSnapshot && (resultType != "replay" || cached.sessionUri in missing || chatUri in missing || hostRestarted)) {
             // The caller reloads full snapshots on this still-open socket; held live actions predate them.
             discardReplayGate(gateToken)
+            // Channels the host no longer knows (the session was unloaded) fail the same way on the next open: device,
+            // the same seq failed twice within 20 s, each time ~1 s before the full subscribe it ends in anyway.
+            if (cached.sessionUri in missing || chatUri in missing) {
+                hotReplayFailedAtMs[cached.sessionUri] = System.currentTimeMillis()
+            }
             onDiagEvent?.invoke(
                 "AhpPerf",
                 "hotIncremental fallback type=$resultType missing=${missing.size} seq=${cached.lastServerSeq}"

@@ -1823,7 +1823,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (definitelyMissing) {
                 // No cloud record (never synced, or sync off): retrying every minute only repeats the miss.
                 // Persisted so a recreated ViewModel (back out of the app, reopen) does not re-ask at once.
-                hydratedCloudLookupAtMs[sessionId] = now + CLOUD_HYDRATE_MISS_BACKOFF_MS
+                // A session idle for a day will not sync later either (device: the same 6 host-only sessions
+                // 404ed again every 6 h).
+                val updatedAt = candidates.firstOrNull { it.id == sessionId }?.lastUpdatedAt
+                    ?.let { io.github.rinceyuan.pilot.network.parseIsoInstantOrNull(it)?.toEpochMilli() }
+                val idle = updatedAt != null && now - updatedAt > 24 * 60 * 60_000L
+                hydratedCloudLookupAtMs[sessionId] = now + if (idle) CLOUD_HYDRATE_IDLE_MISS_BACKOFF_MS else CLOUD_HYDRATE_MISS_BACKOFF_MS
                 tokenStore.setCloudLookupBackoff(hydratedCloudLookupAtMs.filterValues { it > now })
             } else if (detail != null) {
                 hydratedCloudSessionCache[sessionId] = detail
@@ -6232,6 +6237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREWARM_DISCOVERY_WAIT_MS = 12_000L
         // A local-only session never gets a cloud record (one created later reaches the list via listSessions).
         private const val CLOUD_HYDRATE_MISS_BACKOFF_MS = 6 * 60 * 60_000L
+        private const val CLOUD_HYDRATE_IDLE_MISS_BACKOFF_MS = 7 * 24 * 60 * 60_000L
         private const val CHAT_FEED_REFRESH_MIN_INTERVAL_MS = 60_000L
         private const val LIST_FEED_REFRESH_MIN_INTERVAL_MS = 10_000L
     }
