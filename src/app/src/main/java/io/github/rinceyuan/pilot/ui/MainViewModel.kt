@@ -267,7 +267,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         },
         resolveToken = { tokenStore.token },
         resolveHost = { envId -> _uiState.value.environments.firstOrNull { it.id == envId && it.status == "online" } },
-        isPinned = { session -> _uiState.value.isPinned(session) },
+        isPinned = { session -> isPrewarmTarget(session) },
         loadCachedSnapshot = { uri -> ahpClient.loadCachedSessionSnapshot(uri) },
         runPrewarm = { token, env, uri -> ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) },
         onPrewarmed = { sessionId, snapshot ->
@@ -284,6 +284,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     )
+
+    /** Pinned sessions, and those waiting for the user (待办 / 未读): the ones opened next. */
+    private fun isPrewarmTarget(session: SessionSummary): Boolean {
+        val st = _uiState.value
+        return st.isPinned(session) || st.attentionSessions[session.id] != null
+    }
 
     private fun isUnmeteredNetwork(): Boolean {
         val cm = connectivityManager ?: return false
@@ -921,7 +927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val affectedPinned = latestSessions.filter { s ->
                         s.taskId == ev.taskId &&
                             (targetId == null || s.id == targetId) &&
-                            _uiState.value.isPinned(s)
+                            isPrewarmTarget(s)
                     }
                     if (affectedPinned.isNotEmpty()) {
                         pinnedPrewarmer.enqueue(affectedPinned, requireNewerThanCache = false)
@@ -1800,11 +1806,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncPinnedBackgroundSchedule()
                 restoreLocallyPinnedTasksOnce(token)
                 if (isAppInForeground && checkScreenInteractive() && !ahpSuspendedForScreenOff) {
-                    val pinnedToCheck = selectPinnedSessions(
-                        mergedInitial,
-                        pins,
-                        _uiState.value.localPinnedSessionIds
-                    )
+                    val attention = _uiState.value.attentionSessions
+                    // 待办 / 未读 first: the session the user opens next is usually one of them.
+                    val pinnedToCheck = (
+                        mergedInitial.filter { attention[it.id] == SessionAttention.NEEDS_ATTENTION && it.isLiveCapable } +
+                            mergedInitial.filter { attention[it.id] == SessionAttention.COMPLETED && it.isLiveCapable } +
+                            selectPinnedSessions(mergedInitial, pins, _uiState.value.localPinnedSessionIds)
+                        ).distinctBy { it.id }
                     if (pinnedToCheck.isNotEmpty()) {
                         pinnedPrewarmer.enqueue(
                             pinnedToCheck,
@@ -3137,16 +3145,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .mapNotNull { it.environmentId }
             .distinct()
             .filter { id -> usable.any { it.id == id } }
-        ahpClient.preferredParkHostIds = pinnedHostIds.toSet()
+        // Hosts of sessions waiting for the user (待办 first, then 未读) come before the pinned ones: those are
+        // the sessions opened next (from the list, the chat badge, a notification or the band).
+        val attentionHostIds = st.sessions
+            .filter { it.isLiveCapable && st.attentionSessions[it.id] != null }
+            .sortedBy { if (st.attentionSessions[it.id] == SessionAttention.NEEDS_ATTENTION) 0 else 1 }
+            .mapNotNull { it.environmentId }
+            .distinct()
+            .filter { id -> usable.any { it.id == id } }
+        ahpClient.preferredParkHostIds = (attentionHostIds + pinnedHostIds).toSet()
         // Then the hosts of the sessions opened last: after a screen-off sleep or a network change their sockets are
         // gone, and the next open of one of them otherwise pays the whole handshake (device: 26 of 120 opens).
         val recentHostIds = synchronized(recentlyOpenedHostIds) { recentlyOpenedHostIds.toList() }
-            .filter { id -> id !in pinnedHostIds && usable.any { it.id == id } }
+            .filter { id -> id !in pinnedHostIds && id !in attentionHostIds && usable.any { it.id == id } }
         fun isWarm(id: String) = ahpClient.isConnectedToHost(id) || ahpClient.hasParkedConnection(id)
         val now = System.currentTimeMillis()
         fun coolingDown(id: String) = now - (lastPrewarmAtByHost[id] ?: 0L) < 20_000L
         // Warming another host parks the current socket; never push out more than the pool can keep.
-        val candidateIds = (pinnedHostIds + recentHostIds).take(ahpClient.maxParkedConnections + 1)
+        val candidateIds = (attentionHostIds + pinnedHostIds.filter { it !in attentionHostIds } + recentHostIds)
+            .take(ahpClient.maxParkedConnections + 1)
         val warmTargetId = candidateIds.firstOrNull { !isWarm(it) && !coolingDown(it) }
         val targetHost = warmTargetId?.let { id -> usable.first { it.id == id } } ?: run {
             val preferred = st.selectedHostFilterId?.let { id -> usable.firstOrNull { it.id == id } } ?: usable.firstOrNull()
@@ -3168,6 +3185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val reason = when (targetHost.id) {
+            in attentionHostIds -> "attention"
             in pinnedHostIds -> "pinned"
             in recentHostIds -> "recent"
             else -> "default"

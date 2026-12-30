@@ -529,6 +529,21 @@ fun ChatScreen(
         )
     }
 
+    // The session this chat was switched from (Alt+Tab style): a chip switches back, and back again.
+    var previousSessionId by remember { mutableStateOf<String?>(null) }
+    val currentSessionId = switchableSessions.firstOrNull { s ->
+        val curUri = liveState.sessionUri
+        !curUri.isNullOrBlank() && (s.ahpResourceUri == curUri || curUri.endsWith("/${s.id}"))
+    }?.id
+    val previousSession = previousSessionId?.takeIf { it != currentSessionId }
+        ?.let { id -> switchableSessions.firstOrNull { it.id == id } }
+    val switchFromChat: (SessionSummary) -> Unit = { target ->
+        if (target.id != currentSessionId) {
+            currentSessionId?.let { previousSessionId = it }
+            onSwitchSession(target)
+        }
+    }
+
     if (showSessionSwitcherSheet) {
         QuickSessionSwitcherBottomSheet(
             sessions = switchableSessions,
@@ -537,7 +552,7 @@ fun ChatScreen(
             hostNameForEnv = hostNameForEnv,
             onSelectSession = { target ->
                 showSessionSwitcherSheet = false
-                onSwitchSession(target)
+                switchFromChat(target)
             },
             onDismiss = { showSessionSwitcherSheet = false }
         )
@@ -826,9 +841,13 @@ fun ChatScreen(
                                     OtherAttentionBadge(
                                         needsCount = otherNeedsCount,
                                         unreadCount = otherUnreadCount,
-                                        onClick = { nextAttentionSession?.let(onSwitchSession) },
+                                        onClick = { nextAttentionSession?.let(switchFromChat) },
                                         onLongClick = { showSessionSwitcherSheet = true }
                                     )
+                                }
+                                previousSession?.let { prev ->
+                                    Spacer(Modifier.width(4.dp))
+                                    BackToPreviousChip(title = prev.displayTitle, onClick = { switchFromChat(prev) })
                                 }
                             }
                             if (isLiveConnected) {
@@ -929,7 +948,7 @@ fun ChatScreen(
                                     OtherAttentionBadge(
                                         needsCount = otherNeedsCount,
                                         unreadCount = otherUnreadCount,
-                                        onClick = { nextAttentionSession?.let(onSwitchSession) },
+                                        onClick = { nextAttentionSession?.let(switchFromChat) },
                                         onLongClick = { showSessionSwitcherSheet = true }
                                     )
                                 }
@@ -941,6 +960,10 @@ fun ChatScreen(
                                     lineHeight = 13.sp,
                                     color = statusColor
                                 )
+                                previousSession?.let { prev ->
+                                    Spacer(Modifier.width(5.dp))
+                                    BackToPreviousChip(title = prev.displayTitle, onClick = { switchFromChat(prev) })
+                                }
                                 if (liveState.workingDirectory.isNotBlank()) {
                                     Text(
                                         text = " · ${liveState.workingDirectory}",
@@ -2286,5 +2309,30 @@ private fun OtherAttentionBadge(
                 softWrap = false
             )
         }
+    }
+}
+
+/** 「↩ 会话名」: back to the session this chat was switched from. */
+@Composable
+private fun BackToPreviousChip(title: String, onClick: () -> Unit) {
+    Surface(
+        color = GhColors.SurfaceVariant,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(0.7.dp, GhColors.Border),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = "↩ " + title.ifBlank { "上一个会话" },
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            color = GhColors.Primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = 120.dp)
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+        )
     }
 }
