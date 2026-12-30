@@ -32,6 +32,8 @@ object WearProtocol {
     const val PAGE_CHARS = 300
     const val MAX_STEP_CHARS = 30
     const val MAX_LAST_LINE_CHARS = 40
+    /** About 16 band lines: what the detail shows of a reply before 查看全文. */
+    const val SNIPPET_BUDGET = 180
 
     /** Attention, most urgent first; the band sorts and colours by it. */
     const val ATTN_APPROVAL = "approval"
@@ -49,6 +51,8 @@ object WearProtocol {
          */
         data class Hello(val version: String?, val info: String? = null) : Incoming
         data object ListRequest : Incoming
+        /** Pulled down on the band's list: reload the sessions, not only resend the list. */
+        data object Refresh : Incoming
         /** The band app is still open (keeps updates coming); nothing else to do. */
         data object Ping : Incoming
         /** The band app is closing: stop treating it as open. */
@@ -130,6 +134,7 @@ object WearProtocol {
         return when (str("t")) {
             "hello" -> Incoming.Hello(str("ver").take(20).ifEmpty { null }, str("i").take(80).ifEmpty { null })
             "list" -> Incoming.ListRequest
+            "refresh" -> Incoming.Refresh
             "ping" -> Incoming.Ping
             "open" -> sid.takeIf { it.isNotEmpty() }?.let { Incoming.Open(it) }
             "send" -> {
@@ -182,7 +187,7 @@ object WearProtocol {
         put("connecting", d.connecting)
         put("run", d.running)
         d.attention?.let { put("attn", it) }
-        put("snippet", clip(d.snippet, MAX_SNIPPET_CHARS, keepEnd = true))
+        put("snippet", clip(d.snippet, MAX_SNIPPET_CHARS, keepEnd = true, keepLines = true))
         d.approvalTool?.let { put("tool", clip(it, 24)) }
         d.question?.let { put("q", clip(it, 80)) }
         put("phrases", buildJsonArray {
@@ -241,15 +246,18 @@ object WearProtocol {
 
     /**
      * Collapses whitespace and Markdown markup for a small screen and limits it to [max] characters. A reply's end
-     * carries its conclusion, so [keepEnd] keeps the tail instead of the start.
+     * carries its conclusion, so [keepEnd] keeps the tail instead of the start. [keepLines] keeps line breaks.
      */
-    fun clip(text: String, max: Int, keepEnd: Boolean = false): String {
-        val plain = text
+    fun clip(text: String, max: Int, keepEnd: Boolean = false, keepLines: Boolean = false): String {
+        val marked = text
             .replace(Regex("```[\\s\\S]*?```"), " [代码] ")
             .replace(Regex("[*_`#>|]+"), "")
             .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val plain = if (keepLines) {
+            marked.replace(Regex("[ \\t\\x0B\\f\\r]+"), " ").replace(Regex(" *\\n\\s*"), "\n").trim()
+        } else {
+            marked.replace(Regex("\\s+"), " ").trim()
+        }
         if (plain.length <= max) return plain
         return if (keepEnd) "…" + plain.takeLast(max - 1).trimStart() else plain.take(max - 1).trimEnd() + "…"
     }
@@ -295,6 +303,48 @@ object WearProtocol {
         return clip(out, maxChars, keepEnd = true)
     }
 
+    /** What the band's detail shows of [reply]; [complete] when that is all of it (else 查看全文 has the rest). */
+    data class Snippet(val text: String, val complete: Boolean)
+
+    /**
+     * The end of [reply] in whole paragraphs (line breaks kept, list markers as ·) within [budget] characters. A last
+     * paragraph longer than that keeps its last whole sentences, so the band never starts in the middle of one.
+     */
+    fun tailSnippet(reply: String, budget: Int = SNIPPET_BUDGET): Snippet {
+        val paragraphs = reply.replace(Regex("```[\\s\\S]*?```"), "\n[代码]\n")
+            .split(Regex("\\n\\s*\\n"))
+            .map { para ->
+                para.lines()
+                    .map { clip(it.replace(LIST_MARKER, "· "), Int.MAX_VALUE) }
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .replace(TASK_COMPLETED_PREFIX, "")
+            }
+            .filter { it.isNotBlank() }
+        if (paragraphs.isEmpty()) return Snippet("", true)
+        val kept = ArrayList<String>()
+        var used = 0
+        for (p in paragraphs.asReversed()) {
+            val cost = p.length + if (kept.isEmpty()) 0 else 1
+            if (used + cost > budget) break
+            kept.add(0, p)
+            used += cost
+        }
+        if (kept.isNotEmpty()) return Snippet(kept.joinToString("\n"), kept.size == paragraphs.size)
+        val sentences = paragraphs.last().split(Regex("(?<=[。！？!?；;\\n])")).filter { it.isNotBlank() }
+        val tail = ArrayList<String>()
+        var n = 0
+        for (s in sentences.asReversed()) {
+            if (n + s.length > budget - 1) break
+            tail.add(0, s)
+            n += s.length
+        }
+        val text = if (tail.isEmpty()) paragraphs.last().takeLast(budget - 1) else tail.joinToString("")
+        return Snippet("…" + text.trimStart(), false)
+    }
+
+    private val LIST_MARKER = Regex("^\\s*[-*+]\\s+")
+
     /** The host's "✓ Task completed:" label in front of a task_complete summary. */
     private val TASK_COMPLETED_PREFIX = Regex("^\\s*✓?\\s*Task completed:\\s*", RegexOption.IGNORE_CASE)
 
@@ -338,10 +388,28 @@ object WearProtocol {
         return if (busy) lines else (lines + "→ ${idleStep(turn)}").takeLast(max)
     }
 
+    /** Short band labels for common tools ("Running command：Se…" left no room for what it does). */
+    private val STEP_LABELS = mapOf(
+        "powershell" to "命令", "bash" to "命令", "shell" to "命令", "read_powershell" to "读输出", "read_bash" to "读输出",
+        "write_powershell" to "输入", "write_bash" to "输入", "view" to "查看", "edit" to "编辑", "create" to "新建",
+        "apply_patch" to "改代码", "grep" to "搜索", "glob" to "找文件", "web_fetch" to "网页", "web_search" to "搜网页",
+        "task" to "子任务", "read_agent" to "子任务", "sql" to "SQL", "skill" to "技能"
+    )
+
     private fun stepText(tool: ChatPart.ToolCall): String {
-        val name = tool.displayName.ifBlank { tool.toolName }
-        val what = toolDetail(tool)
+        val name = STEP_LABELS[tool.toolName] ?: tool.displayName.ifBlank { tool.toolName }
+        // A command's description says what it does; for a path only its file name fits.
+        val what = inputField(tool, "description")
+            ?: toolDetail(tool).let { d -> if (d.contains(' ') || !Regex("[/\\\\]").containsMatchIn(d)) d else d.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
         return if (what.isBlank() || what == name) name else "$name：$what"
+    }
+
+    private fun inputField(tool: ChatPart.ToolCall, key: String): String? {
+        val input = tool.input.trim()
+        if (!input.startsWith("{")) return null
+        return runCatching {
+            ((json.parseToJsonElement(input) as? JsonObject)?.get(key) as? JsonPrimitive)?.contentOrNull
+        }.getOrNull()?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun idleStep(turn: ChatTurn): String = if (turn.parts.lastOrNull() is ChatPart.Markdown) "正在回复" else "思考中"

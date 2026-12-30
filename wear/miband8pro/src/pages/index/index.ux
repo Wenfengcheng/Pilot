@@ -1,10 +1,10 @@
 <template>
-  <div class="page">
+  <div class="page" @touchstart="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd">
     <div class="header" if="{{ !sid }}">
       <text class="title">Pilot</text>
       <text class="status" style="color: {{ statusColor }}">{{ status }}</text>
     </div>
-    <list class="list" id="slist" if="{{ !sid && items.length > 0 }}">
+    <list class="list" id="slist" if="{{ !sid && items.length > 0 }}" @scroll="onListScroll" @scrolltop="onListTop">
       <list-item type="session" class="row" for="{{ items }}" tid="sid" @click="open($item)">
         <div class="bar" style="background-color: {{ $item.color }}"></div>
         <div class="row-body">
@@ -28,8 +28,15 @@
       <list-item type="stline" class="lineitem" for="{{ stepLines }}">
         <text class="stline" style="color: {{ $item.c }}">{{ $item.t }}</text>
       </list-item>
-      <list-item type="sline" class="lineitem" for="{{ snippetLines }}">
+      <!-- The reply sits in a box with a little room above and below its lines. -->
+      <list-item type="spadtop" class="spadtop" if="{{ snippetLines.length > 0 }}">
+        <div class="spadbox"></div>
+      </list-item>
+      <list-item type="sline" class="slineitem" for="{{ snippetLines }}">
         <text class="sline">{{ $item }}</text>
+      </list-item>
+      <list-item type="spadbot" class="spadbot" if="{{ snippetLines.length > 0 }}">
+        <div class="spadbox"></div>
       </list-item>
       <list-item type="more" class="btn-item" if="{{ more }}">
         <input type="button" class="dbtn wide stop" value="查看全文" @click="openReader" />
@@ -69,7 +76,7 @@
         <text class="dtitle">{{ dTitle }}</text>
         <text class="meta" style="color: #8b949e">{{ pageInfo }}</text>
       </list-item>
-      <list-item type="pline" class="lineitem" for="{{ pageLines }}">
+      <list-item type="pline" class="slineitem" for="{{ pageLines }}">
         <text class="sline">{{ $item }}</text>
       </list-item>
       <list-item type="nav" class="btn-item">
@@ -104,10 +111,13 @@ const HELLO_TRIES = 10
 const OPEN_WAIT_MS = 3000
 const OPEN_TRIES = 4
 const REPLY_TIMEOUT_MS = 20000
-// Text wrapping for the detail (22 px font): a CJK character is about one font size wide, Latin about half.
-const SNIPPET_UNITS = 12
+// Text wrapping in font-size units (see charUnits): 272 px of reply text at 22 px, 296 px at 22 px, steps 296 px at 20 px.
+const SNIPPET_UNITS = 11.8
 const LINE_UNITS = 13
-const MAX_SNIPPET_LINES = 12
+const STEP_UNITS = 14.2
+const MAX_SNIPPET_LINES = 16
+// How far a drag down from the top of the list has to go to refresh it.
+const PULL_PX = 70
 // The last list, shown at once on the next launch while the link is still opening (up to a minute).
 const CACHE_KEY = 'pilot_list_v1'
 const CACHE_SAVE_MS = 30000
@@ -118,9 +128,21 @@ const RT = {}
 let nextRt = 1
 let started = false
 
+// Approximate glyph widths in font-size units: one flat 0.55 for Latin let "HANDOFF" overflow and clip the line.
+const NARROW = ' iljtfr.,:;!|\'()[]'
+function charUnits(ch, code) {
+  if (code >= 256) return 1
+  if (NARROW.indexOf(ch) >= 0) return 0.32
+  if (ch === 'm' || ch === 'w') return 0.82
+  if (ch === 'M' || ch === 'W') return 0.88
+  if (code >= 65 && code <= 90) return 0.66
+  if (code >= 48 && code <= 57) return 0.56
+  return 0.54
+}
+
 /**
- * Splits `text` into lines of at most `units` (CJK = 1, ASCII = 0.55). With `keepEnd`, more than `max` lines keep
- * the last ones (a reply ends with its conclusion), otherwise the first ones.
+ * Splits `text` into lines of at most `units` (see charUnits); a newline always starts a new line. With `keepEnd`,
+ * more than `max` lines keep the last ones (a reply ends with its conclusion), otherwise the first ones.
  */
 function wrap(text, units, max, keepEnd) {
   const lines = []
@@ -129,7 +151,15 @@ function wrap(text, units, max, keepEnd) {
   const s = String(text || '')
   for (let i = 0; i < s.length; i += 1) {
     const ch = s.charAt(i)
-    const cw = s.charCodeAt(i) < 256 ? 0.55 : 1
+    if (ch === '\n') {
+      if (cur) lines.push(cur)
+      cur = ''
+      w = 0
+      continue
+    }
+    // A wrapped line does not start with the space it broke at.
+    if (ch === ' ' && !cur) continue
+    const cw = charUnits(ch, s.charCodeAt(i))
     if (w + cw > units && cur) {
       lines.push(cur)
       cur = ''
@@ -177,7 +207,7 @@ function describe(item) {
 // The running turn's last steps: done ones gray, the current one green.
 function stepRows(msg) {
   const steps = msg.steps && msg.steps.length ? msg.steps : msg.step ? ['→ ' + msg.step] : []
-  return steps.map((s) => ({ t: wrap(s, LINE_UNITS, 1, false)[0] || s, c: s.indexOf('→') === 0 ? '#3fb950' : s.indexOf('×') === 0 ? '#f85149' : '#8b949e' }))
+  return steps.map((s) => ({ t: wrap(s, STEP_UNITS, 1, false)[0] || s, c: s.indexOf('→') === 0 ? '#3fb950' : s.indexOf('×') === 0 ? '#f85149' : '#8b949e' }))
 }
 
 function duration(sec) {
@@ -252,7 +282,12 @@ export default {
         // The open session's last detail and when it came, to keep its running time going between updates.
         detail: null,
         detailAt: 0,
-        tick: null
+        tick: null,
+        // Pull to refresh on the list: whether it is scrolled to the top, where the drag began, and whether it went far enough.
+        atTop: true,
+        pullY: -1,
+        pullArmed: false,
+        pullTimer: null
       })
     )
   },
@@ -292,6 +327,7 @@ export default {
     this.clearOpen()
     this.clearReplyTimer()
     if (rt.scrollTimer) clearTimeout(rt.scrollTimer)
+    if (rt.pullTimer) clearTimeout(rt.pullTimer)
     delete RT[this.rtId]
   },
   onHide() {
@@ -339,6 +375,51 @@ export default {
       rt.tries = HELLO_TRIES
       this.refresh()
     }
+  },
+  onListScroll(e) {
+    if (e && e.scrollY > 0) this.rt().atTop = false
+  },
+  onListTop() {
+    this.rt().atTop = true
+  },
+  onTouchStart(e) {
+    const rt = this.rt()
+    const t = e && ((e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]))
+    rt.pullY = !this.sid && t ? t.clientY : -1
+    rt.pullArmed = false
+  },
+  onTouchMove(e) {
+    const rt = this.rt()
+    if (this.sid || rt.pullY < 0 || rt.pullArmed) return
+    const t = e && ((e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]))
+    if (!t || t.clientY - rt.pullY < PULL_PX) return
+    if (!rt.atTop && this.items.length > 0) return
+    rt.pullArmed = true
+    this.status = '松手刷新'
+    this.statusColor = '#58a6ff'
+  },
+  onTouchEnd() {
+    const rt = this.rt()
+    const armed = rt.pullArmed
+    rt.pullY = -1
+    rt.pullArmed = false
+    if (!armed || this.sid) return
+    vibrator.vibrate({ mode: 'short' })
+    this.status = '刷新中…'
+    this.statusColor = '#8b949e'
+    // The phone answers at once with its list and again once the sessions are reloaded.
+    check(() => {
+      attach((msg) => this.onMessage(msg))
+      send({ t: 'refresh', v: 1 })
+    })
+    this.manualRefresh()
+    if (rt.pullTimer) clearTimeout(rt.pullTimer)
+    rt.pullTimer = setTimeout(() => {
+      rt.pullTimer = null
+      if (this.status !== '刷新中…') return
+      this.status = this.connected ? '已连接' : '未连接'
+      this.statusColor = this.connected ? '#3fb950' : '#f85149'
+    }, 5000)
   },
   manualRefresh() {
     // A tap proves the page is on screen, even after a spurious onHide.
@@ -810,6 +891,26 @@ export default {
   height: 30px;
   padding: 0 20px;
 }
+.slineitem {
+  width: 336px;
+  height: 32px;
+  padding: 0 20px;
+}
+.spadtop {
+  width: 336px;
+  height: 16px;
+  padding: 6px 20px 0 20px;
+}
+.spadbot {
+  width: 336px;
+  height: 10px;
+  padding: 0 20px;
+}
+.spadbox {
+  width: 296px;
+  height: 10px;
+  background-color: #161b22;
+}
 .approval {
   width: 336px;
   height: 118px;
@@ -846,7 +947,7 @@ export default {
 }
 .sline {
   width: 296px;
-  height: 30px;
+  height: 32px;
   padding: 0 12px;
   font-size: 22px;
   color: #c9d1d9;

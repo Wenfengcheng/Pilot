@@ -124,9 +124,24 @@ class WearProtocolTest {
             ChatPart.ToolCall(id = id, toolName = "edit", displayName = "edit", input = """{"path":"$id.kt"}""", status = status)
         val done = io.github.rinceyuan.pilot.data.ToolCallStatus.COMPLETED
         val running = ChatTurn(id = "t", parts = listOf(tool("a", done), tool("b", done), tool("c", io.github.rinceyuan.pilot.data.ToolCallStatus.RUNNING)))
-        assertEquals(listOf("√ edit：a.kt", "√ edit：b.kt", "→ edit：c.kt"), WearProtocol.recentSteps(running))
+        assertEquals(listOf("√ 编辑：a.kt", "√ 编辑：b.kt", "→ 编辑：c.kt"), WearProtocol.recentSteps(running))
         val replying = ChatTurn(id = "t", parts = listOf(tool("a", done), tool("b", io.github.rinceyuan.pilot.data.ToolCallStatus.FAILED), ChatPart.Markdown("m", "好")))
-        assertEquals(listOf("√ edit：a.kt", "× edit：b.kt", "→ 正在回复"), WearProtocol.recentSteps(replying))
+        assertEquals(listOf("√ 编辑：a.kt", "× 编辑：b.kt", "→ 正在回复"), WearProtocol.recentSteps(replying))
+        val cmd = ChatPart.ToolCall(id = "p", toolName = "powershell", displayName = "Running command",
+            input = """{"command":"gradlew assembleLite","description":"Build the APK"}""", status = done)
+        val view = ChatPart.ToolCall(id = "v", toolName = "view", displayName = "Viewing file",
+            input = """{"path":"C:\\\\Users\\\\me\\\\index.ux"}""", status = done)
+        assertEquals(listOf("√ 命令：Build the APK", "√ 查看：index.ux", "→ 思考中"),
+            WearProtocol.recentSteps(ChatTurn(id = "t", parts = listOf(cmd, view))))
+    }
+
+    @Test
+    fun tailSnippet_keepsWholeParagraphsOrWholeSentencesFromTheEnd() {
+        val reply = "✓ Task completed: 第一段。\n\n- 甲\n- 乙\n\n**结论**：已推送。"
+        assertEquals(WearProtocol.Snippet("第一段。\n· 甲\n· 乙\n结论：已推送。", true), WearProtocol.tailSnippet(reply))
+        assertEquals(WearProtocol.Snippet("· 甲\n· 乙\n结论：已推送。", false), WearProtocol.tailSnippet(reply, budget = 15))
+        val long = "很长的前文。".repeat(10) + "最后一句。"
+        assertEquals(WearProtocol.Snippet("…很长的前文。最后一句。", false), WearProtocol.tailSnippet(long, budget = 12))
     }
 
     @Test

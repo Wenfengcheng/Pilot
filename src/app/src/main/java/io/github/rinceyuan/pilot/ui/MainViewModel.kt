@@ -5177,6 +5177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> text.ifBlank { "Copilot 在等你回答" }
             }
         }
+        val snippet = io.github.rinceyuan.pilot.wear.WearProtocol.tailSnippet(reply)
         return io.github.rinceyuan.pilot.wear.WearProtocol.Detail(
             sid = sid,
             title = session.displayTitle,
@@ -5185,9 +5186,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connecting = current && live.phase == ConnectionPhase.CONNECTING,
             running = if (current) live.activeTurnId != null else session.state == "in_progress",
             attention = wearAttention(session),
-            snippet = reply,
-            more = io.github.rinceyuan.pilot.wear.WearProtocol.clip(reply, Int.MAX_VALUE).length >
-                io.github.rinceyuan.pilot.wear.WearProtocol.MAX_SNIPPET_CHARS,
+            snippet = snippet.text,
+            more = !snippet.complete,
             approvalTool = if (current) AhpParser.findPendingApprovalTool(live.turns)?.second?.let { tc ->
                 tc.displayName.ifBlank { tc.toolName }
             } else null,
@@ -5272,6 +5272,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     bandViewingSid = null
                     pushWearUpdate(force = true)
+                }
+                is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.Refresh -> {
+                    bandViewingSid = null
+                    pushWearUpdate(force = true)
+                    // The reloaded sessions reach the band through the usual state-driven push.
+                    refreshDashboard()
                 }
                 is io.github.rinceyuan.pilot.wear.WearProtocol.Incoming.ListRequest -> {
                     bandViewingSid = null
