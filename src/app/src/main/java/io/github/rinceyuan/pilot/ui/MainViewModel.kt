@@ -5955,7 +5955,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         diagnosticsLog.record("Lifecycle", msg)
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
-        ahpClient.noteUserBack()
         val token = tokenStore.token
         if (token.isNullOrBlank()) return
         if (!taskFeedClient.isConnected.value) {
