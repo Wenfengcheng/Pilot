@@ -462,7 +462,7 @@ internal fun TurnItem(
         }
         if (!turn.isActive && !canResumeTurn && turn.parts.isNotEmpty() && ((turn.durationMs ?: 0L) > 0L || !turn.modelId.isNullOrBlank())) {
             val durLabel = turn.durationMs?.takeIf { it > 0L }?.let { ms ->
-                if (ms >= 60_000L) String.format(java.util.Locale.US, "%dm%ds", ms / 60_000L, (ms % 60_000L) / 1000L)
+                if (ms >= 60_000L) String.format(java.util.Locale.US, "%dm %ds", ms / 60_000L, (ms % 60_000L) / 1000L)
                 else String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
             }
             val metaText = listOfNotNull(durLabel, turn.modelId?.takeIf { it.isNotBlank() }).joinToString(" · ")
