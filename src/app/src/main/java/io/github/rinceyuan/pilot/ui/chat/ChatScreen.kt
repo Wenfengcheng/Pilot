@@ -624,7 +624,6 @@ fun ChatScreen(
             turns = liveState.turns,
             globalPhrases = quickPhrases,
             sessionPinnedPhrases = sessionPinnedPhrases,
-            hasChangesets = liveState.changesets.isNotEmpty() || liveState.changes != null,
             hasPendingPlan = liveState.planState.content.isNotBlank() && liveState.activeTurnId == null,
             hiddenLearned = hiddenLearnedPhrases,
             aiRefinedLearned = aiLearnedPhrases

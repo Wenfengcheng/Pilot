@@ -191,13 +191,11 @@ internal object SessionQuickPhrases {
      * 2. At most [SessionQuickPhrases.MAX_LEARNED] AI-refined / auto-learned phrases from this session
      *    (minus [hiddenLearned]), so the session's most-used prompts sit on the first screen
      * 3. Global phrases in the user's configured order (removable and reorderable)
-     * 4. Lightweight context hints
      */
     internal fun resolve(
         turns: List<ChatTurn>,
         globalPhrases: List<String>,
         sessionPinnedPhrases: List<String> = emptyList(),
-        hasChangesets: Boolean = false,
         hasPendingPlan: Boolean = false,
         hiddenLearned: Set<String> = emptySet(),
         aiRefinedLearned: List<String>? = null,
@@ -244,11 +242,6 @@ internal object SessionQuickPhrases {
         learned.forEach { addDistinctIfNew(it, QuickPhraseSource.AUTO_LEARNED) }
 
         globalPhrases.forEach { addExactIfNew(it, QuickPhraseSource.GLOBAL) }
-
-        if (hasChangesets) {
-            addDistinctIfNew("跑下测试", QuickPhraseSource.CONTEXT_HINT)
-            addDistinctIfNew("看下 diff", QuickPhraseSource.CONTEXT_HINT)
-        }
 
         return result
     }
