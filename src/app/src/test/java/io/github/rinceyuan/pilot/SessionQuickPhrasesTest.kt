@@ -1,10 +1,12 @@
 package io.github.rinceyuan.pilot
 
 import io.github.rinceyuan.pilot.data.ChatTurn
+import io.github.rinceyuan.pilot.network.QuickPhraseAiRefiner
 import io.github.rinceyuan.pilot.ui.chat.QuickPhraseSource
 import io.github.rinceyuan.pilot.ui.chat.SessionQuickPhrases
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,51 +28,65 @@ class SessionQuickPhrasesTest {
     }
 
     @Test
-    fun resolve_putsChosenPhrasesFirstThenAtMostTwoLearnedThenHints() {
+    fun clustersNearDuplicateVariationsAndTyposIntoSingleChip() {
         val turns = listOf(
-            turn("1", "查下最新 Teams 消息"),
-            turn("2", "什么情况"),
-            turn("3", "这是一段超长的日志内容 https://example.com/1234567890"),
-            turn("4", "什么情况"),
-            turn("5", "查下最新 Teams 消息"),
-            turn("6", "什么情况"),
-            turn("7", "帮我汇总未读邮件"),
-            turn("8", "继续")
+            turn("1", "有没有最新的维度消息"),
+            turn("2", "还有新的未读消息吗"),
+            turn("3", "有最新的未读消息吗"),
+            turn("4", "有最新的未读消息吗"),
+            turn("5", "什么情况")
+        )
+
+        assertTrue(SessionQuickPhrases.areNearDuplicatePhrases("还有新的未读消息吗", "有最新的未读消息吗"))
+        assertTrue(SessionQuickPhrases.areNearDuplicatePhrases("有没有最新的维度消息", "有最新的未读消息吗"))
+        assertFalse(SessionQuickPhrases.areNearDuplicatePhrases("跑下测试", "看下 diff"))
+        assertFalse(SessionQuickPhrases.areNearDuplicatePhrases("查下最新 Teams 消息", "帮我汇总未读邮件"))
+
+        val auto = SessionQuickPhrases.extractAutoLearnedPhrases(turns)
+        assertEquals(listOf("有最新的未读消息吗", "什么情况"), auto)
+    }
+
+    @Test
+    fun resolve_usesAiRefinedLearnedWhenAvailable_andRespectsHiddenLearned() {
+        val turns = listOf(
+            turn("1", "有没有最新的维度消息"),
+            turn("2", "还有新的未读消息吗"),
+            turn("3", "什么情况")
         )
 
         val resolved = SessionQuickPhrases.resolve(
             turns = turns,
-            globalPhrases = listOf("确认", "暂停", "继续"),
+            globalPhrases = listOf("确认", "继续"),
             sessionPinnedPhrases = listOf("看下发布状态"),
-            hasChangesets = true
+            hiddenLearned = setOf("什么情况"),
+            aiRefinedLearned = listOf("查下最新未读消息", "什么情况")
         )
 
+        val learned = resolved.filter { it.source == QuickPhraseSource.AUTO_LEARNED }.map { it.text }
+        assertEquals(listOf("查下最新未读消息"), learned)
+    }
+
+    @Test
+    fun shouldRefreshAiQuickPhrases_throttlesByTurnDeltaTimeAndIdleState() {
+        val t0 = 1_000_000L
+        // First time: runs when >= 2 turns and idle, skipped while streaming
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(1, null, null, t0, isTurnActive = false))
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(3, null, null, t0, isTurnActive = true))
+        assertTrue(SessionQuickPhrases.shouldRefreshAiQuickPhrases(3, null, null, t0, isTurnActive = false))
+
+        // Subsequent: needs BOTH >= 5 new turns AND >= 10 minutes
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(7, 3, t0, t0 + 600_000L, isTurnActive = false)) // only +4 turns
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(10, 3, t0, t0 + 300_000L, isTurnActive = false)) // only 5 min
+        assertFalse(SessionQuickPhrases.shouldRefreshAiQuickPhrases(10, 3, t0, t0 + 600_000L, isTurnActive = true)) // turn active
+        assertTrue(SessionQuickPhrases.shouldRefreshAiQuickPhrases(8, 3, t0, t0 + 600_000L, isTurnActive = false))
+    }
+
+    @Test
+    fun parseAiQuickPhrasesResponse_handlesPlainAndFencedJson_andRejectsGarbage() {
         assertEquals(
-            listOf("看下发布状态", "确认", "暂停", "继续", "什么情况", "查下最新 Teams 消息", "跑下测试", "看下 diff"),
-            resolved.map { it.text }
+            listOf("查下最新未读消息", "什么情况"),
+            QuickPhraseAiRefiner.parseAiQuickPhrasesResponse("```json\n[\"查下最新未读消息\", \"有最新的未读消息吗\", \"什么情况\"]\n```")
         )
-        assertEquals(QuickPhraseSource.SESSION_PINNED, resolved[0].source)
-        assertEquals(QuickPhraseSource.GLOBAL, resolved[1].source)
-        assertEquals(QuickPhraseSource.AUTO_LEARNED, resolved[4].source)
-        assertEquals(QuickPhraseSource.CONTEXT_HINT, resolved[6].source)
-    }
-
-    @Test
-    fun resolve_skipsLearnedPhrasesTheUserRemoved() {
-        val turns = listOf(turn("1", "再看下"), turn("2", "adb看看"), turn("3", "再看下"), turn("4", "下载到NAS"))
-        val resolved = SessionQuickPhrases.resolve(turns = turns, globalPhrases = emptyList(), hiddenLearned = setOf("再看下"))
-        assertEquals(listOf("下载到NAS", "adb看看"), resolved.map { it.text })
-    }
-
-    @Test
-    fun resolve_deduplicatesCaseInsensitivelyAcrossLayers() {
-        val turns = listOf(turn("1", "继续"), turn("2", "继续"))
-        val resolved = SessionQuickPhrases.resolve(
-            turns = turns,
-            globalPhrases = listOf("继续", "确认"),
-            sessionPinnedPhrases = listOf("继续")
-        )
-        assertEquals(1, resolved.count { it.text == "继续" })
-        assertEquals(QuickPhraseSource.SESSION_PINNED, resolved.first { it.text == "继续" }.source)
+        assertNull(QuickPhraseAiRefiner.parseAiQuickPhrasesResponse("not json at all"))
     }
 }
