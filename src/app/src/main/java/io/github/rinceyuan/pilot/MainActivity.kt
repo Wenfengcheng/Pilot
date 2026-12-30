@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
                             availableModels = liveState.availableModels,
                             hostActiveSessionUris = liveState.hostActiveSessionUris,
                             onRefresh = { vm.refreshDashboard(forceHostDiscovery = true) },
+                            onOpenImageStudio = vm::openImageStudio,
                             onSelectFilter = vm::setFilter,
                             onToggleHostFilter = vm::toggleHostFilter,
                             onRemoveOfflineHost = vm::removeOfflineHost,
@@ -231,6 +232,7 @@ class MainActivity : ComponentActivity() {
                                 vm.updateCompletionsForInput(text)
                             },
                             onPickImage = { imagePicker.launch("image/*") },
+                            onOpenImageStudio = vm::openImageStudio,
                             onRemovePendingImage = vm::removePendingImage,
                             onAddQuickPhrase = vm::addQuickPhrase,
                             onRemoveQuickPhrase = vm::removeQuickPhrase,
@@ -322,6 +324,22 @@ class MainActivity : ComponentActivity() {
                             onRestartHost = vm::restartCurrentHostToRecoverSession,
                             onLoadOlderTurns = vm::loadOlderTurns,
                             onLoadCloudHistory = vm::loadCloudHistory
+                        )
+                    }
+
+                    AppScreen.IMAGE_STUDIO -> {
+                        androidx.activity.compose.BackHandler { vm.closeImageStudio() }
+                        io.github.rinceyuan.pilot.ui.image.ImageStudioScreen(
+                            state = uiState.imageStudio,
+                            canSendToActiveChat = uiState.activeSessionSummary != null,
+                            activeChatTitle = uiState.activeSessionSummary?.displayTitle,
+                            onBack = vm::closeImageStudio,
+                            onGenerateOrEdit = vm::generateOrEditStudioImage,
+                            onPickReferenceUri = vm::setStudioReferenceFromUri,
+                            onSelectTurnAsReference = vm::selectStudioTurnAsReference,
+                            onClearReference = vm::clearStudioReference,
+                            onSaveToGallery = vm::saveStudioImageToGallery,
+                            onAttachToActiveChat = vm::attachStudioImageToActiveChat
                         )
                     }
                 }

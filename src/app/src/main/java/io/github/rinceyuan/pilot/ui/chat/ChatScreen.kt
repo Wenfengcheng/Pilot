@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LaptopMac
 import androidx.compose.material.icons.filled.PlayArrow
@@ -191,6 +192,7 @@ fun ChatScreen(
     completions: List<ChatCompletionItem> = emptyList(),
     onInputTextChange: (String) -> Unit,
     onPickImage: () -> Unit = {},
+    onOpenImageStudio: () -> Unit = {},
     onRemovePendingImage: (String) -> Unit = {},
     onAddQuickPhrase: (String) -> Unit = {},
     onRemoveQuickPhrase: (String) -> Unit = {},
@@ -1525,6 +1527,23 @@ fun ChatScreen(
                                     contentDescription = "选择图片发送",
                                     tint = if (isLiveConnected) GhColors.Primary else GhColors.TextSecondary,
                                     modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(
+                                onClick = onOpenImageStudio,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(
+                                        color = GhColors.SurfaceVariant,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "AI 生图 · 改图",
+                                    tint = GhColors.Primary,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
