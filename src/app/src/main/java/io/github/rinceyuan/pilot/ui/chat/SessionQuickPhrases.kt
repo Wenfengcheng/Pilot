@@ -186,11 +186,11 @@ internal object SessionQuickPhrases {
     }
 
     /**
-     * Composes the per-session quick-reply bar, the phrases the user chose first and in their order:
+     * Composes the per-session quick-reply bar with the most frequently used session phrases first:
      * 1. Per-session pinned phrases (and 确认执行 while a plan waits)
-     * 2. Global phrases
-     * 3. At most [SessionQuickPhrases.MAX_LEARNED] phrases learned from this session (preferring
-     *    [aiRefinedLearned] when available, falling back to local near-duplicate clustering), minus [hiddenLearned]
+     * 2. At most [SessionQuickPhrases.MAX_LEARNED] AI-refined / auto-learned phrases from this session
+     *    (minus [hiddenLearned]), so the session's most-used prompts sit on the first screen
+     * 3. Global phrases in the user's configured order (removable and reorderable)
      * 4. Lightweight context hints
      */
     internal fun resolve(
@@ -225,8 +225,9 @@ internal object SessionQuickPhrases {
 
         sessionPinnedPhrases.forEach { addExactIfNew(it, QuickPhraseSource.SESSION_PINNED) }
         if (hasPendingPlan) addDistinctIfNew("确认执行", QuickPhraseSource.CONTEXT_HINT)
-        globalPhrases.forEach { addExactIfNew(it, QuickPhraseSource.GLOBAL) }
 
+        // Place session-specific learned phrases ahead of global defaults so frequent prompts
+        // are immediately reachable without scrolling past generic defaults.
         val chosen = (sessionPinnedPhrases + globalPhrases).mapTo(HashSet()) { it.trim().lowercase() }
         val exclude = hiddenLearned + chosen
         val aiCandidates = aiRefinedLearned
@@ -241,6 +242,8 @@ internal object SessionQuickPhrases {
             extractAutoLearnedPhrases(turns, max = MAX_LEARNED, exclude = exclude)
         }
         learned.forEach { addDistinctIfNew(it, QuickPhraseSource.AUTO_LEARNED) }
+
+        globalPhrases.forEach { addExactIfNew(it, QuickPhraseSource.GLOBAL) }
 
         if (hasChangesets) {
             addDistinctIfNew("跑下测试", QuickPhraseSource.CONTEXT_HINT)
