@@ -401,19 +401,32 @@ suspend fun AhpSessionClient.awaitUserMessageAck(
         tracked.acks.size > 1 -> maxOf(timeoutMs, 10_000L)
         else -> timeoutMs
     }
+    val waitStartedAtMs = System.currentTimeMillis()
     return try {
-        val ok = withTimeoutOrNull(effectiveTimeout) {
-            for ((_, def) in tracked.acks) {
-                def.await()
-            }
-            true
-        } == true
         // The relay ack can lag behind the host itself; the host echoing our clientSeq proves it got the message,
         // and rolling back then made the user resend a prompt that was already running.
         fun hostEchoed() = tracked.msgId in hostConfirmedSendIds || (
             tracked.clientSeq != null && tracked.socket != null &&
                 webSocket === tracked.socket && tracked.clientSeq !in dispatchedSeqs
             )
+        var ok = withTimeoutOrNull(effectiveTimeout) {
+            for ((_, def) in tracked.acks) {
+                def.await()
+            }
+            true
+        } == true
+        // Frames still arriving on the same socket (a running turn streaming) prove the link is up and the ack is only
+        // late. Device: a steering send with an image was rolled back after 5 s while the turn kept streaming, so the
+        // user resent a message the host already had.
+        if (!ok && !hostEchoed() && tracked.socket != null && webSocket === tracked.socket &&
+            lastInboundFrameAtMs > waitStartedAtMs
+        ) {
+            ok = withTimeoutOrNull(SEND_ACK_GRACE_MS) {
+                while (!hostEchoed() && !tracked.acks.all { it.second.isCompleted }) kotlinx.coroutines.delay(250L)
+                for ((_, def) in tracked.acks) if (def.isCompleted) def.await()
+                true
+            } == true
+        }
         if (ok || hostEchoed()) {
             // The relay forwarded it; the host can still refuse it (a turn already running, expired credentials).
             // Its rollback alone left the typed text lost, since the caller restores the composer only on error.
@@ -471,6 +484,9 @@ suspend fun AhpSessionClient.awaitUserMessageAck(
         hostRejectedSends.remove(tracked.msgId)
     }
 }
+
+/** Extra wait for a late relay ack while the same socket keeps receiving frames. */
+internal const val SEND_ACK_GRACE_MS = 10_000L
 
 /**
  * After the relay ack: null once the host echoes [tracked] (or nothing is heard within [HOST_VERDICT_WAIT_MS]),

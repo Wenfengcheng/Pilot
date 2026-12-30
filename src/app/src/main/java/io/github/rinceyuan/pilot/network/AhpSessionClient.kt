@@ -1609,6 +1609,54 @@ class AhpSessionClient(
         }
     }
 
+    /**
+     * Queues [text] into the running turn of kept chat [sessionUri] through the socket it is kept on: the host refused
+     * it as a new turn just as the user switched away (device: the message went back to the composer and had to be
+     * resent by hand). The kept chat stays until the host starts or drops it. False when no socket keeps that chat.
+     */
+    fun queueIntoKeptChat(
+        sessionUri: String,
+        text: String,
+        steering: Boolean,
+        attachments: List<PendingImageAttachment>
+    ): Boolean {
+        val entry = lingering.values.firstOrNull { it.sessionUri == sessionUri } ?: return false
+        if (entry.chatUri == currentChatUri || !(entry.ws === webSocket || isParkedSocket(entry.ws))) return false
+        val trimmed = text.trim().ifEmpty { if (attachments.isNotEmpty()) "请查看附带的图片" else return false }
+        val rpc = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("method", "dispatchAction")
+            putJsonObject("params") {
+                put("channel", entry.chatUri)
+                put("clientSeq", nextTrackedClientSeq())
+                putJsonObject("action") {
+                    put("type", "chat/pendingMessageSet")
+                    put("id", UUID.randomUUID().toString())
+                    put("kind", if (steering) "steering" else "queued")
+                    putJsonObject("message") {
+                        put("text", trimmed)
+                        putJsonObject("origin") { put("kind", "user") }
+                        if (attachments.isNotEmpty()) {
+                            put("attachments", buildJsonArray {
+                                attachments.forEach { img ->
+                                    add(buildJsonObject {
+                                        put("type", "embeddedResource")
+                                        put("label", img.label)
+                                        put("displayKind", "image")
+                                        put("data", img.base64Data)
+                                        put("contentType", img.contentType)
+                                    })
+                                }
+                            })
+                        }
+                        if (steering) putJsonObject("_meta") { put("copilot.mobile.sendType", "steering") }
+                    }
+                }
+            }
+        }
+        return runCatching { sendRpcEnvelopes(entry.ws, entry.toHostGroup, rpc, trackAcks = false) }.isSuccess
+    }
+
     private fun releaseLingering(entry: Lingering, reason: String) {
         if (!lingering.remove(entry.chatUri, entry)) return
         // Reopened meanwhile: it is the live subscription again.

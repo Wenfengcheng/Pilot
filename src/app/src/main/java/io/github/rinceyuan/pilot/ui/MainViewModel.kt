@@ -3646,7 +3646,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun resendIntoRunningTurn(send: io.github.rinceyuan.pilot.data.RetryableSend) {
         val live = liveState.value
-        if (live.phase != ConnectionPhase.CONNECTED || live.sessionUri != send.sessionUri || live.activeTurnId == null) {
+        if (live.sessionUri != send.sessionUri) {
+            // Switched away just as the host refused it: the chat is still kept on its socket, queue it there.
+            val steer = send.asSteering ?: _uiState.value.steerByDefault
+            val queued = runCatching {
+                ahpClient.queueIntoKeptChat(send.sessionUri, send.text, steer, send.attachments)
+            }.getOrDefault(false)
+            diagnosticsLog.record("ChatPerf", "resend into kept chat session=${send.sessionUri} steering=$steer queued=$queued")
+            if (queued) {
+                _uiState.update { it.copy(toastMessage = "原会话仍在执行上一轮，消息已在后台" + if (steer) "插队发送" else "加入队列") }
+            } else {
+                restoreUnsentDraft(send, "Copilot 仍在执行上一轮，消息未能自动重发，已放回输入框")
+            }
+            return
+        }
+        if (live.phase != ConnectionPhase.CONNECTED || live.activeTurnId == null) {
             restoreUnsentDraft(send, "Copilot 仍在执行上一轮，消息未能自动重发，已放回输入框")
             return
         }
