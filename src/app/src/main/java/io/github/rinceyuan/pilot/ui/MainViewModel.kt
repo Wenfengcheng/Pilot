@@ -104,6 +104,7 @@ data class MainUiState(
     val draftMessages: Map<String, String> = emptyMap(),
     val pendingImages: List<PendingImageAttachment> = emptyList(),
     val quickPhrases: List<String> = TokenStore.DEFAULT_QUICK_PHRASES,
+    val sessionQuickPhrases: Map<String, List<String>> = emptyMap(),
     val parkedConnectionLimit: Int = TokenStore.DEFAULT_PARKED_CONNECTION_LIMIT,
     val parkedConnectionMinutes: Int = TokenStore.DEFAULT_PARKED_CONNECTION_MINUTES,
     /** A reply sent while the chat was still connecting; it goes out as soon as the chat is connected. */
@@ -768,6 +769,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 quickPhrases = tokenStore.getQuickPhrases(),
+                sessionQuickPhrases = tokenStore.getAllSessionQuickPhrases(),
                 parkedConnectionLimit = tokenStore.getParkedConnectionLimit(),
                 parkedConnectionMinutes = tokenStore.getParkedConnectionMinutes(),
                 eyeComfort = tokenStore.getEyeComfortConfig(),
@@ -4950,6 +4952,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetQuickPhrases() {
         val defaults = tokenStore.resetQuickPhrases()
         _uiState.update { it.copy(quickPhrases = defaults, toastMessage = "已恢复默认快捷指令") }
+    }
+
+    fun addSessionQuickPhrase(sessionKey: String, phrase: String) {
+        val key = sessionKey.trim()
+        val trimmed = phrase.replace('\r', ' ').replace('\n', ' ').trim()
+        if (key.isEmpty() || trimmed.isEmpty()) return
+        val existing = _uiState.value.sessionQuickPhrases[key].orEmpty()
+        val next = (listOf(trimmed) + existing).distinct().take(10)
+        val updated = tokenStore.saveSessionQuickPhrases(key, next)
+        _uiState.update { it.copy(sessionQuickPhrases = updated, toastMessage = "已固定到当前会话快捷指令") }
+    }
+
+    fun removeSessionQuickPhrase(sessionKey: String, phrase: String) {
+        val key = sessionKey.trim()
+        if (key.isEmpty()) return
+        val existing = _uiState.value.sessionQuickPhrases[key].orEmpty()
+        val next = existing.filterNot { it == phrase }
+        val updated = tokenStore.saveSessionQuickPhrases(key, next)
+        _uiState.update { it.copy(sessionQuickPhrases = updated) }
     }
 
     /**

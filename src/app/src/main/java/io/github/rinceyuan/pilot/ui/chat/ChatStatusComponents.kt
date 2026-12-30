@@ -650,10 +650,12 @@ internal fun QuickReplyBar(
     onQuickSend: (String) -> Unit,
     modifier: Modifier = Modifier,
     phrases: List<String> = QuickReplyPhrases,
+    resolvedPhrases: List<ResolvedQuickPhrase>? = null,
     onManagePhrases: () -> Unit = {},
     inline: Boolean = false,
     compact: Boolean = inline
 ) {
+    val items = resolvedPhrases ?: phrases.map { ResolvedQuickPhrase(it, QuickPhraseSource.GLOBAL) }
     val rowModifier = if (inline) {
         modifier.horizontalScroll(rememberScrollState())
     } else {
@@ -670,15 +672,19 @@ internal fun QuickReplyBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val textColor = if (canSend) GhColors.TextPrimary else GhColors.TextSecondary
-        phrases.forEach { phrase ->
+        items.forEach { item ->
+            val isSessionSpecific = item.isSessionSpecific
             Surface(
-                color = GhColors.SurfaceVariant,
+                color = if (isSessionSpecific) GhColors.Primary.copy(alpha = 0.08f) else GhColors.SurfaceVariant,
                 shape = chipShape,
-                border = BorderStroke(0.8.dp, GhColors.Border),
+                border = BorderStroke(
+                    0.8.dp,
+                    if (isSessionSpecific) GhColors.Primary.copy(alpha = 0.42f) else GhColors.Border
+                ),
                 modifier = Modifier
                     .heightIn(min = chipMinHeight)
                     .clip(chipShape)
-                    .clickable { onQuickSend(phrase) }
+                    .clickable { onQuickSend(item.text) }
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -688,11 +694,11 @@ internal fun QuickReplyBar(
                     )
                 ) {
                     Text(
-                        text = phrase,
+                        text = item.text,
                         fontSize = if (compact) 12.sp else 13.sp,
                         lineHeight = if (compact) 16.sp else 17.sp,
                         fontWeight = FontWeight.Medium,
-                        color = textColor,
+                        color = if (isSessionSpecific && canSend) GhColors.Primary else textColor,
                         maxLines = 1
                     )
                 }
@@ -732,9 +738,15 @@ internal fun ManageQuickPhrasesDialog(
     onRemove: (String) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
-    onMove: (phrase: String, delta: Int) -> Unit = { _, _ -> }
+    onMove: (phrase: String, delta: Int) -> Unit = { _, _ -> },
+    sessionPinnedPhrases: List<String>? = null,
+    onAddSessionPhrase: ((String) -> Unit)? = null,
+    onRemoveSessionPhrase: ((String) -> Unit)? = null
 ) {
+    val supportsSessionScope = sessionPinnedPhrases != null && onAddSessionPhrase != null && onRemoveSessionPhrase != null
+    var editingSessionScope by remember(supportsSessionScope) { mutableStateOf(supportsSessionScope) }
     var newPhrase by remember { mutableStateOf("") }
+    val activePhrases = if (editingSessionScope && supportsSessionScope) sessionPinnedPhrases else phrases
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = GhColors.Surface,
@@ -744,6 +756,43 @@ internal fun ManageQuickPhrasesDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (supportsSessionScope) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(true to "当前会话专属", false to "全局默认").forEach { (isSession, label) ->
+                            val selected = editingSessionScope == isSession
+                            Surface(
+                                color = if (selected) GhColors.Primary.copy(alpha = 0.16f) else GhColors.Bg,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (selected) GhColors.Primary else GhColors.Border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { editingSessionScope = isSession }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) GhColors.Primary else GhColors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (editingSessionScope) {
+                            "优先展示在当前会话底部；同时也会自动从本会话高频短句中学习推荐。"
+                        } else {
+                            "作为所有会话的兜底快捷指令。"
+                        },
+                        fontSize = 11.sp,
+                        color = GhColors.TextSecondary
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -764,7 +813,11 @@ internal fun ManageQuickPhrasesDialog(
                     Button(
                         onClick = {
                             if (newPhrase.isNotBlank()) {
-                                onAdd(newPhrase)
+                                if (editingSessionScope && onAddSessionPhrase != null) {
+                                    onAddSessionPhrase(newPhrase)
+                                } else {
+                                    onAdd(newPhrase)
+                                }
                                 newPhrase = ""
                             }
                         },
@@ -775,59 +828,74 @@ internal fun ManageQuickPhrasesDialog(
                         Text("添加", fontSize = 12.sp, color = GhColors.Bg)
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    phrases.forEachIndexed { index, p ->
-                        Surface(
-                            color = GhColors.Bg,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.8.dp, GhColors.Border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                if (activePhrases.isEmpty()) {
+                    Text(
+                        text = if (editingSessionScope) "当前会话还没有手动固定的快捷指令（会自动学习本会话常用短句）。" else "暂无全局快捷指令。",
+                        fontSize = 12.sp,
+                        color = GhColors.TextSecondary
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        activePhrases.forEachIndexed { index, p ->
+                            Surface(
+                                color = GhColors.Bg,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.8.dp, GhColors.Border),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = p,
-                                    color = GhColors.TextPrimary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                // Order of the quick-reply bar: move one place up or down.
-                                IconButton(
-                                    onClick = { onMove(p, -1) },
-                                    enabled = index > 0,
-                                    modifier = Modifier.size(26.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowUp,
-                                        contentDescription = "上移",
-                                        tint = if (index > 0) GhColors.TextSecondary else GhColors.Border,
-                                        modifier = Modifier.size(18.dp)
+                                    Text(
+                                        text = p,
+                                        color = GhColors.TextPrimary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                }
-                                IconButton(
-                                    onClick = { onMove(p, 1) },
-                                    enabled = index < phrases.lastIndex,
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "下移",
-                                        tint = if (index < phrases.lastIndex) GhColors.TextSecondary else GhColors.Border,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRemove(p) },
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "删除",
-                                        tint = GhColors.Red,
-                                        modifier = Modifier.size(15.dp)
-                                    )
+                                    if (!editingSessionScope) {
+                                        IconButton(
+                                            onClick = { onMove(p, -1) },
+                                            enabled = index > 0,
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.KeyboardArrowUp,
+                                                contentDescription = "上移",
+                                                tint = if (index > 0) GhColors.TextSecondary else GhColors.Border,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onMove(p, 1) },
+                                            enabled = index < activePhrases.lastIndex,
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.KeyboardArrowDown,
+                                                contentDescription = "下移",
+                                                tint = if (index < activePhrases.lastIndex) GhColors.TextSecondary else GhColors.Border,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (editingSessionScope && onRemoveSessionPhrase != null) {
+                                                onRemoveSessionPhrase(p)
+                                            } else {
+                                                onRemove(p)
+                                            }
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "删除",
+                                            tint = GhColors.Red,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

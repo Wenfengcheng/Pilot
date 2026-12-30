@@ -172,6 +172,9 @@ fun ChatScreen(
     inputText: String,
     pendingImages: List<PendingImageAttachment> = emptyList(),
     quickPhrases: List<String> = QuickReplyPhrases,
+    sessionPinnedPhrases: List<String> = emptyList(),
+    onAddSessionQuickPhrase: (String) -> Unit = {},
+    onRemoveSessionQuickPhrase: (String) -> Unit = {},
     switchableSessions: List<SessionSummary> = emptyList(),
     attentionSessions: Map<String, SessionAttention> = emptyMap(),
     hostNameForEnv: (String?) -> String? = { null },
@@ -582,6 +585,23 @@ fun ChatScreen(
         )
     }
 
+    val resolvedQuickPhrases = remember(
+        liveState.turns,
+        quickPhrases,
+        sessionPinnedPhrases,
+        liveState.changesets,
+        liveState.changes,
+        liveState.planState.content
+    ) {
+        SessionQuickPhrases.resolve(
+            turns = liveState.turns,
+            globalPhrases = quickPhrases,
+            sessionPinnedPhrases = sessionPinnedPhrases,
+            hasChangesets = liveState.changesets.isNotEmpty() || liveState.changes != null,
+            hasPendingPlan = liveState.planState.content.isNotBlank() && liveState.activeTurnId == null
+        )
+    }
+
     if (showQuickPhrasesDialog) {
         ManageQuickPhrasesDialog(
             phrases = quickPhrases,
@@ -589,7 +609,10 @@ fun ChatScreen(
             onRemove = onRemoveQuickPhrase,
             onReset = onResetQuickPhrases,
             onDismiss = { showQuickPhrasesDialog = false },
-            onMove = onMoveQuickPhrase
+            onMove = onMoveQuickPhrase,
+            sessionPinnedPhrases = sessionPinnedPhrases,
+            onAddSessionPhrase = onAddSessionQuickPhrase,
+            onRemoveSessionPhrase = onRemoveSessionQuickPhrase
         )
     }
 
@@ -1242,6 +1265,7 @@ fun ChatScreen(
                             if (canEditInput) {
                                 QuickReplyBar(
                                     phrases = quickPhrases,
+                                    resolvedPhrases = resolvedQuickPhrases,
                                     canSend = canSend,
                                     onQuickSend = onQuickPhrase,
                                     onManagePhrases = { showQuickPhrasesDialog = true },
@@ -1385,6 +1409,7 @@ fun ChatScreen(
                             ) {
                                 QuickReplyBar(
                                     phrases = quickPhrases,
+                                    resolvedPhrases = resolvedQuickPhrases,
                                     canSend = canSend,
                                     onQuickSend = onQuickPhrase,
                                     onManagePhrases = { showQuickPhrasesDialog = true },
