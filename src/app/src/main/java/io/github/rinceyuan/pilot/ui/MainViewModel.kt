@@ -277,6 +277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadCachedSnapshot = { uri -> ahpClient.loadCachedSessionSnapshot(uri) },
         runPrewarm = { token, env, uri -> ahpClient.prewarmPinnedSessionSnapshot(token, env, uri) },
         onPrewarmed = { sessionId, snapshot ->
+            refreshSessionLastLine(sessionId)
             val cleanTitle = snapshot.sessionTitle.trim()
             if (!isPlaceholderSessionTitle(cleanTitle) && liveTitleCache[sessionId] != cleanTitle) {
                 liveTitleCache[sessionId] = cleanTitle
@@ -4508,6 +4509,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun wearLastLine(s: SessionSummary): String = sessionLastLine(s)
+
+    /** A fresher snapshot of [sessionId] arrived (prewarm): show its new last sentence now, not up to a minute later. */
+    private fun refreshSessionLastLine(sessionId: String) {
+        sessionLastLineMemo.remove(sessionId)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            val st = _uiState.value
+            val session = st.sessions.take(SESSION_LAST_LINES_MAX).firstOrNull { it.id == sessionId } ?: return@launch
+            val line = sessionLastLine(session)
+            if (line.isNotBlank() && st.sessionLastLines[sessionId] != line) {
+                _uiState.update { it.copy(sessionLastLines = it.sessionLastLines + (sessionId to line)) }
+            }
+        }
+    }
 
     /** Keeps [MainUiState.sessionLastLines] current for the first sessions of the list while it is shown. */
     private fun startSessionLastLines() {
