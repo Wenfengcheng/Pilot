@@ -3196,6 +3196,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val st = _uiState.value
         val bgDuration = if (lastBackgroundedAtMs > 0L) System.currentTimeMillis() - lastBackgroundedAtMs else 0L
+        // ON_RESUME also follows a pause without a stop (notification shade, a system dialog): only the first resume
+        // after a stop counts the time away, or each shade pull refreshed the list / probed the socket again.
+        lastBackgroundedAtMs = 0L
         val savedToken = tokenStore.token
         if (!savedToken.isNullOrBlank() && !taskFeedClient.isConnected.value) {
             taskFeedClient.start(viewModelScope, savedToken)
