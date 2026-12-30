@@ -2,6 +2,7 @@ package io.github.rinceyuan.pilot
 
 import io.github.rinceyuan.pilot.data.ChatTurn
 import io.github.rinceyuan.pilot.network.CachedSessionSnapshot
+import io.github.rinceyuan.pilot.network.extendsReplayableSnapshot
 import io.github.rinceyuan.pilot.network.shouldAttemptFastResume
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,6 +52,17 @@ class FastReentryTest {
         assertFalse(sampleSnapshot(turns = emptyList()).canIncrementalReplayFor("env-1"))
         assertFalse(sampleSnapshot(lastServerSeq = 0L).canIncrementalReplayFor("env-1"))
         assertFalse(sampleSnapshot(isOversizedWithoutHistory = true).canIncrementalReplayFor("env-1"))
+    }
+
+    @Test
+    fun extendsReplayableSnapshot_onlyWhenTheTurnsReachBackToTheCachedOnes() {
+        val cached = sampleSnapshot(turns = listOf(ChatTurn(id = "t1"), ChatTurn(id = "t2")))
+        // Cached turns plus a replayed one: the seq may advance while the older history still downloads.
+        assertTrue(extendsReplayableSnapshot(listOf(ChatTurn(id = "t1"), ChatTurn(id = "t2"), ChatTurn(id = "t3")), cached))
+        // A live-only transcript that starts after the cached turns is partial.
+        assertFalse(extendsReplayableSnapshot(listOf(ChatTurn(id = "t3")), cached))
+        assertFalse(extendsReplayableSnapshot(listOf(ChatTurn(id = "t1")), sampleSnapshot(lastServerSeq = 0L)))
+        assertFalse(extendsReplayableSnapshot(listOf(ChatTurn(id = "t1")), null))
     }
 
     @Test

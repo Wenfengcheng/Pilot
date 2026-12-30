@@ -1375,12 +1375,16 @@ class AhpSessionClient(
         // lastSeenServerSeq is per socket, and the socket may already belong to another host (session-list
         // prewarm, a re-attach in progress). Only trust it while this exact session is the live subscription.
         val sub = lastSubscription
-        // A live-only chat whose history is still downloading (or failed to) shows a partial transcript; with a
-        // trusted seq the next start would replay onto it and never fetch the history again.
-        val seqTrusted = s.phase == ConnectionPhase.CONNECTED && !s.isOversizedWithoutHistory &&
-            !s.isLoadingOlderTurns && !s.historyBackfillMissing &&
+        val liveSubscription = s.phase == ConnectionPhase.CONNECTED && !s.isOversizedWithoutHistory &&
             sub != null && sub.sessionUri == uri && sub.envId == connectedEnvId
         val existing = synchronized(sessionSnapshotCacheLock) { sessionSnapshotCache[uri] }
+        // A live-only chat whose history is still downloading (or failed to) shows a partial transcript; with a
+        // trusted seq the next start would replay onto it and never fetch the history again. A replay on top of
+        // the cached snapshot is as complete as that snapshot, though: keeping its old seq made every short visit
+        // (left before the history download ended) replay from further back (device: 26 of 103 reopenings, hot
+        // replay p50 5.5 s against 2.2 s).
+        val seqTrusted = liveSubscription &&
+            ((!s.isLoadingOlderTurns && !s.historyBackfillMissing) || extendsReplayableSnapshot(s.turns, existing))
         // Never replace a replayable (turns, seq) pair with an untrusted one; that forces a full snapshot.
         if (!seqTrusted && existing != null && existing.lastServerSeq > 0L) return
         val cacheEnvId = if (seqTrusted) sub!!.envId else connectedEnvId ?: lastReconnectEnvId
@@ -3540,4 +3544,15 @@ internal const val SCREEN_OFF_PARKED_KEEP = 3
         internal const val AWPS_RESUME_WINDOW_MS = 55_000L
         internal const val STREAMING_CHUNK_GAP_MS = 20_000L
     }
+}
+
+/**
+ * True when [turns] are the replayable [existing] snapshot plus what was replayed on top of it: they reach back at
+ * least to its first turn, so caching them with the current seq loses nothing even while the older history is
+ * still downloading.
+ */
+internal fun extendsReplayableSnapshot(turns: List<ChatTurn>, existing: CachedSessionSnapshot?): Boolean {
+    if (existing == null || existing.lastServerSeq <= 0L) return false
+    val firstCachedId = existing.turns.firstOrNull()?.id ?: return false
+    return turns.any { it.id == firstCachedId }
 }
