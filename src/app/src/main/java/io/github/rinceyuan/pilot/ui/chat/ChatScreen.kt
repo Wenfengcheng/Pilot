@@ -181,6 +181,7 @@ fun ChatScreen(
     onRemovePendingImage: (String) -> Unit = {},
     onAddQuickPhrase: (String) -> Unit = {},
     onRemoveQuickPhrase: (String) -> Unit = {},
+    onMoveQuickPhrase: (String, Int) -> Unit = { _, _ -> },
     onResetQuickPhrases: () -> Unit = {},
     onRefreshBackgroundStatus: () -> Unit = {},
     onSwitchSession: (SessionSummary) -> Unit = {},
@@ -587,7 +588,8 @@ fun ChatScreen(
             onAdd = onAddQuickPhrase,
             onRemove = onRemoveQuickPhrase,
             onReset = onResetQuickPhrases,
-            onDismiss = { showQuickPhrasesDialog = false }
+            onDismiss = { showQuickPhrasesDialog = false },
+            onMove = onMoveQuickPhrase
         )
     }
 

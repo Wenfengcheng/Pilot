@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
                             onToggleSteerByDefault = { vm.setSteerByDefault(!uiState.steerByDefault) },
                             onAddQuickPhrase = vm::addQuickPhrase,
                             onRemoveQuickPhrase = vm::removeQuickPhrase,
+                            onMoveQuickPhrase = vm::moveQuickPhrase,
                             onResetQuickPhrases = vm::resetQuickPhrases,
                             liveState = liveState,
                             onOpenAutomations = vm::openAutomations,
@@ -226,6 +227,7 @@ class MainActivity : ComponentActivity() {
                             onRemovePendingImage = vm::removePendingImage,
                             onAddQuickPhrase = vm::addQuickPhrase,
                             onRemoveQuickPhrase = vm::removeQuickPhrase,
+                            onMoveQuickPhrase = vm::moveQuickPhrase,
                             onResetQuickPhrases = vm::resetQuickPhrases,
                             onRefreshBackgroundStatus = {
                                 vm.refreshBackgroundStatus()

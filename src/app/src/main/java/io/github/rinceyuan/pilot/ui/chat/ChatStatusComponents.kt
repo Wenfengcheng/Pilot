@@ -75,6 +75,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LaptopMac
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
@@ -729,7 +731,8 @@ internal fun ManageQuickPhrasesDialog(
     onAdd: (String) -> Unit,
     onRemove: (String) -> Unit,
     onReset: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onMove: (phrase: String, delta: Int) -> Unit = { _, _ -> }
 ) {
     var newPhrase by remember { mutableStateOf("") }
     AlertDialog(
@@ -773,7 +776,7 @@ internal fun ManageQuickPhrasesDialog(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    phrases.forEach { p ->
+                    phrases.forEachIndexed { index, p ->
                         Surface(
                             color = GhColors.Bg,
                             shape = RoundedCornerShape(8.dp),
@@ -790,6 +793,31 @@ internal fun ManageQuickPhrasesDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f)
                                 )
+                                // Order of the quick-reply bar: move one place up or down.
+                                IconButton(
+                                    onClick = { onMove(p, -1) },
+                                    enabled = index > 0,
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowUp,
+                                        contentDescription = "上移",
+                                        tint = if (index > 0) GhColors.TextSecondary else GhColors.Border,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onMove(p, 1) },
+                                    enabled = index < phrases.lastIndex,
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "下移",
+                                        tint = if (index < phrases.lastIndex) GhColors.TextSecondary else GhColors.Border,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                                 IconButton(
                                     onClick = { onRemove(p) },
                                     modifier = Modifier.size(26.dp)

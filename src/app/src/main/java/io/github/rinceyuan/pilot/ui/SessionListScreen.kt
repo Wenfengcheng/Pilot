@@ -170,6 +170,7 @@ fun SessionListScreen(
     onToggleSteerByDefault: () -> Unit = {},
     onAddQuickPhrase: (String) -> Unit = {},
     onRemoveQuickPhrase: (String) -> Unit = {},
+    onMoveQuickPhrase: (String, Int) -> Unit = { _, _ -> },
     onResetQuickPhrases: () -> Unit = {},
     liveState: io.github.rinceyuan.pilot.network.LiveSessionState = io.github.rinceyuan.pilot.network.LiveSessionState(),
     onOpenAutomations: (targetEnvId: String?) -> Unit = {},
@@ -404,7 +405,8 @@ fun SessionListScreen(
             onAdd = onAddQuickPhrase,
             onRemove = onRemoveQuickPhrase,
             onReset = onResetQuickPhrases,
-            onDismiss = { showQuickPhrasesDialog = false }
+            onDismiss = { showQuickPhrasesDialog = false },
+            onMove = onMoveQuickPhrase
         )
     }
 

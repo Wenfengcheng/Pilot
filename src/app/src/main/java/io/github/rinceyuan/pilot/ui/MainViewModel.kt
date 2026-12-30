@@ -4910,6 +4910,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(quickPhrases = next) }
     }
 
+    /** Moves [phrase] by [delta] places (-1 up, +1 down) in the quick-reply bar order. */
+    fun moveQuickPhrase(phrase: String, delta: Int) {
+        val current = _uiState.value.quickPhrases
+        val from = current.indexOf(phrase)
+        val to = from + delta
+        if (from < 0 || to !in current.indices) return
+        val next = current.toMutableList().apply { add(to, removeAt(from)) }
+        tokenStore.saveQuickPhrases(next)
+        _uiState.update { it.copy(quickPhrases = next) }
+    }
+
     fun resetQuickPhrases() {
         val defaults = tokenStore.resetQuickPhrases()
         _uiState.update { it.copy(quickPhrases = defaults, toastMessage = "已恢复默认快捷指令") }
