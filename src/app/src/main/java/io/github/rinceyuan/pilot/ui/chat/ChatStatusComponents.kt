@@ -1,5 +1,9 @@
 package io.github.rinceyuan.pilot.ui.chat
 
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -645,6 +649,7 @@ internal fun PendingMessagesStrip(
 
 internal val QuickReplyPhrases = listOf("确认", "暂停", "继续", "排查下有没有bug")
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QuickReplyBar(
     canSend: Boolean,
@@ -654,7 +659,9 @@ internal fun QuickReplyBar(
     resolvedPhrases: List<ResolvedQuickPhrase>? = null,
     onManagePhrases: () -> Unit = {},
     inline: Boolean = false,
-    compact: Boolean = inline
+    compact: Boolean = inline,
+    /** Long press on a phrase opens its menu (pin, move, remove); null = no menu. */
+    onPhraseAction: ((ResolvedQuickPhrase, QuickPhraseAction) -> Unit)? = null
 ) {
     val items = resolvedPhrases ?: phrases.map { ResolvedQuickPhrase(it, QuickPhraseSource.GLOBAL) }
     val rowModifier = if (inline) {
@@ -675,6 +682,8 @@ internal fun QuickReplyBar(
         val textColor = if (canSend) GhColors.TextPrimary else GhColors.TextSecondary
         items.forEach { item ->
             val isSessionSpecific = item.isSessionSpecific
+            var menuOpen by remember(item.text) { mutableStateOf(false) }
+            Box {
             Surface(
                 color = if (isSessionSpecific) GhColors.Primary.copy(alpha = 0.08f) else GhColors.SurfaceVariant,
                 shape = chipShape,
@@ -685,7 +694,10 @@ internal fun QuickReplyBar(
                 modifier = Modifier
                     .heightIn(min = chipMinHeight)
                     .clip(chipShape)
-                    .clickable { onQuickSend(item.text) }
+                    .combinedClickable(
+                        onClick = { onQuickSend(item.text) },
+                        onLongClick = if (onPhraseAction != null) ({ menuOpen = true }) else null
+                    )
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -703,6 +715,19 @@ internal fun QuickReplyBar(
                         maxLines = 1
                     )
                 }
+            }
+            if (onPhraseAction != null) {
+                QuickPhraseMenu(
+                    item = item,
+                    expanded = menuOpen,
+                    vertical = false,
+                    onDismiss = { menuOpen = false },
+                    onAction = { action ->
+                        menuOpen = false
+                        onPhraseAction(item, action)
+                    }
+                )
+            }
             }
         }
         Surface(
@@ -732,14 +757,61 @@ internal fun QuickReplyBar(
     }
 }
 
+enum class QuickPhraseAction { PIN, MOVE_BACK, MOVE_FORWARD, REMOVE, HIDE }
+
+/** Long-press menu of a quick phrase; what it offers depends on where the phrase comes from. */
+@Composable
+private fun QuickPhraseMenu(
+    item: ResolvedQuickPhrase,
+    expanded: Boolean,
+    vertical: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (QuickPhraseAction) -> Unit
+) {
+    val actions = when (item.source) {
+        QuickPhraseSource.GLOBAL -> listOf(
+            QuickPhraseAction.PIN to "固定到本会话",
+            QuickPhraseAction.MOVE_BACK to if (vertical) "上移" else "左移",
+            QuickPhraseAction.MOVE_FORWARD to if (vertical) "下移" else "右移",
+            QuickPhraseAction.REMOVE to "删除"
+        )
+        QuickPhraseSource.SESSION_PINNED -> listOf(
+            QuickPhraseAction.MOVE_BACK to if (vertical) "上移" else "左移",
+            QuickPhraseAction.MOVE_FORWARD to if (vertical) "下移" else "右移",
+            QuickPhraseAction.REMOVE to "取消固定"
+        )
+        QuickPhraseSource.AUTO_LEARNED -> listOf(
+            QuickPhraseAction.PIN to "固定到本会话",
+            QuickPhraseAction.HIDE to "不再推荐"
+        )
+        QuickPhraseSource.CONTEXT_HINT -> listOf(QuickPhraseAction.PIN to "固定到本会话")
+    }
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = GhColors.Surface) {
+        actions.forEach { (action, label) ->
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        label,
+                        fontSize = 13.sp,
+                        color = if (action == QuickPhraseAction.REMOVE || action == QuickPhraseAction.HIDE) GhColors.Red else GhColors.TextPrimary
+                    )
+                },
+                onClick = { onAction(action) }
+            )
+        }
+    }
+}
+
 /** Landscape: the quick phrases as a narrow column at the side of the chat (see ChatScreen). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QuickReplyColumn(
     items: List<ResolvedQuickPhrase>,
     canSend: Boolean,
     onQuickSend: (String) -> Unit,
     onManagePhrases: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPhraseAction: ((ResolvedQuickPhrase, QuickPhraseAction) -> Unit)? = null
 ) {
     val chipShape = RoundedCornerShape(8.dp)
     val textColor = if (canSend) GhColors.TextPrimary else GhColors.TextSecondary
@@ -751,6 +823,8 @@ internal fun QuickReplyColumn(
     ) {
         items.forEach { item ->
             val special = item.isSessionSpecific
+            var menuOpen by remember(item.text) { mutableStateOf(false) }
+            Box {
             Surface(
                 color = if (special) GhColors.Primary.copy(alpha = 0.08f) else GhColors.SurfaceVariant,
                 shape = chipShape,
@@ -759,7 +833,10 @@ internal fun QuickReplyColumn(
                     .fillMaxWidth()
                     .heightIn(min = 32.dp)
                     .clip(chipShape)
-                    .clickable { onQuickSend(item.text) }
+                    .combinedClickable(
+                        onClick = { onQuickSend(item.text) },
+                        onLongClick = if (onPhraseAction != null) ({ menuOpen = true }) else null
+                    )
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
                     Text(
@@ -773,6 +850,19 @@ internal fun QuickReplyColumn(
                         textAlign = TextAlign.Center
                     )
                 }
+            }
+            if (onPhraseAction != null) {
+                QuickPhraseMenu(
+                    item = item,
+                    expanded = menuOpen,
+                    vertical = true,
+                    onDismiss = { menuOpen = false },
+                    onAction = { action ->
+                        menuOpen = false
+                        onPhraseAction(item, action)
+                    }
+                )
+            }
             }
         }
         Surface(

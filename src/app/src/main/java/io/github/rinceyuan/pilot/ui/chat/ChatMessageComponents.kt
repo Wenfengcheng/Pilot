@@ -133,6 +133,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rinceyuan.pilot.data.BackgroundWorkItem
@@ -1193,16 +1196,20 @@ private fun MarkdownTableView(
     linkListener: LinkInteractionListener? = null
 ) {
     val colCount = headers.size.coerceAtLeast(1)
-    val colWidths = remember(headers, rows) {
-        List(colCount) { col ->
-            val maxChars = maxOf(
-                headers.getOrNull(col)?.length ?: 0,
-                rows.maxOfOrNull { it.getOrNull(col)?.length ?: 0 } ?: 0
-            )
-            // Estimate comfortable column width in dp, bounded so short columns stay compact and long ones wrap cleanly
-            (maxChars * 8 + 24).coerceIn(80, 220).dp
+    val em = with(LocalDensity.current) { 12.sp.toDp() }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    // Row padding (2 x 4 dp) and the border; each cell also has 2 x 8 dp padding inside its width.
+    val available = maxWidth - 10.dp
+    val colWidths = remember(headers, rows, available, em) {
+        val natural = List(colCount) { col ->
+            val cells = listOf(headers.getOrNull(col).orEmpty()) + rows.map { it.getOrNull(col).orEmpty() }
+            val units = cells.maxOf { cell -> cell.sumOf { ch -> if (ch.code < 256) 0.55 else 1.0 } }
+            (em * units.toFloat() + 18.dp).coerceIn(56.dp, 320.dp)
         }
+        fitTableColumns(natural, available, minWidth = 64.dp)
     }
+    val needsScroll = colWidths.fold(0.dp) { acc, w -> acc + w } > available + 1.dp
+    Column {
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = GhColors.Bg,
@@ -1262,6 +1269,40 @@ private fun MarkdownTableView(
             }
         }
     }
+    if (needsScroll) {
+        Text(
+            text = "← 左右滑动查看 →",
+            fontSize = 10.sp,
+            color = GhColors.TextSecondary,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .padding(top = 2.dp)
+        )
+    }
+    }
+    }
+}
+
+/**
+ * Column widths that fit [available] when they can: short columns keep their natural width and the long
+ * ones share the rest equally (water-filling), never below [minWidth]; a table that fits anyway is widened
+ * to fill the row. Only when even the minimums do not fit is the result wider than [available] (scrolls).
+ */
+internal fun fitTableColumns(natural: List<Dp>, available: Dp, minWidth: Dp): List<Dp> {
+    if (natural.isEmpty()) return natural
+    val total = natural.fold(0.dp) { acc, w -> acc + w }
+    if (total <= available) return natural.map { it * (available / total) }
+    val result = MutableList(natural.size) { 0.dp }
+    var remaining = available
+    var left = natural.size
+    for (i in natural.indices.sortedBy { natural[it].value }) {
+        val share = remaining / left
+        val w = if (natural[i] <= share) natural[i] else share
+        result[i] = w
+        remaining -= w
+        left -= 1
+    }
+    return result.map { maxOf(it, minWidth) }
 }
 
 private val INLINE_TOKEN_REGEX = Regex(

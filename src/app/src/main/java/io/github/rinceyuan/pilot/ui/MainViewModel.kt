@@ -5298,7 +5298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isScreenInteractive = false
         screenOffSuspendJob?.cancel()
         screenOffSuspendJob = viewModelScope.launch {
-            // Brief grace window avoids tearing down WebSockets on accidental screen locks
+            // Grace window: a short lock keeps the WebSockets (see SCREEN_OFF_SUSPEND_DELAY_MS)
             delay(SCREEN_OFF_SUSPEND_DELAY_MS)
             if (checkScreenInteractive()) {
                 isScreenInteractive = true
@@ -5534,7 +5534,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val AUTO_RECONNECT_MAX_ATTEMPTS = 8
-        private const val SCREEN_OFF_SUSPEND_DELAY_MS = 15_000L
+        // Sockets (live chat and parked hosts) survive a short lock: unlocking within it switches at once instead of
+        // redoing every handshake (3.5-5 s each). 15 s was shorter than a glance at a notification.
+        private const val SCREEN_OFF_SUSPEND_DELAY_MS = 120_000L
         private const val ENV_KEYS_FRESH_MS = 5 * 60_000L
         private const val REOPEN_GRACE_MS = 60_000L
         /** Within this long after leaving a chat a prewarm of another host would park it; reopens happen sooner. */

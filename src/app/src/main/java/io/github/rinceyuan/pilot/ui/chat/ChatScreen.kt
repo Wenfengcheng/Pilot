@@ -789,6 +789,16 @@ fun ChatScreen(
             onInputTextChange(if (inputText.isBlank()) phrase else "$inputText $phrase")
         }
     }
+    val onQuickPhraseAction: (ResolvedQuickPhrase, QuickPhraseAction) -> Unit = { p, action ->
+        val pinned = p.source == QuickPhraseSource.SESSION_PINNED
+        when (action) {
+            QuickPhraseAction.PIN -> onAddSessionQuickPhrase(p.text)
+            QuickPhraseAction.MOVE_BACK -> if (pinned) onMoveSessionQuickPhrase(p.text, -1) else onMoveQuickPhrase(p.text, -1)
+            QuickPhraseAction.MOVE_FORWARD -> if (pinned) onMoveSessionQuickPhrase(p.text, 1) else onMoveQuickPhrase(p.text, 1)
+            QuickPhraseAction.REMOVE -> if (pinned) onRemoveSessionQuickPhrase(p.text) else onRemoveQuickPhrase(p.text)
+            QuickPhraseAction.HIDE -> onHideLearnedPhrase(p.text)
+        }
+    }
     // Landscape: the quick phrases sit in a column at the side of the chat, on the side away from a 3-button
     // navigation bar (it moves to the left or right edge depending on which way the phone is turned).
     val sideDensity = LocalDensity.current
@@ -1422,7 +1432,8 @@ fun ChatScreen(
                                     onManagePhrases = { showQuickPhrasesDialog = true },
                                     inline = true,
                                     compact = false,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    onPhraseAction = onQuickPhraseAction
                                 )
                                 if (canSend && hasActiveTurn) {
                                     Spacer(Modifier.width(6.dp))
@@ -2291,7 +2302,8 @@ fun ChatScreen(
                     canSend = canSend,
                     onQuickSend = onQuickPhrase,
                     onManagePhrases = { showQuickPhrasesDialog = true },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    onPhraseAction = onQuickPhraseAction
                 )
             }
         }
