@@ -60,6 +60,11 @@ class SessionSnapshotDiskCache internal constructor(
             Triple(maxTurnsPerSession, maxToolFieldChars, maxMarkdownChars),
             Triple(maxTurnsPerSession, minOf(maxToolFieldChars, 1_024), maxMarkdownChars),
             Triple(minOf(maxTurnsPerSession, 12), minOf(maxToolFieldChars, 256), maxMarkdownChars),
+            // Fewer turns still keep the seq: replay only needs the latest ones (cloud history brings the rest).
+            // Device: two long chats fell through to the preview, lost their seq and re-downloaded in full (~5.5 s)
+            // on every open.
+            Triple(minOf(maxTurnsPerSession, 6), minOf(maxToolFieldChars, 256), maxMarkdownChars),
+            Triple(minOf(maxTurnsPerSession, 3), minOf(maxToolFieldChars, 128), maxMarkdownChars),
             Triple(minOf(maxTurnsPerSession, 4), minOf(maxToolFieldChars, 128), minOf(maxMarkdownChars, 2_048))
         ).distinct()
         var bytes: ByteArray? = null

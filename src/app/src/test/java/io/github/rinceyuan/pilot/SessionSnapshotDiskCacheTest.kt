@@ -206,13 +206,22 @@ class SessionSnapshotDiskCacheTest {
         // Only tool payloads were cut, so it stays a valid incremental-replay base.
         assertEquals(100L, restored.lastServerSeq)
 
-        // Long answers that only fit once markdown is cut too are kept as a display-only preview.
+        // Long answers keep the seq with only the latest few turns (replay needs no more).
         val wordy = (1..25).map { idx ->
             ChatTurn(id = "w$idx", userText = "q$idx", parts = listOf(ChatPart.Markdown(id = "m$idx", content = "Z".repeat(15_000))))
         }
         cache.save(makeSnapshot("ahp-session:/s-wordy", wordy))
-        val preview = cache.load("ahp-session:/s-wordy")!!
-        assertEquals("w25", preview.turns.last().id)
+        val fewTurns = cache.load("ahp-session:/s-wordy")!!
+        assertEquals(listOf("w23", "w24", "w25"), fewTurns.turns.map { it.id })
+        assertEquals(100L, fewTurns.lastServerSeq)
+
+        // Turns too long even then are kept as a display-only preview (markdown cut, no seq).
+        val huge = (1..25).map { idx ->
+            ChatTurn(id = "h$idx", userText = "q$idx", parts = (1..2).map { n -> ChatPart.Markdown(id = "m$idx-$n", content = "Z".repeat(20_000)) })
+        }
+        cache.save(makeSnapshot("ahp-session:/s-huge", huge))
+        val preview = cache.load("ahp-session:/s-huge")!!
+        assertEquals("h25", preview.turns.last().id)
         assertEquals(0L, preview.lastServerSeq)
     }
 
