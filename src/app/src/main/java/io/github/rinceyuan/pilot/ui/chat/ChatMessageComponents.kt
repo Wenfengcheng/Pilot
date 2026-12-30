@@ -120,6 +120,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -470,7 +471,7 @@ internal fun TurnItem(
                     text = metaText,
                     fontSize = 10.sp,
                     color = GhColors.TextSecondary.copy(alpha = 0.72f),
-                    modifier = Modifier.padding(start = 6.dp)
+                    modifier = Modifier.liftUp(2.dp).padding(start = 6.dp)
                 )
             }
         }
@@ -1004,6 +1005,15 @@ private fun TaskCompleteBubble(part: ChatPart.ToolCall) {
     }
 }
 
+/** Draws the element [by] higher and takes that much less height, so what follows moves up too. */
+private fun Modifier.liftUp(by: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val shift = by.roundToPx()
+    layout(placeable.width, (placeable.height - shift).coerceAtLeast(0)) {
+        placeable.place(0, -shift)
+    }
+}
+
 internal fun copyTextWithToast(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -1027,7 +1037,7 @@ private fun AssistantMarkdownBubble(content: String) {
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().liftUp(2.dp),
                 horizontalArrangement = Arrangement.End
             ) {
                 val bubbleHaptic = LocalHapticFeedback.current
