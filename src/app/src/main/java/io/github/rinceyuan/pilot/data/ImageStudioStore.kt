@@ -3,14 +3,15 @@ package io.github.rinceyuan.pilot.data
 import android.content.Context
 import io.github.rinceyuan.pilot.ui.image.ImageStudioSession
 import io.github.rinceyuan.pilot.ui.image.ImageStudioTurn
+import io.github.rinceyuan.pilot.ui.image.StudioReferenceImage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * Local disk store for multi-session AI Image Studio threads.
- * Persists metadata in `filesDir/image_studio/sessions.json` and PNG assets under `filesDir/image_studio/blobs/`,
+ * Local disk store for multi-session AI Image Studio threads (supporting multi-image references).
+ * Persists metadata in `filesDir/image_studio/sessions.json` and image blobs under `filesDir/image_studio/blobs/`,
  * capped to the latest [MAX_SESSIONS] sessions with automatic orphan-blob cleanup.
  */
 class ImageStudioStore(context: Context) {
@@ -20,12 +21,22 @@ class ImageStudioStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Serializable
+    private data class StoredRef(
+        val id: String,
+        val blob: String,
+        val mimeType: String = "image/jpeg",
+        val label: String = "参考图"
+    )
+
+    @Serializable
     private data class StoredTurn(
         val id: String,
         val prompt: String,
         val styleLabel: String? = null,
         val isEdit: Boolean = false,
         val sizeLabel: String = "1:1 方形",
+        val sourceRefs: List<StoredRef> = emptyList(),
+        // Backward-compat fields from v1 single-reference schema
         val sourceBlob: String? = null,
         val sourceLabel: String? = null,
         val resultBlob: String? = null,
@@ -38,6 +49,8 @@ class ImageStudioStore(context: Context) {
         val title: String,
         val updatedAtMs: Long,
         val turns: List<StoredTurn> = emptyList(),
+        val refs: List<StoredRef> = emptyList(),
+        // Backward-compat fields from v1 single-reference schema
         val referenceBlob: String? = null,
         val referenceLabel: String? = null
     )
@@ -46,27 +59,42 @@ class ImageStudioStore(context: Context) {
         if (!indexFile.exists()) return emptyList()
         val stored = json.decodeFromString<List<StoredSession>>(indexFile.readText())
         stored.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS).map { s ->
+            val sessionRefs = s.refs.mapNotNull { r ->
+                readBlob(r.blob)?.let { bytes ->
+                    StudioReferenceImage(id = r.id, bytes = bytes, mimeType = r.mimeType, label = r.label)
+                }
+            }.ifEmpty {
+                readBlob(s.referenceBlob)?.let { bytes ->
+                    listOf(StudioReferenceImage(bytes = bytes, mimeType = detectMime(bytes), label = s.referenceLabel ?: "参考图"))
+                }.orEmpty()
+            }
             ImageStudioSession(
                 id = s.id,
                 title = s.title,
                 updatedAtMs = s.updatedAtMs,
                 turns = s.turns.map { t ->
+                    val turnRefs = t.sourceRefs.mapNotNull { r ->
+                        readBlob(r.blob)?.let { bytes ->
+                            StudioReferenceImage(id = r.id, bytes = bytes, mimeType = r.mimeType, label = r.label)
+                        }
+                    }.ifEmpty {
+                        readBlob(t.sourceBlob)?.let { bytes ->
+                            listOf(StudioReferenceImage(bytes = bytes, mimeType = detectMime(bytes), label = t.sourceLabel ?: "参考图"))
+                        }.orEmpty()
+                    }
                     ImageStudioTurn(
                         id = t.id,
                         prompt = t.prompt,
                         styleLabel = t.styleLabel,
                         isEdit = t.isEdit,
                         sizeLabel = t.sizeLabel,
-                        sourceImageBytes = readBlob(t.sourceBlob),
-                        sourceLabel = t.sourceLabel,
+                        sourceImages = turnRefs,
                         resultBytes = readBlob(t.resultBlob),
                         isLoading = false,
                         errorMessage = t.errorMessage
                     )
                 },
-                referenceBytes = readBlob(s.referenceBlob),
-                referenceMimeType = "image/png",
-                referenceLabel = s.referenceLabel
+                references = sessionRefs
             )
         }
     }.getOrDefault(emptyList())
@@ -76,34 +104,43 @@ class ImageStudioStore(context: Context) {
             rootDir.mkdirs()
             blobsDir.mkdirs()
             val bounded = sessions
-                .filter { it.turns.isNotEmpty() || it.referenceBytes != null }
+                .filter { it.turns.isNotEmpty() || it.references.isNotEmpty() }
                 .sortedByDescending { it.updatedAtMs }
                 .take(MAX_SESSIONS)
             val referencedBlobs = HashSet<String>()
 
             val stored = bounded.map { s ->
-                val refBlob = writeBlob("ref_${s.id}.png", s.referenceBytes)?.also { referencedBlobs.add(it) }
+                val storedRefs = s.references.mapNotNull { r ->
+                    val ext = if (r.mimeType.contains("jpeg", true)) "jpg" else "png"
+                    val blob = writeBlob("ref_${r.id}.$ext", r.bytes) ?: return@mapNotNull null
+                    referencedBlobs.add(blob)
+                    StoredRef(id = r.id, blob = blob, mimeType = r.mimeType, label = r.label)
+                }
                 StoredSession(
                     id = s.id,
                     title = s.title,
                     updatedAtMs = s.updatedAtMs,
                     turns = s.turns.filterNot { it.isLoading }.map { t ->
-                        val srcBlob = writeBlob("src_${t.id}.png", t.sourceImageBytes)?.also { referencedBlobs.add(it) }
-                        val resBlob = writeBlob("res_${t.id}.png", t.resultBytes)?.also { referencedBlobs.add(it) }
+                        val turnRefs = t.sourceImages.mapNotNull { r ->
+                            val ext = if (r.mimeType.contains("jpeg", true)) "jpg" else "png"
+                            val blob = writeBlob("src_${t.id}_${r.id}.$ext", r.bytes) ?: return@mapNotNull null
+                            referencedBlobs.add(blob)
+                            StoredRef(id = r.id, blob = blob, mimeType = r.mimeType, label = r.label)
+                        }
+                        val resExt = if (t.resultBytes?.let { detectMime(it) } == "image/jpeg") "jpg" else "png"
+                        val resBlob = writeBlob("res_${t.id}.$resExt", t.resultBytes)?.also { referencedBlobs.add(it) }
                         StoredTurn(
                             id = t.id,
                             prompt = t.prompt,
                             styleLabel = t.styleLabel,
                             isEdit = t.isEdit,
                             sizeLabel = t.sizeLabel,
-                            sourceBlob = srcBlob,
-                            sourceLabel = t.sourceLabel,
+                            sourceRefs = turnRefs,
                             resultBlob = resBlob,
                             errorMessage = t.errorMessage
                         )
                     },
-                    referenceBlob = refBlob,
-                    referenceLabel = s.referenceLabel
+                    refs = storedRefs
                 )
             }
             val tmp = File(rootDir, "sessions.json.tmp")
@@ -112,7 +149,6 @@ class ImageStudioStore(context: Context) {
                 indexFile.writeText(tmp.readText())
                 tmp.delete()
             }
-            // Garbage-collect unreferenced blobs
             blobsDir.listFiles()?.forEach { f ->
                 if (f.name !in referencedBlobs) f.delete()
             }
@@ -122,6 +158,9 @@ class ImageStudioStore(context: Context) {
     fun clearAll() {
         runCatching { rootDir.deleteRecursively() }
     }
+
+    private fun detectMime(bytes: ByteArray): String =
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) "image/jpeg" else "image/png"
 
     private fun writeBlob(name: String, bytes: ByteArray?): String? {
         if (bytes == null || bytes.isEmpty()) return null

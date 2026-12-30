@@ -354,7 +354,8 @@ class MainActivity : ComponentActivity() {
                             onDeleteSession = vm::deleteImageStudioSession,
                             onGenerateOrEdit = vm::generateOrEditStudioImage,
                             onPickReferenceUri = vm::setStudioReferenceFromUri,
-                            onSelectTurnAsReference = vm::selectStudioTurnAsReference,
+                            onAddReferenceImage = { bytes, label -> vm.addStudioReferenceImage(bytes, label) },
+                            onRemoveReferenceImage = vm::removeStudioReferenceImage,
                             onClearReference = vm::clearStudioReference,
                             onSaveToGallery = vm::saveStudioImageToGallery,
                             onAttachToActiveChat = vm::attachStudioImageToActiveChat

@@ -89,14 +89,20 @@ import io.github.rinceyuan.pilot.network.ImageStylePreset
 import io.github.rinceyuan.pilot.ui.GhColors
 import io.github.rinceyuan.pilot.ui.LowPowerSpinner
 
+data class StudioReferenceImage(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val bytes: ByteArray,
+    val mimeType: String = "image/jpeg",
+    val label: String = "参考图"
+)
+
 data class ImageStudioTurn(
     val id: String,
     val prompt: String,
     val styleLabel: String? = null,
     val isEdit: Boolean = false,
     val sizeLabel: String = ImageAspectOption.SQUARE.label,
-    val sourceImageBytes: ByteArray? = null,
-    val sourceLabel: String? = null,
+    val sourceImages: List<StudioReferenceImage> = emptyList(),
     val resultBytes: ByteArray? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
@@ -107,12 +113,10 @@ data class ImageStudioSession(
     val title: String = "新画板",
     val updatedAtMs: Long = System.currentTimeMillis(),
     val turns: List<ImageStudioTurn> = emptyList(),
-    val referenceBytes: ByteArray? = null,
-    val referenceMimeType: String = "image/png",
-    val referenceLabel: String? = null
+    val references: List<StudioReferenceImage> = emptyList()
 ) {
     val previewBytes: ByteArray?
-        get() = turns.lastOrNull { it.resultBytes != null }?.resultBytes ?: referenceBytes
+        get() = turns.lastOrNull { it.resultBytes != null }?.resultBytes ?: references.firstOrNull()?.bytes
 }
 
 data class ImageStudioState(
@@ -128,12 +132,8 @@ data class ImageStudioState(
         get() = sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
     val turns: List<ImageStudioTurn>
         get() = activeSession?.turns.orEmpty()
-    val referenceBytes: ByteArray?
-        get() = activeSession?.referenceBytes
-    val referenceMimeType: String
-        get() = activeSession?.referenceMimeType ?: "image/png"
-    val referenceLabel: String?
-        get() = activeSession?.referenceLabel
+    val references: List<StudioReferenceImage>
+        get() = activeSession?.references.orEmpty()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -148,7 +148,8 @@ fun ImageStudioScreen(
     onDeleteSession: (String) -> Unit,
     onGenerateOrEdit: (prompt: String, preset: ImageStylePreset?, aspect: ImageAspectOption) -> Unit,
     onPickReferenceUri: (Uri) -> Unit,
-    onSelectTurnAsReference: (ImageStudioTurn) -> Unit,
+    onAddReferenceImage: (bytes: ByteArray, label: String) -> Unit,
+    onRemoveReferenceImage: (refId: String) -> Unit,
     onClearReference: () -> Unit,
     onSaveToGallery: (ByteArray) -> Unit,
     onAttachToActiveChat: (ByteArray) -> Unit
@@ -381,44 +382,91 @@ fun ImageStudioScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(color = GhColors.Border)
-                    // Reference image banner when editing/beautifying a photo or previous turn
-                    state.referenceBytes?.let { refBytes ->
-                        val thumb = remember(refBytes) { decodeSampledThumbnail(refBytes) }
-                        Row(
+                    // Multi-reference image strip (supports up to 4 images, e.g. original photo + current edit!)
+                    if (state.references.isNotEmpty()) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(GhColors.Primary.copy(alpha = 0.08f))
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (thumb != null) {
-                                Image(
-                                    bitmap = thumb.asImageBitmap(),
-                                    contentDescription = "参考图",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "改图模式：${state.referenceLabel ?: "已选参考图"}",
-                                    fontSize = 12.sp,
+                                    text = "改图参考图 (${state.references.size}/4) · 可在指令中称「图1」「图2」",
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = GhColors.Primary,
+                                    modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "直接选下方风格芯片或输入修改指令",
-                                    fontSize = 10.sp,
-                                    color = GhColors.TextSecondary
+                                    text = "清空",
+                                    fontSize = 11.sp,
+                                    color = GhColors.TextSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable(onClick = onClearReference)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
-                            IconButton(onClick = onClearReference, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "退出改图", tint = GhColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                state.references.forEachIndexed { idx, ref ->
+                                    val thumb = remember(ref.bytes) { decodeSampledThumbnail(ref.bytes) }
+                                    Surface(
+                                        color = GhColors.Surface,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(0.8.dp, GhColors.Border)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 4.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (thumb != null) {
+                                                Image(
+                                                    bitmap = thumb.asImageBitmap(),
+                                                    contentDescription = "图${idx + 1}",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable { previewBytes = ref.bytes }
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = "图${idx + 1}",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = GhColors.Primary
+                                                )
+                                                Text(
+                                                    text = ref.label.take(6),
+                                                    fontSize = 10.sp,
+                                                    color = GhColors.TextSecondary,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onRemoveReferenceImage(ref.id) },
+                                                modifier = Modifier.size(22.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "移除图${idx + 1}", tint = GhColors.TextSecondary, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -454,7 +502,7 @@ fun ImageStudioScreen(
                     }
 
                     // Input row
-                    val isEditMode = state.referenceBytes != null
+                    val isEditMode = state.references.isNotEmpty()
                     val canSubmit = !state.isGenerating && (prompt.isNotBlank() || selectedPreset != null)
                     Row(
                         modifier = Modifier
@@ -583,7 +631,13 @@ fun ImageStudioScreen(
                         onPreview = { bytes -> previewBytes = bytes },
                         onSave = onSaveToGallery,
                         onContinueEdit = {
-                            onSelectTurnAsReference(turn)
+                            turn.resultBytes?.let { bytes ->
+                                onAddReferenceImage(bytes, turn.prompt.take(12))
+                                runCatching { promptFocusRequester.requestFocus() }
+                            }
+                        },
+                        onReuseSourceImage = { src ->
+                            onAddReferenceImage(src.bytes, src.label)
                             runCatching { promptFocusRequester.requestFocus() }
                         },
                         onAttachToChat = onAttachToActiveChat
@@ -627,6 +681,7 @@ private fun ImageStudioTurnCard(
     onPreview: (ByteArray) -> Unit,
     onSave: (ByteArray) -> Unit,
     onContinueEdit: () -> Unit,
+    onReuseSourceImage: (StudioReferenceImage) -> Unit,
     onAttachToChat: (ByteArray) -> Unit
 ) {
     Surface(
@@ -679,45 +734,54 @@ private fun ImageStudioTurnCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = GhColors.TextPrimary
             )
-            turn.sourceImageBytes?.let { srcBytes ->
-                val srcThumb = remember(srcBytes) { decodeSampledThumbnail(srcBytes) }
-                if (srcThumb != null) {
-                    Surface(
-                        color = GhColors.Bg,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.8.dp, GhColors.Border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onPreview(srcBytes) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Image(
-                                bitmap = srcThumb.asImageBitmap(),
-                                contentDescription = "参考原图",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "参考原图：${turn.sourceLabel ?: "已选图片"}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = GhColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "点击可查看大图对比",
-                                    fontSize = 10.sp,
-                                    color = GhColors.TextSecondary
-                                )
+            if (turn.sourceImages.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    turn.sourceImages.forEachIndexed { idx, src ->
+                        val srcThumb = remember(src.bytes) { decodeSampledThumbnail(src.bytes) }
+                        if (srcThumb != null) {
+                            Surface(
+                                color = GhColors.Bg,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.8.dp, GhColors.Border)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Image(
+                                        bitmap = srcThumb.asImageBitmap(),
+                                        contentDescription = "参考图${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onPreview(src.bytes) }
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "图${idx + 1} · ${src.label.take(8)}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = GhColors.TextPrimary,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "+ 加回参考",
+                                            fontSize = 10.sp,
+                                            color = GhColors.Primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .clickable { onReuseSourceImage(src) }
+                                                .padding(vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

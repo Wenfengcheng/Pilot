@@ -4226,7 +4226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.imageStudio.isGenerating) return
         _uiState.update { st ->
             // Drop any other untouched empty placeholder sessions so the list stays clean
-            val nonEmpty = st.imageStudio.sessions.filter { it.turns.isNotEmpty() || it.referenceBytes != null }
+            val nonEmpty = st.imageStudio.sessions.filter { it.turns.isNotEmpty() || it.references.isNotEmpty() }
             val fresh = io.github.rinceyuan.pilot.ui.image.ImageStudioSession(
                 id = java.util.UUID.randomUUID().toString(),
                 title = "新画板",
@@ -4315,13 +4315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             loaded.onSuccess { (bytes, mime) ->
-                updateStudioActiveSession { s ->
-                    s.copy(
-                        referenceBytes = bytes,
-                        referenceMimeType = mime,
-                        referenceLabel = "相册图片"
-                    )
-                }
+                addStudioReferenceImage(bytes = bytes, label = "相册原图", mimeOverride = mime)
             }.onFailure { err ->
                 _uiState.update { it.copy(toastMessage = err.message ?: "读取参考图失败") }
             }
@@ -4331,22 +4325,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun detectImageMime(bytes: ByteArray): String =
         if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) "image/jpeg" else "image/png"
 
-    fun selectStudioTurnAsReference(turn: io.github.rinceyuan.pilot.ui.image.ImageStudioTurn) {
-        val bytes = turn.resultBytes ?: return
-        val mime = detectImageMime(bytes)
-        updateStudioActiveSession { s ->
-            s.copy(
-                referenceBytes = bytes,
-                referenceMimeType = mime,
-                referenceLabel = turn.prompt.take(18)
-            )
+    fun addStudioReferenceImage(bytes: ByteArray, label: String, mimeOverride: String? = null) {
+        val currentRefs = _uiState.value.imageStudio.references
+        if (currentRefs.size >= 4) {
+            _uiState.update { it.copy(toastMessage = "最多同时添加 4 张参考图，请先点 × 移除不需要的图") }
+            return
         }
-        _uiState.update { it.copy(toastMessage = "已设为改图参考图，请在下方输入修改要求或选风格") }
+        // Avoid adding exact duplicate reference bytes twice
+        if (currentRefs.any { it.bytes.size == bytes.size && it.bytes.contentEquals(bytes) }) {
+            _uiState.update { it.copy(toastMessage = "该图片已在参考栏中，请在下方输入修改要求") }
+            return
+        }
+        val mime = mimeOverride ?: detectImageMime(bytes)
+        val ref = io.github.rinceyuan.pilot.ui.image.StudioReferenceImage(
+            bytes = bytes,
+            mimeType = mime,
+            label = label.ifBlank { "参考图" }
+        )
+        updateStudioActiveSession { s ->
+            s.copy(references = (s.references + ref).take(4))
+        }
+        val newCount = (_uiState.value.imageStudio.references.size).coerceAtLeast(1)
+        _uiState.update {
+            it.copy(toastMessage = "已加入参考栏（图$newCount），可在指令中用「图1」「图2」指定改法")
+        }
+    }
+
+    fun removeStudioReferenceImage(refId: String) {
+        updateStudioActiveSession { s ->
+            s.copy(references = s.references.filterNot { it.id == refId })
+        }
     }
 
     fun clearStudioReference() {
         updateStudioActiveSession { s ->
-            s.copy(referenceBytes = null, referenceLabel = null)
+            s.copy(references = emptyList())
         }
     }
 
@@ -4362,9 +4375,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val (ensuredState, activeSession) = ensureStudioSession(_uiState.value.imageStudio)
         val targetSessionId = activeSession.id
-        val refBytes = activeSession.referenceBytes
-        val refMime = activeSession.referenceMimeType
-        val isEdit = refBytes != null
+        val refs = activeSession.references
+        val isEdit = refs.isNotEmpty()
         val effectivePrompt = io.github.rinceyuan.pilot.network.CopilotImageClient.buildEffectivePrompt(
             userPrompt = userPrompt,
             preset = preset,
@@ -4380,8 +4392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             styleLabel = preset?.label,
             isEdit = isEdit,
             sizeLabel = aspect.label,
-            sourceImageBytes = refBytes,
-            sourceLabel = activeSession.referenceLabel,
+            sourceImages = refs,
             isLoading = true
         )
         _uiState.update { st ->
@@ -4406,12 +4417,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         imageStudioJob?.cancel()
         imageStudioJob = viewModelScope.launch {
             val result = runCatching {
-                if (refBytes != null) {
-                    imageClient.editImage(
+                if (refs.isNotEmpty()) {
+                    imageClient.editImages(
                         token = token,
                         prompt = effectivePrompt,
-                        sourceImageBytes = refBytes,
-                        sourceMimeType = refMime,
+                        sourceImages = refs.map { it.bytes to it.mimeType },
                         size = aspect.apiSize
                     )
                 } else {
@@ -4435,12 +4445,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         val outBytes = result.getOrNull()
+                        // If single-image edit succeeded, keep original photo as 图1 and append result as 图2
+                        // (or replace the latest result if already >= 2) so comparing/refining against original is effortless!
+                        val nextRefs = if (outBytes != null && isEdit) {
+                            val newResultRef = io.github.rinceyuan.pilot.ui.image.StudioReferenceImage(
+                                bytes = outBytes,
+                                mimeType = detectImageMime(outBytes),
+                                label = "当前版本"
+                            )
+                            val base = if (sess.references.size >= 2) sess.references.dropLast(1) else sess.references
+                            (base + newResultRef).takeLast(4)
+                        } else {
+                            sess.references
+                        }
                         sess.copy(
                             updatedAtMs = System.currentTimeMillis(),
                             turns = updatedTurns,
-                            referenceBytes = if (outBytes != null && isEdit) outBytes else sess.referenceBytes,
-                            referenceMimeType = if (outBytes != null && isEdit) detectImageMime(outBytes) else sess.referenceMimeType,
-                            referenceLabel = if (outBytes != null && isEdit) displayPrompt.take(18) else sess.referenceLabel
+                            references = nextRefs
                         )
                     }
                 }

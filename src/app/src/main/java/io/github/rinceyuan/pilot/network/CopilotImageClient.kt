@@ -74,36 +74,52 @@ class CopilotImageClient(
         sourceImageBytes: ByteArray,
         sourceMimeType: String = "image/png",
         size: String = ImageAspectOption.SQUARE.apiSize
+    ): ByteArray = editImages(
+        token = token,
+        prompt = prompt,
+        sourceImages = listOf(sourceImageBytes to sourceMimeType),
+        size = size
+    )
+
+    suspend fun editImages(
+        token: String,
+        prompt: String,
+        sourceImages: List<Pair<ByteArray, String>>,
+        size: String = ImageAspectOption.SQUARE.apiSize
     ): ByteArray = withContext(Dispatchers.IO) {
+        require(sourceImages.isNotEmpty()) { "至少需要 1 张参考图" }
+        val totalSrcBytes = sourceImages.sumOf { it.first.size }
         onDiagEvent?.invoke(
             "ImageStudio",
-            "edit start model=$MODEL_ID size=$size srcBytes=${sourceImageBytes.size} mime=$sourceMimeType promptLen=${prompt.length}"
+            "edit start model=$MODEL_ID size=$size imgCount=${sourceImages.size} srcBytes=$totalSrcBytes promptLen=${prompt.length}"
         )
-        val ext = when {
-            sourceMimeType.contains("jpeg", ignoreCase = true) || sourceMimeType.contains("jpg", ignoreCase = true) -> "jpg"
-            sourceMimeType.contains("webp", ignoreCase = true) -> "webp"
-            else -> "png"
-        }
-        val multipart = MultipartBody.Builder()
+        val fieldName = if (sourceImages.size > 1) "image[]" else "image"
+        val builder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("model", MODEL_ID)
             .addFormDataPart("prompt", prompt)
             .addFormDataPart("size", size)
             .addFormDataPart("output_format", "jpeg")
             .addFormDataPart("output_compression", "85")
-            .addFormDataPart(
-                "image",
-                "input.$ext",
-                sourceImageBytes.toRequestBody(sourceMimeType.toMediaType())
+        sourceImages.forEachIndexed { idx, (bytes, mime) ->
+            val ext = when {
+                mime.contains("jpeg", ignoreCase = true) || mime.contains("jpg", ignoreCase = true) -> "jpg"
+                mime.contains("webp", ignoreCase = true) -> "webp"
+                else -> "png"
+            }
+            builder.addFormDataPart(
+                fieldName,
+                "input${idx + 1}.$ext",
+                bytes.toRequestBody(mime.toMediaType())
             )
-            .build()
+        }
         val req = Request.Builder()
             .url(EDITS_URL)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
             .header("Copilot-Integration-Id", "copilot-developer-cli")
             .header("Editor-Version", "copilot-cli/1.0.129")
-            .post(multipart)
+            .post(builder.build())
             .build()
         executeImageRequest(req, op = "edit")
     }
