@@ -346,6 +346,9 @@ internal fun ModelPickerBottomSheet(
     }
 }
 
+/** Host automations (定时任务) do not work yet: their entries (session list, session sheet) are hidden until they do. */
+internal const val AUTOMATIONS_ENTRY_ENABLED = false
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SessionControlBottomSheet(
@@ -540,7 +543,9 @@ internal fun SessionControlBottomSheet(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = onOpenTerminals, modifier = Modifier.weight(1f)) { Text("终端") }
-                OutlinedButton(onClick = onOpenAutomations, modifier = Modifier.weight(1f)) { Text("自动化任务") }
+                if (AUTOMATIONS_ENTRY_ENABLED) {
+                    OutlinedButton(onClick = onOpenAutomations, modifier = Modifier.weight(1f)) { Text("自动化任务") }
+                }
             }
 
             // Background tasks & Autopilot objective status

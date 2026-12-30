@@ -985,15 +985,6 @@ fun ChatScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
-                                if (otherNeedsCount + otherUnreadCount > 0) {
-                                    Spacer(Modifier.width(4.dp))
-                                    OtherAttentionBadge(
-                                        needsCount = otherNeedsCount,
-                                        unreadCount = otherUnreadCount,
-                                        onClick = { nextAttentionSession?.let(switchFromChat) },
-                                        onLongClick = { showSessionSwitcherSheet = true }
-                                    )
-                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1002,6 +993,15 @@ fun ChatScreen(
                                     lineHeight = 13.sp,
                                     color = statusColor
                                 )
+                                if (otherNeedsCount + otherUnreadCount > 0) {
+                                    Spacer(Modifier.width(5.dp))
+                                    OtherAttentionBadge(
+                                        needsCount = otherNeedsCount,
+                                        unreadCount = otherUnreadCount,
+                                        onClick = { nextAttentionSession?.let(switchFromChat) },
+                                        onLongClick = { showSessionSwitcherSheet = true }
+                                    )
+                                }
                                 previousSession?.let { prev ->
                                     Spacer(Modifier.width(5.dp))
                                     BackToPreviousChip(title = prev.displayTitle, onClick = { switchFromChat(prev) })

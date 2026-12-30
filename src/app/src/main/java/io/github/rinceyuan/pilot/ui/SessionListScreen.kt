@@ -600,7 +600,7 @@ fun SessionListScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             if (onlineHosts.isNotEmpty()) {
-                                Box(
+                                if (io.github.rinceyuan.pilot.ui.chat.AUTOMATIONS_ENTRY_ENABLED) Box(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(CircleShape)
@@ -678,7 +678,7 @@ fun SessionListScreen(
                         titleContentColor = GhColors.TextPrimary
                     ),
                     actions = {
-                        if (onlineHosts.isNotEmpty()) {
+                        if (io.github.rinceyuan.pilot.ui.chat.AUTOMATIONS_ENTRY_ENABLED && onlineHosts.isNotEmpty()) {
                             IconButton(
                                 onClick = {
                                     automationHostId = state.selectedHostFilterId ?: onlineHosts.firstOrNull()?.id
