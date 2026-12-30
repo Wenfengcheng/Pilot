@@ -186,7 +186,9 @@ internal fun LiveStatusStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                    // Pills sit high in the strip (the header above is 42 dp); the room below them is the strip's own
+                    // padding rather than a gap of background colour before the messages.
+                    .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 6.dp)
             )
             HorizontalDivider(color = GhColors.Border)
         }

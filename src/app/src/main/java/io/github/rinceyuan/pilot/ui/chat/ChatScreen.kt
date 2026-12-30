@@ -1619,9 +1619,6 @@ fun ChatScreen(
                     }
                 )
             }
-            // The header (42 dp) and the status strip (2 dp padding) sit a little higher; the space they gave up is kept
-            // as padding above the messages, so the message area keeps its height and position.
-            if (!isLandscape) Spacer(Modifier.height(if (isLiveConnected) 8.dp else 4.dp))
 
             if (liveState.compaction.isCompacting) {
                 Surface(
