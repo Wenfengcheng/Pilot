@@ -809,11 +809,15 @@ fun SessionListScreen(
                     onRemoveOfflineHost = onRemoveOfflineHost
                 )
 
-                // Filter row: default Live first
+                // Filter row: default Live first. The chips stay 32 dp; without the 48 dp minimum touch size the row
+                // no longer carries 8 dp of empty space above and below them.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
@@ -843,6 +847,7 @@ fun SessionListScreen(
                             )
                         }
                     )
+                }
                 }
             }
 
@@ -946,7 +951,7 @@ fun SessionListScreen(
                     contentPadding = PaddingValues(
                         start = if (isLandscape) 12.dp else 16.dp,
                         end = if (isLandscape) 12.dp else 16.dp,
-                        top = 6.dp,
+                        top = 2.dp,
                         bottom = if (isLandscape) 72.dp else 88.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)
@@ -1078,7 +1083,7 @@ private fun HostStatusBanner(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         color = if (hosts.isNotEmpty()) GhColors.Green.copy(alpha = 0.10f) else GhColors.Surface,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
@@ -1119,8 +1124,8 @@ private fun HostStatusBanner(
             }
         } else {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -1166,7 +1171,7 @@ private fun HostStatusBanner(
                                 if (isSelected) GhColors.Green else GhColors.Green.copy(alpha = 0.35f)
                             ),
                             modifier = Modifier
-                                .padding(top = 6.dp, end = 6.dp)
+                                .padding(top = 4.dp, end = 6.dp)
                                 .clip(chipShape)
                                 .clickable { onToggleHostFilter(host.id) }
                         ) {
@@ -1195,7 +1200,7 @@ private fun HostStatusBanner(
                         }
                     }
                     offlineHosts.forEach { host ->
-                        OfflineHostChip(host, Modifier.padding(top = 6.dp)) { offlineInfo = host }
+                        OfflineHostChip(host, Modifier.padding(top = 4.dp)) { offlineInfo = host }
                     }
                 }
             }
