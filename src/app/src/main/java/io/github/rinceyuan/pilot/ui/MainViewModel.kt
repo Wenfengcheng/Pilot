@@ -2420,6 +2420,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        // An attach left before it finished logged nothing (device: a chat opened, 12 s of silence, then another chat):
+        // record how long it ran and the step it was stuck on.
+        val attachStartedAtMs = System.currentTimeMillis()
+        attachJob?.invokeOnCompletion { cause ->
+            if (cause !is CancellationException) return@invokeOnCompletion
+            // Leaving for another chat may already have switched the live state to it.
+            val live = liveState.value.takeIf { it.sessionUri == session.ahpResourceUri }
+            val step = live?.connectionProgress?.activeStep?.let { "${it.label}: ${it.detail}" } ?: "-"
+            diagnosticsLog.record(
+                "AhpPerf",
+                "attach cancelled session=${session.ahpResourceUri} after ${System.currentTimeMillis() - attachStartedAtMs}ms step=$step"
+            )
+        }
     }
 
     /**
