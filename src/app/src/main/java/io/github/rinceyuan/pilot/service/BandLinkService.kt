@@ -42,10 +42,14 @@ class BandLinkService : Service() {
 
     private fun goForeground() {
         val nm = getSystemService(NotificationManager::class.java)
+        // The 1.0.5 channel showed a permanent notification; its importance cannot be changed once created.
+        runCatching { nm.deleteNotificationChannel(OLD_CHANNEL_ID) }
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            // Android raises a foreground service's channel to LOW unless the user turned it down, so the app
+            // cannot hide this itself; 手环联动 offers to open this channel's settings (openNotificationSettings).
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "手环联动", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "保持与小米手环的连接"
+                NotificationChannel(CHANNEL_ID, "手环联动（后台连接）", NotificationManager.IMPORTANCE_MIN).apply {
+                    description = "保持与小米手环的连接；关闭此类通知不影响连接"
                     setShowBadge(false)
                 }
             )
@@ -72,7 +76,8 @@ class BandLinkService : Service() {
 
     companion object {
         private const val TAG = "BandLinkService"
-        private const val CHANNEL_ID = "band_link"
+        private const val OLD_CHANNEL_ID = "band_link"
+        private const val CHANNEL_ID = "band_link_silent"
         private const val NOTIFICATION_ID = 4711
 
         /** Starts the service; refused (and ignored) while Pilot may not start a foreground service. */
@@ -84,6 +89,30 @@ class BandLinkService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, BandLinkService::class.java))
+        }
+
+        /** The user turned this service's notification off (the service keeps running without it). */
+        fun isNotificationHidden(context: Context): Boolean {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+            if (!nm.areNotificationsEnabled()) return true
+            return nm.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+        }
+
+        /** Opens the system settings of this notification's channel, where the user can turn it off. */
+        fun openNotificationSettings(context: Context) {
+            val channel = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(channel) }.onFailure {
+                runCatching {
+                    context.startActivity(
+                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
         }
     }
 }

@@ -2290,6 +2290,31 @@ private fun WearSettingsDialog(
                     }
                     Switch(checked = state.wearNotifyEnabled, enabled = state.wearBridgeEnabled, onCheckedChange = onSetNotifyEnabled)
                 }
+                if (state.wearBridgeEnabled) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    var notificationHidden by remember {
+                        mutableStateOf(io.github.rinceyuan.pilot.service.BandLinkService.isNotificationHidden(context))
+                    }
+                    // Re-read when coming back from the system settings.
+                    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+                        notificationHidden = io.github.rinceyuan.pilot.service.BandLinkService.isNotificationHidden(context)
+                        onPauseOrDispose { }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("后台连接通知", style = MaterialTheme.typography.labelLarge, color = GhColors.TextPrimary)
+                            Text(
+                                if (notificationHidden) "已隐藏，后台连接照常保持"
+                                else "保持连接需要一条常驻通知；Android 只允许在系统设置里关闭它，关闭后连接不受影响",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhColors.TextSecondary
+                            )
+                        }
+                        TextButton(onClick = { io.github.rinceyuan.pilot.service.BandLinkService.openNotificationSettings(context) }) {
+                            Text(if (notificationHidden) "设置" else "去隐藏", color = GhColors.Primary)
+                        }
+                    }
+                }
                 Text(
                     buildString {
                         append("小米运动健康：").append(if (w.miFitnessInstalled) "已安装" else "未安装").append('\n')
