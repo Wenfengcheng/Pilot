@@ -13,6 +13,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -733,11 +735,20 @@ fun ChatScreen(
         switchableSessions.mapNotNull { s ->
             val isCurrent = !curUri.isNullOrBlank() &&
                 (s.ahpResourceUri == curUri || curUri.endsWith("/${s.id}"))
-            if (isCurrent) null else attentionSessions[s.id]
+            if (isCurrent) null else attentionSessions[s.id]?.let { s to it }
         }
     }
-    val hasOtherNeedsAttention = otherSessionAttentions.any { it == SessionAttention.NEEDS_ATTENTION }
-    val otherAttentionCount = otherSessionAttentions.size
+    val otherNeedsCount = otherSessionAttentions.count { it.second == SessionAttention.NEEDS_ATTENTION }
+    val otherUnreadCount = otherSessionAttentions.size - otherNeedsCount
+    // Tapping the badge goes straight to the most urgent one: 待办 first, then the newest 未读.
+    val nextAttentionSession = remember(otherSessionAttentions) {
+        otherSessionAttentions
+            .sortedWith(
+                compareBy<Pair<SessionSummary, SessionAttention>> { if (it.second == SessionAttention.NEEDS_ATTENTION) 0 else 1 }
+                    .thenByDescending { it.first.lastUpdatedAt.orEmpty() }
+            )
+            .firstOrNull()?.first
+    }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     val horizontalSafeInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
@@ -810,36 +821,14 @@ fun ChatScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
-                                if (otherAttentionCount > 0) {
+                                if (otherNeedsCount + otherUnreadCount > 0) {
                                     Spacer(Modifier.width(4.dp))
-                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Purple
-                                    Surface(
-                                        color = badgeColor.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(0.7.dp, badgeColor.copy(alpha = 0.65f))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(badgeColor)
-                                            )
-                                            if (otherAttentionCount > 1) {
-                                                Spacer(Modifier.width(3.dp))
-                                                Text(
-                                                    text = otherAttentionCount.toString(),
-                                                    fontSize = 9.5.sp,
-                                                    lineHeight = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = badgeColor
-                                                )
-                                            }
-                                        }
-                                    }
+                                    OtherAttentionBadge(
+                                        needsCount = otherNeedsCount,
+                                        unreadCount = otherUnreadCount,
+                                        onClick = { nextAttentionSession?.let(onSwitchSession) },
+                                        onLongClick = { showSessionSwitcherSheet = true }
+                                    )
                                 }
                             }
                             if (isLiveConnected) {
@@ -935,34 +924,14 @@ fun ChatScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
-                                if (otherAttentionCount > 0) {
+                                if (otherNeedsCount + otherUnreadCount > 0) {
                                     Spacer(Modifier.width(4.dp))
-                                    val badgeColor = if (hasOtherNeedsAttention) GhColors.Yellow else GhColors.Purple
-                                    Surface(
-                                        color = badgeColor.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(0.7.dp, badgeColor.copy(alpha = 0.65f))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(badgeColor)
-                                            )
-                                            Spacer(Modifier.width(3.dp))
-                                            Text(
-                                                text = if (hasOtherNeedsAttention) "待办" else if (otherAttentionCount > 1) "$otherAttentionCount 未读" else "未读",
-                                                fontSize = 9.5.sp,
-                                                lineHeight = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = badgeColor
-                                            )
-                                        }
-                                    }
+                                    OtherAttentionBadge(
+                                        needsCount = otherNeedsCount,
+                                        unreadCount = otherUnreadCount,
+                                        onClick = { nextAttentionSession?.let(onSwitchSession) },
+                                        onLongClick = { showSessionSwitcherSheet = true }
+                                    )
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2272,3 +2241,50 @@ fun ChatScreen(
 }
 
 private fun historyRetryNote(retry: Int): String = if (retry > 0) "（网络中断，第 $retry 次重新下载）" else ""
+
+/** Other sessions needing you, e.g. 「另 2 待办」, 「另 3 未读」 or 「另 1 待办 · 2 未读」 (yellow while any 待办). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OtherAttentionBadge(
+    needsCount: Int,
+    unreadCount: Int,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val color = if (needsCount > 0) GhColors.Yellow else GhColors.Purple
+    val label = when {
+        needsCount > 0 && unreadCount > 0 -> "另 $needsCount 待办 · $unreadCount 未读"
+        needsCount > 0 -> "另 $needsCount 待办"
+        else -> "另 $unreadCount 未读"
+    }
+    Surface(
+        color = color.copy(alpha = 0.22f),
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(0.7.dp, color.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = label,
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = color,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
