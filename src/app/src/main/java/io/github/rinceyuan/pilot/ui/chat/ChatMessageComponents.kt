@@ -719,7 +719,7 @@ private fun ToolCallCard(
                                         Spacer(Modifier.width(4.dp))
                                         Text("加载中...", fontSize = 11.sp, color = GhColors.Primary)
                                     } else {
-                                        val sizeTag = part.outputSizeHint?.takeIf { it > 0 }?.let { " (${(it / 1024).coerceAtLeast(1)}KB)" }.orEmpty()
+                                        val sizeTag = part.outputSizeHint?.takeIf { it > 0 }?.let { " (${formatBytes(it.toLong())})" }.orEmpty()
                                         Text("加载完整输出$sizeTag", fontSize = 11.sp, color = GhColors.Primary)
                                     }
                                 }
@@ -1635,6 +1635,11 @@ internal fun splitCodeFences(markdown: String): List<TextSegment> {
     }
     return result
 }
+
+/** 12 KB · 1.5 MB */
+internal fun formatBytes(bytes: Long): String =
+    if (bytes >= 1024L * 1024L) String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    else "${(bytes / 1024L).coerceAtLeast(1L)} KB"
 
 /** 8.0s · 42s · 1m · 5m 48s · 2h · 1h 15m */
 internal fun formatDuration(ms: Long): String {

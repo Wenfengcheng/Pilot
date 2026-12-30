@@ -130,7 +130,10 @@ internal class SessionAttachPerfTracker(
 ) {
     private var trackingSession: String? = null
     private var startedAtMs: Long = 0L
-    private var cachedHit: Boolean = false
+    @Volatile private var cachedHit: Boolean = false
+    // The session whose attach started from cached turns: they reach the state only after its first CONNECTING,
+    // so "turns > 0 at the start" counted 37 of 104 cached attaches as misses.
+    @Volatile private var cachedTurnsFor: String? = null
     private var currentStepLabel: String? = null
     private var currentStepStartedMs: Long = 0L
     private val completedSteps = mutableListOf<Pair<String, Long>>()
@@ -150,7 +153,7 @@ internal class SessionAttachPerfTracker(
                 if (isNewAttempt) {
                     trackingSession = sessionUri
                     startedAtMs = now
-                    cachedHit = turnCount > 0
+                    cachedHit = turnCount > 0 || cachedTurnsFor == sessionUri
                     currentStepLabel = null
                     currentStepStartedMs = now
                     completedSteps.clear()
@@ -186,6 +189,12 @@ internal class SessionAttachPerfTracker(
                 return null
             }
         }
+    }
+
+    /** The client began attaching [sessionUri] with [cachedTurns] cached turns. */
+    fun noteAttachStart(sessionUri: String, cachedTurns: Int) {
+        cachedTurnsFor = sessionUri.takeIf { cachedTurns > 0 }
+        if (cachedTurns > 0 && trackingSession == sessionUri) cachedHit = true
     }
 
     private fun flushCurrentStep(now: Long) {

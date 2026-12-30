@@ -1469,7 +1469,7 @@ fun ChatScreen(
                                             )
                                             Spacer(Modifier.width(4.dp))
                                             Text(
-                                                text = "${img.label.take(18)} (${(img.sizeBytes / 1024).coerceAtLeast(1)}KB)",
+                                                text = "${img.label.take(18)} (${formatBytes(img.sizeBytes.toLong())})",
                                                 fontSize = 11.sp,
                                                 color = GhColors.TextPrimary,
                                                 maxLines = 1

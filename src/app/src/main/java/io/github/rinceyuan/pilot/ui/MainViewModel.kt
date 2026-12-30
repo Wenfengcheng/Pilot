@@ -240,6 +240,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onDiagEvent = { tag, msg -> diagnosticsLog.record(tag, msg) }
     )
 
+    private val attachPerfTracker = io.github.rinceyuan.pilot.data.SessionAttachPerfTracker()
+
     private val restHttp = OkHttpClient.Builder()
         .dns(resilientDns)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -742,7 +744,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.snapshotDiskCache = io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache.create(application)
         // Connection diagnostics: record every phase / error / history-state transition and every toast,
         // so a reported "it showed an error" can be traced afterwards.
-        val attachPerfTracker = io.github.rinceyuan.pilot.data.SessionAttachPerfTracker()
         viewModelScope.launch {
             liveState
                 .map { s ->
@@ -869,6 +870,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         ahpClient.onDiagEvent = { tag, msg ->
             diagnosticsLog.record(tag, msg)
+            if (tag == "AhpPerf" && msg.startsWith("attach start ")) {
+                ATTACH_START_REGEX.find(msg)?.let { m ->
+                    attachPerfTracker.noteAttachStart(m.groupValues[1], m.groupValues[2].toInt())
+                }
+            }
         }
         ahpClient.onPendingMessageHandedOff = { id -> onPendingMessageHandedOff(id) }
         ahpClient.onReauthFailed = {
@@ -5949,6 +5955,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         diagnosticsLog.record("Lifecycle", msg)
         isScreenInteractive = true
         screenOffSuspendJob?.cancel()
+        ahpClient.noteUserBack()
         val token = tokenStore.token
         if (token.isNullOrBlank()) return
         if (!taskFeedClient.isConnected.value) {
@@ -5966,7 +5973,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             autoReconnectAttempts = 0
             autoReconnectJob?.cancel()
-            openSession(session, forceReconnect = true, fromAutoReconnect = true)
+            // Its host's socket was parked at sleep: reuse it (a forced reconnect skips parked sockets).
+            val parked = session.environmentId?.let { ahpClient.hasParkedConnection(it) } == true
+            openSession(session, forceReconnect = !parked, fromAutoReconnect = true)
         }
         // On the session list nothing is visible while backgrounded and TaskFeed already delivers
         // completion/attention updates; onAppResumed refreshes once the user actually opens the app.
@@ -6159,6 +6168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Sockets (live chat and parked hosts) survive a short lock: unlocking within it switches at once instead of
         // redoing every handshake (3.5-5 s each). 15 s was shorter than a glance at a notification.
         private const val SCREEN_OFF_SUSPEND_DELAY_MS = 120_000L
+        private val ATTACH_START_REGEX = Regex("""attach start session=(\S+) .*cachedTurns=(\d+)""")
         private const val ENV_KEYS_FRESH_MS = 5 * 60_000L
         private const val REOPEN_GRACE_MS = 60_000L
         /** Within this long after leaving a chat a prewarm of another host would park it; reopens happen sooner. */

@@ -1716,8 +1716,15 @@ class AhpSessionClient(
      * for fast delta replay when the user returns to the app.
      */
     fun suspendForScreenOff() {
-        closeAllParkedConnections("screen off")
         cacheCurrentSessionSnapshot()
+        // Closing every socket made the first open of each host after unlocking a full handshake (device: 16 of 104
+        // attaches, 6 s median, up to 23 s, against ~2 s on a reused socket). Park the current host's socket and keep
+        // the most recently used ones: parked sockets carry no chat stream, only their keep-alive, and are closed
+        // once the screen has stayed off for SCREEN_OFF_PARK_KEEP_MS.
+        if (webSocket != null && connectedEnvId != null) parkCurrentSocket()
+        parkedPool.values.sortedByDescending { it.parkedAtMs }.drop(SCREEN_OFF_PARKED_KEEP)
+            .forEach { closeParked(it, "screen off") }
+        screenOffParkUntilMs = if (parkedPool.isEmpty()) 0L else System.currentTimeMillis() + SCREEN_OFF_PARK_KEEP_MS
         stopAhpKeepAliveTimer()
         // The cloud history download is a one-shot REST request, not part of the live stream: cancelling it here
         // threw away a long chat's 10+ MB transfer at every screen lock and left the chat without its history.
@@ -1864,6 +1871,14 @@ class AhpSessionClient(
         val lastInboundAtMs: java.util.concurrent.atomic.AtomicLong
     )
 
+    /** While the screen is off: when the sockets kept parked through it are closed (0 = screen on). */
+    @Volatile private var screenOffParkUntilMs = 0L
+
+    /** The user is back (unlocked): sockets kept through screen-off sleep stay for the normal parking time. */
+    fun noteUserBack() {
+        screenOffParkUntilMs = 0L
+    }
+
     /** Parked sockets by host id; at most [maxParkedConnections]. */
     internal val parkedPool = ConcurrentHashMap<String, ParkedConnection>()
 
@@ -1950,6 +1965,11 @@ class AhpSessionClient(
                 }
                 if (System.currentTimeMillis() - conn.parkedAtMs > parkedConnectionMaxMs) {
                     closeParked(conn, "idle")
+                    return
+                }
+                val keepUntil = screenOffParkUntilMs
+                if (keepUntil > 0L && System.currentTimeMillis() > keepUntil) {
+                    closeParked(conn, "screen off")
                     return
                 }
                 val ping = buildJsonObject {
@@ -3500,6 +3520,9 @@ class AhpSessionClient(
         )
         /** A parked socket that heard from its host this recently is restored without an awaited ping. */
         internal const val PARKED_RECENTLY_HEARD_MS = 30_000L
+/** Parked sockets kept through screen-off sleep, and for how long the screen may stay off. */
+internal const val SCREEN_OFF_PARKED_KEEP = 2
+internal const val SCREEN_OFF_PARK_KEEP_MS = 10 * 60_000L
         /** A relay ack takes one round trip to the relay (well under a second on device); allow for a weak network. */
         internal const val RESTORED_SOCKET_ACK_TIMEOUT_MS = 6_000L
         /** A socket left on a network that is still up acks within a round trip; a stalled one costs this wait. */
