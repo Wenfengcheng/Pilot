@@ -9,6 +9,11 @@
 - Run tests (`testDebugUnitTest`, prefer `--tests <class>` for the area you changed) and `lintDebug` only for a release build (`assembleRelease`) or when explicitly asked.
 - For installing on the phone over the remote adb tunnel use `gradlew assembleLite -q` (debuggable, debug-signed, R8-shrunk, about 8 MB instead of about 35 MB) and install `app/build/outputs/apk/lite/app-lite.apk`.
 
+## Releases
+
+- **Never publish a release on your own initiative.** Do not bump `versionCode` / `versionName`, create, move or delete tags, or create, edit or delete GitHub Releases (`gh release ...`) unless the user explicitly asks for that release in the current request. Suggesting one is fine; doing it is not.
+- Day-to-day work ends with build, install on the phone, commit and push to `main`; changes accumulate there until the user asks for a release.
+
 ## Repository hygiene
 
 - Diagnostic logs sent from the phone land in `pilot-diagnostics/`; they contain user data and must never be committed.
