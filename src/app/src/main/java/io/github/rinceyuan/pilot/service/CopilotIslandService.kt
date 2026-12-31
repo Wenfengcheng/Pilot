@@ -644,6 +644,19 @@ class CopilotIslandService : Service() {
                 ensureCrossHostDoneChannel(appCtx)
                 CROSS_HOST_DONE_CHANNEL_ID
             }
+            // A new process (update, or killed in the background) forgets what it posted: the same 已完成 still in
+            // the shade went out again, with sound and to the band (device: 45 s apart across a restart). Adopt it.
+            if (!update && crossHostAlertTimes[sessionId] == null) {
+                val inShade = runCatching {
+                    appCtx.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull {
+                        it.id == CROSS_HOST_ALERT_BASE_ID && it.tag == crossHostNotificationTag(sessionId)
+                    }
+                }.getOrNull()
+                if (inShade != null && inShade.notification.channelId == channelId) {
+                    crossHostAlertTimes[sessionId] = inShade.notification.`when`
+                    return
+                }
+            }
 
             val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
