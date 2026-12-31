@@ -39,4 +39,23 @@ class CopilotImageClientTest {
         val raw = """{"error":{"message":"content_policy_violation","type":"invalid_request_error"}}"""
         assertEquals("content_policy_violation", CopilotImageClient.extractErrorMessage(raw))
     }
+
+    @Test
+    fun isTransientImageNetworkError_detectsConnectionAbortAndEof() {
+        assertTrue(CopilotImageClient.isTransientImageNetworkError(java.net.SocketException("Software caused connection abort")))
+        assertTrue(CopilotImageClient.isTransientImageNetworkError(java.io.EOFException()))
+        assertTrue(CopilotImageClient.isTransientImageNetworkError(java.net.SocketTimeoutException("timeout")))
+    }
+
+    @Test
+    fun buildEffectivePrompt_addsEyeFidelityConstraintForHighQualityEdits() {
+        val editHigh = CopilotImageClient.buildEffectivePrompt(
+            userPrompt = "换个背景",
+            preset = null,
+            isEdit = true,
+            quality = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH
+        )
+        assertTrue(editHigh.contains("五官比例"))
+        assertTrue(editHigh.contains("双眼"))
+    }
 }

@@ -85,6 +85,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.rinceyuan.pilot.network.CopilotImageClient
 import io.github.rinceyuan.pilot.network.ImageAspectOption
+import io.github.rinceyuan.pilot.network.ImageQualityOption
 import io.github.rinceyuan.pilot.network.ImageStylePreset
 import io.github.rinceyuan.pilot.ui.GhColors
 import io.github.rinceyuan.pilot.ui.LowPowerSpinner
@@ -146,7 +147,8 @@ fun ImageStudioScreen(
     onNewSession: () -> Unit,
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
-    onGenerateOrEdit: (prompt: String, preset: ImageStylePreset?, aspect: ImageAspectOption) -> Unit,
+    onGenerateOrEdit: (prompt: String, preset: ImageStylePreset?, aspect: ImageAspectOption, quality: ImageQualityOption) -> Unit,
+    onRetryTurn: (ImageStudioTurn) -> Unit,
     onPickReferenceUri: (Uri) -> Unit,
     onAddReferenceImage: (bytes: ByteArray, label: String) -> Unit,
     onRemoveReferenceImage: (refId: String) -> Unit,
@@ -156,6 +158,7 @@ fun ImageStudioScreen(
 ) {
     var prompt by remember { mutableStateOf("") }
     var selectedAspect by remember { mutableStateOf(ImageAspectOption.SQUARE) }
+    var selectedQuality by remember { mutableStateOf(ImageQualityOption.HIGH) }
     var selectedPreset by remember { mutableStateOf<ImageStylePreset?>(null) }
     var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
     var showSessionsSheet by remember { mutableStateOf(false) }
@@ -480,6 +483,16 @@ fun ImageStudioScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ImageQualityOption.entries.forEach { q ->
+                            val selected = selectedQuality == q
+                            StudioChip(
+                                label = q.label,
+                                selected = selected,
+                                accent = GhColors.Green,
+                                onClick = { selectedQuality = q }
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
                         ImageAspectOption.entries.forEach { opt ->
                             val selected = selectedAspect == opt
                             StudioChip(
@@ -560,7 +573,7 @@ fun ImageStudioScreen(
                         IconButton(
                             onClick = {
                                 if (canSubmit) {
-                                    onGenerateOrEdit(prompt, selectedPreset, selectedAspect)
+                                    onGenerateOrEdit(prompt, selectedPreset, selectedAspect, selectedQuality)
                                     prompt = ""
                                 }
                             },
@@ -640,6 +653,7 @@ fun ImageStudioScreen(
                             onAddReferenceImage(src.bytes, src.label)
                             runCatching { promptFocusRequester.requestFocus() }
                         },
+                        onRetry = { onRetryTurn(turn) },
                         onAttachToChat = onAttachToActiveChat
                     )
                 }
@@ -682,6 +696,7 @@ private fun ImageStudioTurnCard(
     onSave: (ByteArray) -> Unit,
     onContinueEdit: () -> Unit,
     onReuseSourceImage: (StudioReferenceImage) -> Unit,
+    onRetry: () -> Unit,
     onAttachToChat: (ByteArray) -> Unit
 ) {
     Surface(
@@ -802,11 +817,19 @@ private fun ImageStudioTurnCard(
                     }
                 }
                 turn.errorMessage != null -> {
-                    Text(
-                        text = turn.errorMessage,
-                        fontSize = 12.sp,
-                        color = GhColors.Red
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = turn.errorMessage,
+                            fontSize = 12.sp,
+                            color = GhColors.Red
+                        )
+                        OutlinedButton(
+                            onClick = onRetry,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("重试本次请求", fontSize = 12.sp)
+                        }
+                    }
                 }
                 turn.resultBytes != null -> {
                     val bmp = remember(turn.resultBytes) {

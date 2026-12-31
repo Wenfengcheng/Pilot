@@ -4444,10 +4444,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryStudioTurn(turn: io.github.rinceyuan.pilot.ui.image.ImageStudioTurn) {
+        if (_uiState.value.imageStudio.isGenerating) return
+        val preset = io.github.rinceyuan.pilot.network.CopilotImageClient.STYLE_PRESETS
+            .firstOrNull { it.label == turn.styleLabel }
+        val aspect = io.github.rinceyuan.pilot.network.ImageAspectOption.entries
+            .firstOrNull { it.label == turn.sizeLabel }
+            ?: io.github.rinceyuan.pilot.network.ImageAspectOption.SQUARE
+        if (turn.sourceImages.isNotEmpty()) {
+            updateStudioActiveSession(persist = false) { s -> s.copy(references = turn.sourceImages) }
+        }
+        generateOrEditStudioImage(
+            userPrompt = if (preset != null && turn.prompt == preset.label) "" else turn.prompt,
+            preset = preset,
+            aspect = aspect,
+            quality = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH
+        )
+    }
+
     fun generateOrEditStudioImage(
         userPrompt: String,
         preset: io.github.rinceyuan.pilot.network.ImageStylePreset?,
-        aspect: io.github.rinceyuan.pilot.network.ImageAspectOption
+        aspect: io.github.rinceyuan.pilot.network.ImageAspectOption,
+        quality: io.github.rinceyuan.pilot.network.ImageQualityOption = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH
     ) {
         val token = tokenStore.token?.takeIf { it.isNotBlank() }
         if (token == null) {
@@ -4461,7 +4480,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val effectivePrompt = io.github.rinceyuan.pilot.network.CopilotImageClient.buildEffectivePrompt(
             userPrompt = userPrompt,
             preset = preset,
-            isEdit = isEdit
+            isEdit = isEdit,
+            quality = quality
         )
         if (effectivePrompt.isBlank()) return
 
@@ -4497,21 +4517,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         imageStudioJob?.cancel()
         imageStudioJob = viewModelScope.launch {
-            val result = runCatching {
-                if (refs.isNotEmpty()) {
-                    imageClient.editImages(
-                        token = token,
-                        prompt = effectivePrompt,
-                        sourceImages = refs.map { it.bytes to it.mimeType },
-                        size = aspect.apiSize
-                    )
-                } else {
-                    imageClient.generateImage(
-                        token = token,
-                        prompt = effectivePrompt,
-                        size = aspect.apiSize
-                    )
+            val wakeLock = runCatching {
+                val pm = getApplication<Application>().getSystemService(android.os.PowerManager::class.java)
+                pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Pilot:ImageStudio")?.apply {
+                    setReferenceCounted(false)
+                    acquire(180_000L)
                 }
+            }.getOrNull()
+            val result = try {
+                runCatching {
+                    if (refs.isNotEmpty()) {
+                        imageClient.editImages(
+                            token = token,
+                            prompt = effectivePrompt,
+                            sourceImages = refs.map { it.bytes to it.mimeType },
+                            size = aspect.apiSize,
+                            quality = quality
+                        )
+                    } else {
+                        imageClient.generateImage(
+                            token = token,
+                            prompt = effectivePrompt,
+                            size = aspect.apiSize,
+                            quality = quality
+                        )
+                    }
+                }
+            } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             }
             var snapshotToSave: List<io.github.rinceyuan.pilot.ui.image.ImageStudioSession>? = null
             _uiState.update { st ->
