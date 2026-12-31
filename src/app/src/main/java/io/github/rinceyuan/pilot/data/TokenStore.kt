@@ -592,6 +592,21 @@ class TokenStore internal constructor(
         }
     }
 
+    /** Chats whose cloud history came back empty (chat URI to until when), so a restart does not ask again. */
+    fun getHistoryUnavailableChats(nowMs: Long = System.currentTimeMillis()): Set<String> =
+        prefs.getStringSet(KEY_HISTORY_UNAVAILABLE_CHATS, emptySet()).orEmpty().mapNotNullTo(HashSet()) { entry ->
+            val uri = entry.substringBeforeLast('|')
+            val until = entry.substringAfterLast('|', "").toLongOrNull() ?: return@mapNotNullTo null
+            uri.takeIf { it.isNotBlank() && until > nowMs }
+        }
+
+    fun addHistoryUnavailableChat(chatUri: String, ttlMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        val kept = prefs.getStringSet(KEY_HISTORY_UNAVAILABLE_CHATS, emptySet()).orEmpty().filter { entry ->
+            entry.substringBeforeLast('|') != chatUri && (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) > nowMs
+        }.takeLast(99)
+        prefs.edit { putStringSet(KEY_HISTORY_UNAVAILABLE_CHATS, (kept + "$chatUri|${nowMs + ttlMs}").toSet()) }
+    }
+
     /** The sessions opened last (id to when), kept across restarts so their prewarming resumes at once. */
     fun getRecentlyOpenedSessions(): Map<String, Long> =
         prefs.getStringSet(KEY_RECENT_OPENED_SESSIONS, emptySet()).orEmpty().mapNotNull { entry ->
@@ -615,6 +630,7 @@ class TokenStore internal constructor(
             remove(KEY_DEFINITIVE_OVERSIZED_CHAT_URIS)
             remove(KEY_CLOUD_LOOKUP_BACKOFF)
             remove(KEY_RECENT_OPENED_SESSIONS)
+            remove(KEY_HISTORY_UNAVAILABLE_CHATS)
             remove("disposed_sessions")
             remove(KEY_PINNED_OBSERVED_STATES)
             remove(KEY_PENDING_PINNED_ATTENTION)
@@ -679,6 +695,7 @@ class TokenStore internal constructor(
         internal const val KEY_DEFINITIVE_OVERSIZED_CHAT_URIS = "oversized_chat_uris_definitive_v1"
         internal const val KEY_CLOUD_LOOKUP_BACKOFF = "cloud_lookup_backoff_v1"
         internal const val KEY_RECENT_OPENED_SESSIONS = "recent_opened_sessions_v1"
+        internal const val KEY_HISTORY_UNAVAILABLE_CHATS = "history_unavailable_chats_v1"
         internal const val KEY_PARKED_CONNECTION_LIMIT = "parked_connection_limit_v1"
         internal const val KEY_STEER_BY_DEFAULT = "steer_by_default_v1"
         internal const val KEY_LAST_CREATE_SESSION_MODE = "last_create_session_mode_v1"

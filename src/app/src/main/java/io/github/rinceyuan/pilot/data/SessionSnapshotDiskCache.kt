@@ -72,7 +72,7 @@ class SessionSnapshotDiskCache internal constructor(
             val (turns, toolChars, mdChars) = level
             val previewOnly = index == levels.lastIndex && index > 0
             val dto = toDiskDto(snapshot, turns, toolChars, mdChars)
-                .let { if (previewOnly) it.copy(lastServerSeq = 0L) else it }
+                .let { if (previewOnly) it.copy(lastServerSeq = 0L, completeAtMs = 0L) else it }
             val plaintext = runCatching { json.encodeToString(dto) }
                 .getOrNull() ?: return
             val encrypted = activeCipher.encrypt(plaintext) ?: return
@@ -223,7 +223,8 @@ class SessionSnapshotDiskCache internal constructor(
             effectiveApprovalMode = snapshot.effectiveApprovalMode,
             isOversizedWithoutHistory = snapshot.isOversizedWithoutHistory,
             lastServerSeq = snapshot.lastServerSeq,
-            cachedAtMs = snapshot.cachedAtMs
+            cachedAtMs = snapshot.cachedAtMs,
+            completeAtMs = snapshot.completeAtMs
         )
     }
 
@@ -300,7 +301,8 @@ class SessionSnapshotDiskCache internal constructor(
             mcpServers = emptyList(),
             isOversizedWithoutHistory = dto.isOversizedWithoutHistory,
             lastServerSeq = dto.lastServerSeq,
-            cachedAtMs = dto.cachedAtMs
+            cachedAtMs = dto.cachedAtMs,
+            completeAtMs = dto.completeAtMs.takeIf { it > 0L } ?: if (dto.lastServerSeq > 0L) dto.cachedAtMs else 0L
         )
     }
 
@@ -340,6 +342,23 @@ class SessionSnapshotDiskCache internal constructor(
         private const val TRUNCATION_SUFFIX = "\n… (cached preview truncated)"
         internal val CACHE_AAD: ByteArray =
             "io.github.rinceyuan.pilot:session_snapshot_cache:v1".toByteArray(Charsets.UTF_8)
+
+        /** Saved cloud histories (newest 80 turns) of lightweight chats; a separate store and key domain. */
+        fun createCloudHistory(context: Context): SessionSnapshotDiskCache {
+            val appCtx = context.applicationContext
+            val dir = File(appCtx.noBackupFilesDir, "cloud_history_v1")
+            val cipher = TinkAeadTokenCipher.createAndroidKeystoreCipher(
+                appCtx, "io.github.rinceyuan.pilot:cloud_history_cache:v1".toByteArray(Charsets.UTF_8)
+            )
+            return SessionSnapshotDiskCache(
+                cacheDir = dir,
+                cipher = cipher,
+                maxSessions = 12,
+                maxTurnsPerSession = 80,
+                maxTotalDiskBytes = 24L * 1024L * 1024L,
+                maxSingleFileBytes = 3L * 1024L * 1024L
+            )
+        }
 
         fun create(context: Context): SessionSnapshotDiskCache {
             val appCtx = context.applicationContext
@@ -381,7 +400,8 @@ internal data class PersistedSessionSnapshotDto(
     val effectiveApprovalMode: String = "",
     val isOversizedWithoutHistory: Boolean = false,
     val lastServerSeq: Long = 0L,
-    val cachedAtMs: Long = 0L
+    val cachedAtMs: Long = 0L,
+    val completeAtMs: Long = 0L
 )
 
 @Serializable

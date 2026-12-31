@@ -170,20 +170,27 @@ private suspend fun AhpSessionClient.probePinnedSessionSnapshot(
     val startDiskGen = snapshotDiskCache?.writeGeneration(sessionUri)
 
     val probe = AhpSessionClient(wsHttp, api, json)
-    return try {
-        probe.ensureConnected(token, env, subscribeRoot = false)
-        val activeClientId = probe.lastReconnectClientId?.takeIf { it.isNotBlank() } ?: return null
-
+    val startedAtMs = System.currentTimeMillis()
+    // Resumes the previous probe's client (AWPS reconnect, no initialize / authenticate first) like the main
+    // client's fast reconnect: every prewarm used to open a brand-new client with the full handshake.
+    suspend fun connectAndReplay(resumeClientId: String?): Triple<JsonObject, Long, String> {
+        val clientId = if (resumeClientId != null) {
+            val conn = api.reconnectEnvironment(token, env.id, resumeClientId)
+            probe.openSocketAndJoinGroups(conn)
+            conn.clientId
+        } else {
+            probe.ensureConnected(token, env, subscribeRoot = false)
+            probe.lastReconnectClientId?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("no probe client id")
+        }
         probe._state.value = LiveSessionState().withRestoredSnapshot(
             cached = cached,
             phase = ConnectionPhase.CONNECTING,
             environmentName = cached.environmentName.ifBlank { env.shortHostName }
         )
-
-        val gateToken = probe.openReplayGate(setOf(cached.sessionUri, chatUri))
+        val gate = probe.openReplayGate(setOf(cached.sessionUri, chatUri))
         val reconnectParams = buildJsonObject {
             put("channel", "ahp-root://")
-            put("clientId", activeClientId)
+            put("clientId", clientId)
             put("lastSeenServerSeq", cached.lastServerSeq)
             put("subscriptions", buildJsonArray {
                 add(JsonPrimitive("ahp-root://"))
@@ -191,13 +198,54 @@ private suspend fun AhpSessionClient.probePinnedSessionSnapshot(
                 add(JsonPrimitive(chatUri))
             })
         }
-
-        val result = probe.rpcCall(
+        val reply = probe.rpcCall(
             "reconnect",
             reconnectParams,
             timeoutMs = PINNED_PREWARM_RPC_TIMEOUT_MS,
             maxWhileStreamingMs = PINNED_PREWARM_STREAMING_CAP_MS
         ).jsonObject
+        return Triple(reply, gate, clientId)
+    }
+    return try {
+        val resumeId = prewarmProbeClientIds.remove(env.id)
+        var resumed = resumeId != null
+        val (result, gateToken, probeClientId) = try {
+            connectAndReplay(resumeId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (resumeId == null) throw t
+            onDiagEvent?.invoke("PinnedPrewarm", "probe resume failed env=${env.id} (${t.message}); full handshake")
+            resumed = false
+            probe.discardReplayGate()
+            probe.closeSocketInternal()
+            connectAndReplay(null)
+        }
+        // `reconnect` dropped this client's auth; re-bound, the next prewarm can resume it.
+        val challenge = ((result["_meta"] as? JsonObject)?.get("copilot.authChallenge") as? JsonObject)
+            ?.get("challenge")?.jsonPrimitive?.contentOrNull
+        val hpkeKey = env.findAuthHpkeKey()
+        if (challenge != null && hpkeKey != null) {
+            runCatchingActive {
+                probe.rpcCall(
+                    "authenticate",
+                    buildJsonObject {
+                        put("channel", "ahp-root://")
+                        put("resource", "https://api.github.com")
+                        put(
+                            "token",
+                            io.github.rinceyuan.pilot.crypto.HpkeSealer.sealAuthToken(
+                                keyId = hpkeKey.keyId,
+                                publicKeyBase64Url = hpkeKey.publicKey,
+                                challenge = challenge,
+                                oauthToken = token
+                            )
+                        )
+                    },
+                    timeoutMs = 8_000
+                )
+            }.onSuccess { prewarmProbeClientIds[env.id] = probeClientId }
+        }
 
         val resultType = result["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val missing = (result["missing"] as? JsonArray)
@@ -289,7 +337,8 @@ private suspend fun AhpSessionClient.probePinnedSessionSnapshot(
         if (!commitPrewarmedSnapshot(prewarmed, startMemGen, startDiskGen, writeDisk = !unchangedRecently)) return null
         onDiagEvent?.invoke(
             "PinnedPrewarm",
-            "prewarmed $sessionUri actions=${actions.size} seq=${cached.lastServerSeq}->$finalSeq turns=${finalTurns.size}"
+            "prewarmed $sessionUri actions=${actions.size} seq=${cached.lastServerSeq}->$finalSeq turns=${finalTurns.size} " +
+                "resumed=$resumed ms=${System.currentTimeMillis() - startedAtMs}"
         )
         prewarmed
     } catch (ce: CancellationException) {

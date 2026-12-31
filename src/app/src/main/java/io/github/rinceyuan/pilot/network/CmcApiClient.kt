@@ -427,6 +427,14 @@ class CmcApiClient(
             .readTimeout(90, TimeUnit.SECONDS)
             .build()
         val job = coroutineContext[kotlinx.coroutines.Job]
+        val startedAtMs = System.currentTimeMillis()
+        fun logDownload(format: String, body: HistoryProgressInputStream, encoding: String?, turns: Int) {
+            onDiagEvent?.invoke(
+                "NetDiag",
+                "history download task=${taskId.take(8)} format=$format bytes=${body.totalBytes} " +
+                    "encoding=${encoding ?: "identity"} ms=${System.currentTimeMillis() - startedAtMs} turns=$turns"
+            )
+        }
 
         val ahpReq = Request.Builder()
             .url("https://api.github.com/cmc_internal/api/agents/tasks/$encodedId/events")
@@ -439,6 +447,7 @@ class CmcApiClient(
                     val body = HistoryProgressInputStream(resp.body.byteStream(), job, onProgress)
                     val reader = JsonReader(BufferedReader(InputStreamReader(body, Charsets.UTF_8), 64 * 1024))
                     reader.use { jr -> parseAhpHistoryEvents(jr, maxTurns = 80) }
+                        .also { logDownload("ahp", body, resp.networkResponse?.header("Content-Encoding"), it.size) }
                 }
                 resp.code == 401 || resp.code == 403 -> {
                     val err = resp.body.string().take(200)
@@ -476,7 +485,7 @@ class CmcApiClient(
             val reader = JsonReader(BufferedReader(InputStreamReader(body, Charsets.UTF_8), 64 * 1024))
             reader.use { jr ->
                 parseHistoricalTaskEvents(jr, maxTurns = 80)
-            }
+            }.also { logDownload("legacy", body, resp.networkResponse?.header("Content-Encoding"), it.size) }
         }
     }
 
@@ -894,6 +903,9 @@ internal class HistoryProgressInputStream(
 ) : java.io.FilterInputStream(source) {
     private var total = 0L
     private var reported = 0L
+
+    /** Decoded bytes read so far (OkHttp has already undone any gzip). */
+    val totalBytes: Long get() = total
 
     private fun advance(n: Int) {
         if (job?.isActive == false) throw java.io.InterruptedIOException("history download cancelled")

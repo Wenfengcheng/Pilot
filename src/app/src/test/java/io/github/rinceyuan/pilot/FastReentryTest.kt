@@ -3,6 +3,7 @@ package io.github.rinceyuan.pilot
 import io.github.rinceyuan.pilot.data.ChatTurn
 import io.github.rinceyuan.pilot.network.CachedSessionSnapshot
 import io.github.rinceyuan.pilot.network.extendsReplayableSnapshot
+import io.github.rinceyuan.pilot.network.cloudHistoryJoins
 import io.github.rinceyuan.pilot.network.shouldAttemptFastResume
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -107,5 +108,22 @@ class FastReentryTest {
                 hasMatchingTarget = false
             )
         )
+    }
+
+    @Test
+    fun savedCloudHistoryIsReusedOnlyWhenItJoinsTheTurnsOnScreen() {
+        val saved = listOf(
+            ChatTurn(id = "h1", startedAt = "2026-12-30T10:00:00Z"),
+            ChatTurn(id = "h2", startedAt = "2026-12-30T11:00:00Z")
+        )
+        // Shares a turn.
+        assertTrue(cloudHistoryJoins(saved, listOf(ChatTurn(id = "h2"), ChatTurn(id = "n1"))))
+        // Other ids (host-named turns), but the saved copy reaches the first turn on screen.
+        assertTrue(cloudHistoryJoins(saved, listOf(ChatTurn(id = "x", startedAt = "2026-12-30T11:00:00Z"))))
+        assertTrue(cloudHistoryJoins(saved, emptyList()))
+        // Ends before the turns on screen start: the turns in between are missing, so download again.
+        assertFalse(cloudHistoryJoins(saved, listOf(ChatTurn(id = "n5", startedAt = "2026-12-31T09:00:00Z"))))
+        assertFalse(cloudHistoryJoins(saved, listOf(ChatTurn(id = "n5"))))
+        assertFalse(cloudHistoryJoins(emptyList(), listOf(ChatTurn(id = "n5"))))
     }
 }

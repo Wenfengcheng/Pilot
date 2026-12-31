@@ -190,6 +190,8 @@ data class LiveSessionState(
     val historyBackfillRetry: Int = 0,
     /** A live-only (lightweight) chat whose cloud history download failed or was interrupted; can be retried. */
     val historyBackfillMissing: Boolean = false,
+    /** A lightweight chat showing only its cached / live turns; the older ones are in the cloud, loaded on request. */
+    val cloudHistoryOnDemand: Boolean = false,
     val isOversizedWithoutHistory: Boolean = false,
     val projectionStoppedReason: String? = null,
     val modelCallFailure: String? = null,
@@ -330,7 +332,12 @@ internal data class CachedSessionSnapshot(
     val isOversizedWithoutHistory: Boolean,
     val lastServerSeq: Long = 0L,
     val cachedAtMs: Long = System.currentTimeMillis(),
-    val estimatedBytes: Long = estimateTurnsBytes(turns)
+    val estimatedBytes: Long = estimateTurnsBytes(turns),
+    /**
+     * When these turns were known to be the chat's complete tail (taken from a live subscription, seq trusted).
+     * Kept when a failed replay drops the seq; 0 for a preview whose completeness is unknown.
+     */
+    val completeAtMs: Long = if (lastServerSeq > 0L) cachedAtMs else 0L
 ) {
     fun canIncrementalReplayFor(targetEnvId: String): Boolean =
         envId == targetEnvId &&

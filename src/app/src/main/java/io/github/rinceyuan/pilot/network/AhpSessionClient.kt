@@ -653,6 +653,31 @@ class AhpSessionClient(
         historySettledChatUris += chatUri
     }
 
+    /** Persisted (with a TTL) by the owner so a restart does not download an empty history again. */
+    @Volatile var onHistoryUnavailable: ((chatUri: String) -> Unit)? = null
+
+    internal fun markHistoryUnavailable(chatUri: String) {
+        if (historyUnavailableChatUris.add(chatUri)) onHistoryUnavailable?.invoke(chatUri)
+    }
+
+    fun seedHistoryUnavailableChatUris(uris: Collection<String>) {
+        uris.forEach { if (it.isNotBlank()) historyUnavailableChatUris.add(it) }
+    }
+
+    /**
+     * Cloud history (newest ~80 turns) of lightweight chats, keyed by chat URI. Opening such a chat used to download
+     * the whole cloud event stream every time (device: ~10 MB per open, 3.7 GB in 26 h, 512 MB of it on mobile data).
+     */
+    @Volatile internal var cloudHistoryDiskCache: io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache? = null
+
+    private val hostActiveSessionsReadAtMs = ConcurrentHashMap<String, Long>()
+
+    /** Per host, the client id of the last prewarm probe; the next probe resumes it instead of a full handshake. */
+    internal val prewarmProbeClientIds = ConcurrentHashMap<String, String>()
+
+    /** True on a metered (mobile) network: the cloud history is then only downloaded when the user asks for it. */
+    @Volatile var isMeteredNetwork: () -> Boolean = { false }
+
     internal val historyBackfillGen = AtomicLong(0L)
 
     /** The cloud history download of the chat in view, shared by every attach of that chat. */
@@ -1521,6 +1546,9 @@ class AhpSessionClient(
         snapshotDiskCache?.let { disk ->
             kotlinx.coroutines.withContext(Dispatchers.IO) { disk.evict(sessionUri) }
         }
+        _state.value.takeIf { it.sessionUri == sessionUri }?.chatUri?.let { chat ->
+            cloudHistoryDiskCache?.let { kotlinx.coroutines.withContext(Dispatchers.IO) { it.evict(cloudHistoryCacheKey(chat)) } }
+        }
         backfilledHistoryChatUri = null
         _state.value.takeIf { it.sessionUri == sessionUri }?.chatUri?.let { historySettledChatUris -= it }
         // Kept turns would survive the re-attach (same session) and be merged back into the reloaded history.
@@ -1539,6 +1567,7 @@ class AhpSessionClient(
                     disk.clearAll()
                 }
             }
+            cloudHistoryDiskCache?.let { history -> backfillScope.launch { history.clearAll() } }
         }
     }
 
@@ -2082,12 +2111,19 @@ class AhpSessionClient(
      * a socket missed root/activeSessionsChanged (parked, or resumed without `initialize`): drop it and re-read.
      */
     internal fun refreshHostActiveSessionsInBackground(envId: String) {
+        // Switching back and forth between a few chats restored a parked socket of the same host every few seconds,
+        // each followed by its own listSessions (device: 78 of 132, ~0.8 s each). A list this fresh is still good.
+        val now = System.currentTimeMillis()
+        if (envId in _state.value.hostActiveSessionUris &&
+            now - (hostActiveSessionsReadAtMs[envId] ?: 0L) < HOST_ACTIVE_SESSIONS_FRESH_MS
+        ) return
         _state.update { it.copy(hostActiveSessionUris = it.hostActiveSessionUris - envId) }
         backfillScope.launch {
             val resp = runCatchingActive {
                 rpcCall("listSessions", buildJsonObject { put("channel", "ahp-root://") }, timeoutMs = 10_000).jsonObject
             }.getOrNull() ?: return@launch
             if (connectedEnvId != envId) return@launch
+            hostActiveSessionsReadAtMs[envId] = System.currentTimeMillis()
             val uris = AhpParser.parseActiveSessionUris(resp["items"] as? kotlinx.serialization.json.JsonArray)
             _state.update { it.copy(hostActiveSessionUris = it.hostActiveSessionUris + (envId to uris)) }
         }
@@ -3536,6 +3572,7 @@ internal const val PARKED_RECENTLY_HEARD_MS = 120_000L
 internal const val SCREEN_OFF_PARKED_KEEP = 3
         /** A relay ack takes one round trip to the relay (well under a second on device); allow for a weak network. */
         internal const val RESTORED_SOCKET_ACK_TIMEOUT_MS = 6_000L
+        internal const val HOST_ACTIVE_SESSIONS_FRESH_MS = 30_000L
         /** A socket left on a network that is still up acks within a round trip; a stalled one costs this wait. */
         internal const val NETWORK_SWITCH_PROBE_TIMEOUT_MS = 3_000L
         /** A host's client id older than this is not offered to `reconnect` (its host state may be gone). */

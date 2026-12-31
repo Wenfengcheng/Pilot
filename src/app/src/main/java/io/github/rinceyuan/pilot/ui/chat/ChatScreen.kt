@@ -327,7 +327,8 @@ fun ChatScreen(
     val hiddenCount = (totalTurns - visibleCount).coerceAtLeast(0)
     val hasRemoteOlder = !liveState.turnsNextCursor.isNullOrBlank()
     // A live-only chat whose cloud history is still downloading, or failed to: say so above the live turns.
-    val cloudHistoryPending = !hasRemoteOlder && (liveState.historyBackfillMissing || liveState.isLoadingOlderTurns)
+    val cloudHistoryPending = !hasRemoteOlder &&
+        (liveState.historyBackfillMissing || liveState.isLoadingOlderTurns || liveState.cloudHistoryOnDemand)
     val hasOlderHeader = hiddenCount > 0 || hasRemoteOlder || cloudHistoryPending
     val visibleTurns = remember(displayTurns, visibleCount) {
         if (totalTurns <= visibleCount) displayTurns
@@ -343,7 +344,7 @@ fun ChatScreen(
         } else if (hasRemoteOlder && !liveState.isLoadingOlderTurns) {
             visibleCount += 20
             onLoadOlderTurns()
-        } else if (liveState.historyBackfillMissing && !liveState.isLoadingOlderTurns) {
+        } else if ((liveState.historyBackfillMissing || liveState.cloudHistoryOnDemand) && !liveState.isLoadingOlderTurns) {
             onLoadCloudHistory()
         }
     }
@@ -1112,7 +1113,7 @@ fun ChatScreen(
                                     if (displayIdx >= 0) {
                                         val nextVisible = (totalTurns - displayIdx).coerceAtLeast(visibleCount)
                                         val nextHidden = (totalTurns - nextVisible).coerceAtLeast(0)
-                                        val nextHasOlderHeader = nextHidden > 0 || hasRemoteOlder || liveState.historyBackfillMissing
+                                        val nextHasOlderHeader = nextHidden > 0 || hasRemoteOlder || liveState.historyBackfillMissing || liveState.cloudHistoryOnDemand
                                         visibleCount = nextVisible
                                         pendingAnchorIndex = if (nextHasOlderHeader) 1 else 0
                                     } else {
@@ -2120,6 +2121,25 @@ fun ChatScreen(
                                 Text("重新尝试加载历史", color = GhColors.TextPrimary, fontSize = 13.sp)
                             }
                         }
+                    } else if (liveState.cloudHistoryOnDemand) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 28.dp)
+                        ) {
+                            Text(
+                                text = "移动网络下未自动下载历史记录（长会话约 10 MB）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GhColors.TextSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = onLoadCloudHistory,
+                                border = BorderStroke(1.dp, GhColors.Border)
+                            ) {
+                                Text("下载历史记录", color = GhColors.TextPrimary, fontSize = 13.sp)
+                            }
+                        }
                     } else {
                         Text(
                             text = if (liveState.phase == ConnectionPhase.CONNECTED) {
@@ -2197,6 +2217,8 @@ fun ChatScreen(
                                                     "↑ 还有 $hiddenCount 轮已缓存历史，上滑或点此展开"
                                                 } else if (hasRemoteOlder) {
                                                     "↑ 点此从宿主机加载更早对话"
+                                                } else if (liveState.cloudHistoryOnDemand) {
+                                                    "↑ 更早的记录在云端，点此加载"
                                                 } else {
                                                     "↑ 历史记录未同步完成，点此重新下载"
                                                 },

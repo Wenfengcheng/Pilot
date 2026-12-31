@@ -695,7 +695,20 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
     // reconnect, a re-open) cancelled it and started over from 0 MB. A chat only estimated heavy falls back to
     // chat/subscribe when the first try fails inside the quick-history window, so its retries wait until then.
     // Known to have no cloud history in this process (404 or empty): the empty answer below takes the same branch.
-    val download = if (taskId.isNotBlank() && chatUri !in historyUnavailableChatUris) {
+    // The cached turns on screen are complete when the host's chat has not changed since they were cached: the
+    // cloud history (device: 124 MB decoded, 14 s, for this chat after the host unloaded it) is then only loaded
+    // when the user asks for older turns.
+    val cachedComplete = hostChatModifiedAt != null && _state.value.let { s ->
+        s.chatUri == chatUri && s.turns.isNotEmpty() &&
+            getCachedSessionSnapshot(sessionUri)?.let { c ->
+                // Only a snapshot taken from a live subscription (seq trusted) was complete when cached; a replay that
+                // failed since dropped its seq but not that (device: hot replay error, then a 108 MB download).
+                c.chatUri == chatUri && c.turns.isNotEmpty() && c.completeAtMs > 0L &&
+                    c.completeAtMs >= hostChatModifiedAt.toEpochMilli()
+            } == true
+    }
+    if (cachedComplete) onDiagEvent?.invoke("ChatPerf", "bypass history skipped chat=$chatUri: unchanged since cached")
+    val download = if (!cachedComplete && taskId.isNotBlank() && chatUri !in historyUnavailableChatUris) {
         obtainCloudHistoryDownload(token, taskId, sessionUri, chatUri, retryAllowed = isConfirmedOversized || acceptEmptyHistory)
     } else null
     val historyDeferred: kotlinx.coroutines.Deferred<List<io.github.rinceyuan.pilot.data.ChatTurn>> =
@@ -812,8 +825,10 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 return false
             }
             Log.w("AhpClient", "Lightweight attach for $chatUri continues live-only; cloud history fetch failed")
+        } else if (cachedComplete) {
+            // Nothing was downloaded: says nothing about the cloud history.
         } else if (quickHistory != null && initialHistory.isEmpty()) {
-            historyUnavailableChatUris.add(chatUri)
+            markHistoryUnavailable(chatUri)
             if (!isConfirmedOversized && !acceptEmptyHistory) {
                 Log.w(
                     "AhpClient",
@@ -825,7 +840,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             Log.w("AhpClient", "Lightweight attach for $chatUri continues live-only without history")
         }
         // acceptEmptyHistory: chat/subscribe already failed, so falling back to it again would loop.
-        if (!isConfirmedOversized && !acceptEmptyHistory && chatUri !in cloudGapTooLargeChatUris && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
+        if (!cachedComplete && !isConfirmedOversized && !acceptEmptyHistory && chatUri !in cloudGapTooLargeChatUris && cloudHistoryMissesHostTurns(initialHistory, hostChatModifiedAt)) {
             // Device: a NAS session resumed by the CLI never exported its last two turns to the cloud; the phone
             // showed the chat without them even after a reload. The host snapshot has them.
             Log.w("AhpClient", "Cloud history for $chatUri ends before the host's last turn; using chat/subscribe")
@@ -840,7 +855,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
         _state.update { s ->
             // A failed fetch keeps the cached turns. A genuinely empty history keeps the old behaviour: the stale
             // pre-reconnect turns are dropped and the chat is flagged as live-only without history.
-            val mergedTurns = if ((quickHistory == null || historyFailed) && s.chatUri == chatUri && s.turns.isNotEmpty()) {
+            val mergedTurns = if ((quickHistory == null || historyFailed || cachedComplete) && s.chatUri == chatUri && s.turns.isNotEmpty()) {
                 s.turns
             } else {
                 AhpParser.mergeDeltaBypassTurns(
@@ -876,6 +891,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 isLoadingOlderTurns = (quickHistory == null),
                 isOversizedWithoutHistory = (quickHistory != null && mergedTurns.isEmpty()),
                 historyBackfillMissing = historyFailed,
+                cloudHistoryOnDemand = cachedComplete,
                 pendingMessages = emptyList(),
                 stuckTurnId = knownUnrecoverable ?: s.stuckTurnId,
                 unrecoverableStuckTurnId = knownUnrecoverable,
@@ -914,6 +930,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
             )
         }
 
+        if (initialHistory.isNotEmpty()) persistCloudHistory(chatUri, _state.value.turns.takeLast(CLOUD_HISTORY_DISK_TURNS))
         val actions = result["actions"] as? JsonArray
         releaseReplayGate(gateToken, actions?.mapNotNull { it as? JsonObject }.orEmpty())
         // Recover existing queued/steering pending messages after 32MB delta-replay bypass
@@ -949,7 +966,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                     if (historicalTurns.isNotEmpty()) {
                         markHistorySettled(chatUri)
                     } else if (!historyFetchFailed()) {
-                        historyUnavailableChatUris.add(chatUri)
+                        markHistoryUnavailable(chatUri)
                     }
                     _state.update { s ->
                         if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) {
@@ -985,6 +1002,9 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                         )
                     }
                     Log.i("AhpClient", "Background cloud history backfill completed: merged ${historicalTurns.size} turns")
+                    if (historicalTurns.isNotEmpty() && _state.value.chatUri == chatUri) {
+                        persistCloudHistory(chatUri, _state.value.turns.takeLast(CLOUD_HISTORY_DISK_TURNS))
+                    }
                 } finally {
                     if (historyBackfillGen.get() == gen) {
                         activeHistoryBackfillJob = null
@@ -1193,6 +1213,7 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
             turnsNextCursor = turnsNextCursor,
             isLoadingOlderTurns = false,
             historyBackfillMissing = false,
+            cloudHistoryOnDemand = false,
             pendingMessages = pendingMessages,
             selectedModelId = resolved.modelId,
             selectedReasoningEffort = resolved.reasoningEffort,
@@ -1234,6 +1255,9 @@ private suspend fun AhpSessionClient.fetchCloudHistoryWithRetry(
 }
 
 internal val HISTORY_FETCH_RETRY_DELAYS_MS = listOf(2_000L, 6_000L)
+
+/** The cloud parser keeps the newest 80 turns; the saved copy keeps as many. */
+internal const val CLOUD_HISTORY_DISK_TURNS = 80
 
 internal class CloudHistoryDownload(
     val taskId: String,
@@ -1293,15 +1317,79 @@ private suspend fun kotlinx.coroutines.Deferred<List<io.github.rinceyuan.pilot.d
     if (isCancelled) emptyList() else throw ce
 }
 
-/** Re-runs the cloud history backfill of the live chat after it failed or was interrupted. */
+/** Loads the cloud history of the live chat on request, or again after it failed or was interrupted. */
 fun AhpSessionClient.retryCloudHistoryBackfill(token: String, historyTaskId: String?) {
     val s = _state.value
-    if (!s.historyBackfillMissing) return
+    if (!s.historyBackfillMissing && !s.cloudHistoryOnDemand) return
     val sessionUri = s.sessionUri ?: return
     val chatUri = s.chatUri ?: return
     // The failed job may still be finishing; ensureOversizedHistoryBackfill would just wait on it.
     cancelHistoryBackfill(clearBackfilled = false)
-    ensureOversizedHistoryBackfill(token, sessionUri, chatUri, historyTaskId)
+    ensureOversizedHistoryBackfill(token, sessionUri, chatUri, historyTaskId, userRequested = true)
+}
+
+/** Loads the older turns of the live (lightweight) chat from the cloud; false when it has no cloud history. */
+fun AhpSessionClient.requestCloudHistory(token: String, historyTaskId: String?): Boolean {
+    val s = _state.value
+    val sessionUri = s.sessionUri ?: return false
+    val chatUri = s.chatUri ?: return false
+    val lightweight = chatUri in oversizedChatUris || chatUri in proactiveBypassChatUris || chatUri in slowSnapshotChatUris
+    if (!lightweight || chatUri in historyUnavailableChatUris) return false
+    cancelHistoryBackfill(clearBackfilled = false)
+    backfilledHistoryChatUri = null
+    historySettledChatUris -= chatUri
+    ensureOversizedHistoryBackfill(token, sessionUri, chatUri, historyTaskId, userRequested = true)
+    return true
+}
+
+/**
+ * The saved cloud history of [chatUri] when it still joins the turns on screen: it shares a turn with them, or
+ * reaches past the first of them. Older than that it would leave a gap, so the history is downloaded again.
+ */
+private fun loadJoiningCloudHistory(
+    cache: io.github.rinceyuan.pilot.data.SessionSnapshotDiskCache?,
+    chatUri: String,
+    current: List<io.github.rinceyuan.pilot.data.ChatTurn>
+): List<io.github.rinceyuan.pilot.data.ChatTurn>? {
+    val saved = cache?.load(cloudHistoryCacheKey(chatUri))?.turns?.takeIf { it.isNotEmpty() } ?: return null
+    return saved.takeIf { cloudHistoryJoins(it, current) }
+}
+
+internal fun cloudHistoryJoins(
+    saved: List<io.github.rinceyuan.pilot.data.ChatTurn>,
+    current: List<io.github.rinceyuan.pilot.data.ChatTurn>
+): Boolean {
+    if (saved.isEmpty()) return false
+    if (current.isEmpty()) return true
+    val savedIds = saved.mapTo(HashSet()) { it.id }
+    if (current.any { it.id in savedIds }) return true
+    val savedLast = saved.last().startedAt?.let(::parseHistoryInstant)
+    val currentFirst = current.first().startedAt?.let(::parseHistoryInstant)
+    return savedLast != null && currentFirst != null && !savedLast.isBefore(currentFirst)
+}
+
+private fun parseHistoryInstant(raw: String): java.time.Instant? =
+    runCatching { java.time.Instant.parse(raw) }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }.getOrNull()
+
+internal fun cloudHistoryCacheKey(chatUri: String) = "cloud-history:$chatUri"
+
+/** Saves the newest turns of a merged cloud history so the next open (or a restart) does not download it again. */
+internal fun AhpSessionClient.persistCloudHistory(chatUri: String, turns: List<io.github.rinceyuan.pilot.data.ChatTurn>) {
+    val cache = cloudHistoryDiskCache ?: return
+    if (turns.isEmpty()) return
+    val key = cloudHistoryCacheKey(chatUri)
+    val generation = cache.writeGeneration(key)
+    val snapshot = CachedSessionSnapshot(
+        sessionUri = key, chatUri = chatUri, envId = null, environmentName = "", sessionTitle = "",
+        workingDirectory = "", turns = turns.map { if (it.isActive) it.copy(isActive = false) else it },
+        turnsNextCursor = null, pendingMessages = emptyList(), selectedModelId = null, selectedReasoningEffort = null,
+        selectedContextTier = null, selectedProviderId = null, sessionMode = "", approvalMode = "",
+        effectiveApprovalMode = "", usageInfo = null, autoModeResolution = null, checkpoints = emptyList(),
+        githubReferences = emptyList(), changes = null, changesets = emptyList(), mcpServers = emptyList(),
+        isOversizedWithoutHistory = false
+    )
+    backfillScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { cache.save(snapshot, generation) } }
 }
 
 private fun AhpSessionClient.historyProgressReporter(sessionUri: String, chatUri: String): (Long) -> Unit = { bytes ->
@@ -1320,7 +1408,9 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
     token: String,
     sessionUri: String,
     chatUri: String,
-    historyTaskId: String?
+    historyTaskId: String?,
+    // The user asked for the older turns; otherwise only a chat with nothing to show on unmetered network downloads.
+    userRequested: Boolean = false
 ) {
     // Chats only heuristically heavy (or slow once) also attach live-only; their interrupted backfill must resume too.
     val lightweight = chatUri in oversizedChatUris || chatUri in proactiveBypassChatUris || chatUri in slowSnapshotChatUris
@@ -1350,20 +1440,49 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
     cancelHistoryBackfill(clearBackfilled = false)
     val gen = historyBackfillGen.incrementAndGet()
     activeHistoryBackfillChatUri = chatUri
-    _state.update { s ->
-        if (s.sessionUri == sessionUri && s.chatUri == chatUri) {
-            s.copy(isLoadingOlderTurns = true, historyBackfillMissing = false)
-        } else s
+    // Downloading only on request: the full cloud event stream is ~10 MB for a long chat and was fetched on every
+    // open (device: 3.7 GB in 26 h). What the cache shows (plus the replay) is what the user usually reads.
+    val autoDownload = userRequested || (current.turns.isEmpty() && !isMeteredNetwork())
+    if (userRequested) {
+        _state.update { s ->
+            if (s.sessionUri == sessionUri && s.chatUri == chatUri) {
+                s.copy(isLoadingOlderTurns = true, historyBackfillMissing = false, cloudHistoryOnDemand = false)
+            } else s
+        }
     }
-    val download = obtainCloudHistoryDownload(token, taskId, sessionUri, chatUri, retryAllowed = true)
     activeHistoryBackfillJob = backfillScope.launch {
+        var download: CloudHistoryDownload? = null
         try {
-            val historicalTurns = download.result.awaitHistory()
+            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadJoiningCloudHistory(cloudHistoryDiskCache, chatUri, _state.value.turns)
+            }
+            if (saved == null && !autoDownload) {
+                _state.update { s ->
+                    if (historyBackfillGen.get() != gen || s.sessionUri != sessionUri || s.chatUri != chatUri) return@update s
+                    s.copy(
+                        cloudHistoryOnDemand = true,
+                        turnsNextCursor = s.turnsNextCursor.takeUnless { it == io.github.rinceyuan.pilot.data.TRIMMED_HISTORY_CURSOR }
+                    )
+                }
+                onDiagEvent?.invoke("ChatPerf", "backfill deferred chat=$chatUri turns=${current.turns.size} metered=${isMeteredNetwork()}")
+                return@launch
+            }
+            if (saved == null) {
+                _state.update { s ->
+                    if (s.sessionUri == sessionUri && s.chatUri == chatUri) {
+                        s.copy(isLoadingOlderTurns = true, historyBackfillMissing = false, cloudHistoryOnDemand = false)
+                    } else s
+                }
+            }
+            val fetched = saved == null
+            val historicalTurns = saved ?: obtainCloudHistoryDownload(token, taskId, sessionUri, chatUri, retryAllowed = true)
+                .also { download = it }.result.awaitHistory()
+            val dl = download
             // A local-only session (no cloud task; the session id fallback 404s) has no history to fetch.
-            val fetchFailed = download.failedOrCancelled
+            val fetchFailed = dl?.failedOrCancelled == true
             // An empty answer is final like a 404, as on the live-only attach (device: a chat whose cloud task has
             // no events re-requested it on every switch back); only a failed or cancelled download is retried.
-            if (download.notFound.get() || (historicalTurns.isEmpty() && !fetchFailed)) historyUnavailableChatUris.add(chatUri)
+            if (dl?.notFound?.get() == true || (historicalTurns.isEmpty() && !fetchFailed)) markHistoryUnavailable(chatUri)
             if (historyBackfillGen.get() != gen || _state.value.sessionUri != sessionUri) return@launch
             if (historicalTurns.isNotEmpty()) {
                 markHistorySettled(chatUri)
@@ -1399,14 +1518,21 @@ internal fun AhpSessionClient.ensureOversizedHistoryBackfill(
                     selectedProviderId = resolved.providerId,
                     isLoadingOlderTurns = false,
                     isOversizedWithoutHistory = merged.isEmpty(),
-                    historyBackfillMissing = historicalTurns.isEmpty() && fetchFailed
+                    historyBackfillMissing = historicalTurns.isEmpty() && fetchFailed,
+                    cloudHistoryOnDemand = false,
+                    turnsNextCursor = s.turnsNextCursor.takeUnless {
+                        historicalTurns.isNotEmpty() && it == io.github.rinceyuan.pilot.data.TRIMMED_HISTORY_CURSOR
+                    }
                 )
             }
             Log.i("AhpClient", "Post-reconnect cloud history backfill completed: merged ${historicalTurns.size} turns")
             val after = _state.value.turns
+            if (historicalTurns.isNotEmpty() && _state.value.chatUri == chatUri) {
+                persistCloudHistory(chatUri, after.takeLast(CLOUD_HISTORY_DISK_TURNS))
+            }
             onDiagEvent?.invoke(
                 "ChatPerf",
-                "backfill merged chat=$chatUri hist=${historicalTurns.size} live=${before.size} -> turns=${after.size} " +
+                "backfill merged chat=$chatUri source=${if (fetched) "cloud" else "disk"} hist=${historicalTurns.size} live=${before.size} -> turns=${after.size} " +
                     "histTail=${historicalTurns.takeLast(2).map { it.id.take(13) }} liveTail=${before.takeLast(2).map { it.id.take(21) }} tail=${after.takeLast(3).map { it.id.take(21) }}"
             )
         } finally {
@@ -1935,6 +2061,7 @@ suspend fun AhpSessionClient.attachToSession(
                 turnsNextCursor = turnsNextCursor,
                 isLoadingOlderTurns = false,
                 historyBackfillMissing = false,
+                cloudHistoryOnDemand = false,
                 pendingMessages = pendingMessages,
                 stuckTurnId = knownUnrecoverable ?: s.stuckTurnId?.takeIf { it == activeSnapshotTurnId },
                 unrecoverableStuckTurnId = knownUnrecoverable,
