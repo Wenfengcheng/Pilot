@@ -864,6 +864,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ahpClient.onCloudHistoryIncompleteMarked = { chatUri -> tokenStore.markCloudHistoryIncomplete(chatUri) }
         ahpClient.onCloudHistoryIncompleteUnmarked = { chatUri -> tokenStore.unmarkCloudHistoryIncomplete(chatUri) }
         hydratedCloudLookupAtMs.putAll(tokenStore.getCloudLookupBackoff())
+        recentlyOpenedSessions.restore(tokenStore.getRecentlyOpenedSessions())
         ahpClient.configureParking(tokenStore.getParkedConnectionLimit(), tokenStore.getParkedConnectionMinutes())
         ahpClient.onOversizedChatDetected = { chatUri, definitive ->
             tokenStore.markOversizedChatUri(chatUri, definitive)
@@ -2200,6 +2201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             recentlyOpenedSessions.note(it.id, System.currentTimeMillis())
         }
         recentlyOpenedSessions.note(session.id, System.currentTimeMillis())
+        tokenStore.setRecentlyOpenedSessions(recentlyOpenedSessions.entries())
         pendingDeepLinkSessionId = null
         ahpSuspendedForScreenOff = false
         readOnlyAwaitingHostId = null
@@ -3394,7 +3396,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun backToSessions() {
-        _uiState.value.activeSessionSummary?.let { recentlyOpenedSessions.note(it.id, System.currentTimeMillis()) }
+        _uiState.value.activeSessionSummary?.let {
+            recentlyOpenedSessions.note(it.id, System.currentTimeMillis())
+            tokenStore.setRecentlyOpenedSessions(recentlyOpenedSessions.entries())
+        }
         cancelDeferredSend()
         pendingDeepLinkSessionId = null
         pendingNewSessionModel = null

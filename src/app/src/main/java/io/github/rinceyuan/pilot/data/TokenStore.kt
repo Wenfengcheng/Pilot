@@ -592,6 +592,21 @@ class TokenStore internal constructor(
         }
     }
 
+    /** The sessions opened last (id to when), kept across restarts so their prewarming resumes at once. */
+    fun getRecentlyOpenedSessions(): Map<String, Long> =
+        prefs.getStringSet(KEY_RECENT_OPENED_SESSIONS, emptySet()).orEmpty().mapNotNull { entry ->
+            val id = entry.substringBefore('|')
+            val at = entry.substringAfter('|', "").toLongOrNull() ?: return@mapNotNull null
+            if (id.isNotBlank()) id to at else null
+        }.toMap()
+
+    fun setRecentlyOpenedSessions(entries: Map<String, Long>) {
+        val set = entries.filterKeys { it.isNotBlank() }.mapTo(LinkedHashSet()) { "${it.key}|${it.value}" }
+        prefs.edit {
+            if (set.isEmpty()) remove(KEY_RECENT_OPENED_SESSIONS) else putStringSet(KEY_RECENT_OPENED_SESSIONS, set)
+        }
+    }
+
     fun clearCacheOnly() {
         lastDashboardSnapshotFingerprint = null
         prefs.edit {
@@ -599,6 +614,7 @@ class TokenStore internal constructor(
             remove(KEY_OVERSIZED_CHAT_URIS)
             remove(KEY_DEFINITIVE_OVERSIZED_CHAT_URIS)
             remove(KEY_CLOUD_LOOKUP_BACKOFF)
+            remove(KEY_RECENT_OPENED_SESSIONS)
             remove("disposed_sessions")
             remove(KEY_PINNED_OBSERVED_STATES)
             remove(KEY_PENDING_PINNED_ATTENTION)
@@ -662,6 +678,7 @@ class TokenStore internal constructor(
         internal const val KEY_OVERSIZED_CHAT_URIS = "oversized_chat_uris_v1"
         internal const val KEY_DEFINITIVE_OVERSIZED_CHAT_URIS = "oversized_chat_uris_definitive_v1"
         internal const val KEY_CLOUD_LOOKUP_BACKOFF = "cloud_lookup_backoff_v1"
+        internal const val KEY_RECENT_OPENED_SESSIONS = "recent_opened_sessions_v1"
         internal const val KEY_PARKED_CONNECTION_LIMIT = "parked_connection_limit_v1"
         internal const val KEY_STEER_BY_DEFAULT = "steer_by_default_v1"
         internal const val KEY_LAST_CREATE_SESSION_MODE = "last_create_session_mode_v1"

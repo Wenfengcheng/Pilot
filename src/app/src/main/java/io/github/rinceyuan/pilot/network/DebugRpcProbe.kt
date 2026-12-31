@@ -23,7 +23,8 @@ import kotlinx.serialization.json.jsonObject
  * `--es method pilot/hostRpc --es params '{"envId":"<host env id>","method":"listSessions","params":{...}}'` runs
  * one RPC on a throwaway connection to any online host (not just the attached one). Instead of `method`/`params`,
  * `"calls":[{"method":..,"params":{..},"notify":true,"waitMs":3000}, ...]` runs a sequence on that connection
- * (e.g. subscribe a session, dispatch an action, wait, read back).
+ * (e.g. subscribe a session, dispatch an action, wait, read back); `$CLIENT` in their params is that connection's
+ * client id (e.g. for `reconnect`), and with `--es out` each call's result is saved as `<index>-<out>`.
  *
  * `--es out name.json` also writes the full result to `<external files>/probe/name.json` (logcat splits
  * and interleaves large results).
@@ -171,13 +172,19 @@ internal object DebugRpcProbe {
             if (calls != null) {
                 calls.forEachIndexed { i, call ->
                     val m = (call["method"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@forEachIndexed
-                    val p = (call["params"] as? kotlinx.serialization.json.JsonObject) ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                    // `$CLIENT` is this probe connection's client id (what `reconnect` needs).
+                    val p = ((call["params"] as? kotlinx.serialization.json.JsonObject) ?: kotlinx.serialization.json.JsonObject(emptyMap()))
+                        .toString().replace("\$CLIENT", probe.lastReconnectClientId.orEmpty())
+                        .let { json.parseToJsonElement(it).jsonObject }
                     Log.i(TAG, ">> hostRpc[$i] $m $p")
                     if ((call["notify"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true") {
                         Log.i(TAG, "<< hostRpc[$i] $m notify sent=${probe.rpcNotify(m, p)}")
                     } else {
                         runCatching { probe.rpcCall(m, p, timeoutMs = timeoutMs).toString() }
-                            .onSuccess { logChunked("<< hostRpc[$i] $m OK ", it) }
+                            .onSuccess { body ->
+                                outFile?.let { f -> runCatching { f.parentFile?.mkdirs(); java.io.File(f.parentFile, "$i-${f.name}").writeText(body) } }
+                                logChunked("<< hostRpc[$i] $m OK ", body)
+                            }
                             .onFailure { Log.w(TAG, "<< hostRpc[$i] $m ERROR ${it.message}") }
                     }
                     (call["waitMs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()

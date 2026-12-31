@@ -58,6 +58,11 @@ class PinnedSessionRefreshTest {
         assertEquals(listOf("c"), recent.ids(nowMs = 1_200L))
         assertTrue(recent.contains("c", nowMs = 1_200L))
         assertFalse(recent.contains("a", nowMs = 1_200L))
+
+        // Saved and restored across a restart: the newest maxCount entries, same order.
+        val restored = RecentlyOpenedSessions(maxCount = 2, windowMs = 1_000L)
+        restored.restore(mapOf("x" to 50L) + recent.entries())
+        assertEquals(listOf("c", "a"), restored.ids(nowMs = 400L))
     }
 
     private fun sampleHost(

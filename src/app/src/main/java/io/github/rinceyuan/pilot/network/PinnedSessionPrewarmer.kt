@@ -49,6 +49,17 @@ internal class RecentlyOpenedSessions(
         while (openedAtById.size > maxCount) openedAtById.remove(openedAtById.keys.first())
     }
 
+    /** For saving across restarts: id to when it was opened or left. */
+    @Synchronized
+    fun entries(): Map<String, Long> = LinkedHashMap(openedAtById)
+
+    /** Restores [entries] (oldest first by time), keeping the newest [maxCount]. */
+    @Synchronized
+    fun restore(entries: Map<String, Long>) {
+        openedAtById.clear()
+        entries.entries.sortedBy { it.value }.takeLast(maxCount).forEach { openedAtById[it.key] = it.value }
+    }
+
     /** Newest first. */
     @Synchronized
     fun ids(nowMs: Long): List<String> =
