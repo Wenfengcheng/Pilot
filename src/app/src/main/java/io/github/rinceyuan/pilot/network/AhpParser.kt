@@ -1186,6 +1186,10 @@ object AhpParser {
 
     fun findPendingInputRequest(turns: List<ChatTurn>): ChatInputRequest? {
         for (i in turns.indices.reversed()) {
+            // A question holds its turn open; one left unanswered in a finished turn (e.g. from the cloud history,
+            // which does not carry the answer) waits for nothing. Device: "Copilot 正在等你回答" alerts right after
+            // a history backfill, and again on sending a new message, while the session asked nothing.
+            if (!turns[i].isActive) continue
             val req = turns[i].parts.lastOrNull {
                 it is ChatPart.InputRequest && it.request.isPending
             } as? ChatPart.InputRequest

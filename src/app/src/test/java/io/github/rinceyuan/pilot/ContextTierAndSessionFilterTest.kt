@@ -32,6 +32,16 @@ import org.junit.Test
 class ContextTierAndSessionFilterTest {
 
     @Test
+    fun pendingInputRequest_onlyInARunningTurn() {
+        fun ask(id: String) = ChatPart.InputRequest(id, io.github.rinceyuan.pilot.data.ChatInputRequest(id = id, message = "?"))
+        val oldUnanswered = ChatTurn(id = "t1", userText = "a", parts = listOf(ask("q1")))
+        // A finished turn's unanswered question (e.g. from the cloud history) waits for nothing.
+        assertNull(AhpParser.findPendingInputRequest(listOf(oldUnanswered, ChatTurn(id = "t2", userText = "b", isActive = true))))
+        val running = ChatTurn(id = "t3", userText = "c", isActive = true, parts = listOf(ask("q3")))
+        assertEquals("q3", AhpParser.findPendingInputRequest(listOf(oldUnanswered, running))?.id)
+    }
+
+    @Test
     fun parseAvailableModelsAndTurnsPreserveLongContextTier() {
         val initJson = Json.parseToJsonElement(
             """
