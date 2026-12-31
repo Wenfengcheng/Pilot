@@ -53,12 +53,21 @@ class CopilotImageClient(
         prompt: String,
         size: String = ImageAspectOption.SQUARE.apiSize,
         quality: ImageQualityOption = ImageQualityOption.HIGH
-    ): ByteArray = withContext(Dispatchers.IO) {
-        onDiagEvent?.invoke("ImageStudio", "generate start model=$MODEL_ID size=$size quality=${quality.apiValue} promptLen=${prompt.length}")
+    ): ByteArray = generateImages(token, prompt, size, quality, count = 1).first()
+
+    suspend fun generateImages(
+        token: String,
+        prompt: String,
+        size: String = ImageAspectOption.SQUARE.apiSize,
+        quality: ImageQualityOption = ImageQualityOption.HIGH,
+        count: Int = 1
+    ): List<ByteArray> = withContext(Dispatchers.IO) {
+        val n = count.coerceIn(1, 4)
+        onDiagEvent?.invoke("ImageStudio", "generate start model=$MODEL_ID n=$n size=$size quality=${quality.apiValue} promptLen=${prompt.length}")
         val bodyJson = buildJsonObject {
             put("model", MODEL_ID)
             put("prompt", prompt)
-            put("n", 1)
+            put("n", n)
             put("size", size)
             put("quality", quality.apiValue)
             put("output_format", "jpeg")
@@ -82,13 +91,14 @@ class CopilotImageClient(
         sourceMimeType: String = "image/png",
         size: String = ImageAspectOption.SQUARE.apiSize,
         quality: ImageQualityOption = ImageQualityOption.HIGH
-    ): ByteArray = editImages(
+    ): ByteArray = editImagesBatch(
         token = token,
         prompt = prompt,
         sourceImages = listOf(sourceImageBytes to sourceMimeType),
         size = size,
-        quality = quality
-    )
+        quality = quality,
+        count = 1
+    ).first()
 
     suspend fun editImages(
         token: String,
@@ -96,18 +106,29 @@ class CopilotImageClient(
         sourceImages: List<Pair<ByteArray, String>>,
         size: String = ImageAspectOption.SQUARE.apiSize,
         quality: ImageQualityOption = ImageQualityOption.HIGH
-    ): ByteArray = withContext(Dispatchers.IO) {
+    ): ByteArray = editImagesBatch(token, prompt, sourceImages, size, quality, count = 1).first()
+
+    suspend fun editImagesBatch(
+        token: String,
+        prompt: String,
+        sourceImages: List<Pair<ByteArray, String>>,
+        size: String = ImageAspectOption.SQUARE.apiSize,
+        quality: ImageQualityOption = ImageQualityOption.HIGH,
+        count: Int = 1
+    ): List<ByteArray> = withContext(Dispatchers.IO) {
         require(sourceImages.isNotEmpty()) { "至少需要 1 张参考图" }
+        val n = count.coerceIn(1, 4)
         val totalSrcBytes = sourceImages.sumOf { it.first.size }
         onDiagEvent?.invoke(
             "ImageStudio",
-            "edit start model=$MODEL_ID size=$size quality=${quality.apiValue} imgCount=${sourceImages.size} srcBytes=$totalSrcBytes promptLen=${prompt.length}"
+            "edit start model=$MODEL_ID n=$n size=$size quality=${quality.apiValue} imgCount=${sourceImages.size} srcBytes=$totalSrcBytes promptLen=${prompt.length}"
         )
         val fieldName = if (sourceImages.size > 1) "image[]" else "image"
         val builder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("model", MODEL_ID)
             .addFormDataPart("prompt", prompt)
+            .addFormDataPart("n", n.toString())
             .addFormDataPart("size", size)
             .addFormDataPart("quality", quality.apiValue)
             .addFormDataPart("output_format", "jpeg")
@@ -135,7 +156,7 @@ class CopilotImageClient(
         executeImageRequestWithRetry(req, op = "edit")
     }
 
-    private suspend fun executeImageRequestWithRetry(req: Request, op: String): ByteArray {
+    private suspend fun executeImageRequestWithRetry(req: Request, op: String): List<ByteArray> {
         var lastErr: Exception? = null
         for (attempt in 1..2) {
             try {
@@ -153,7 +174,7 @@ class CopilotImageClient(
         throw lastErr ?: IllegalStateException("生图失败")
     }
 
-    private fun executeImageRequest(req: Request, op: String, attempt: Int): ByteArray {
+    private fun executeImageRequest(req: Request, op: String, attempt: Int): List<ByteArray> {
         val startedAt = System.currentTimeMillis()
         try {
             http.newCall(req).execute().use { resp ->
@@ -176,14 +197,15 @@ class CopilotImageClient(
                     }
                     throw IllegalStateException(if (detail.isNotBlank()) "$friendly：$detail" else friendly)
                 }
-                val bytes = parseImageResponseBytes(raw, json)
+                val images = parseImageResponseBytesList(raw, json)
                 val decodeMs = System.currentTimeMillis() - bodyDoneAt
                 val totalMs = System.currentTimeMillis() - startedAt
+                val totalOutBytes = images.sumOf { it.size }
                 onDiagEvent?.invoke(
                     "ImageStudio",
-                    "$op ok attempt=$attempt http=${resp.code} rawLen=${raw.length} outBytes=${bytes.size} ttfb=${ttfbMs}ms dl=${downloadMs}ms decode=${decodeMs}ms total=${totalMs}ms"
+                    "$op ok attempt=$attempt http=${resp.code} count=${images.size} rawLen=${raw.length} outBytes=$totalOutBytes ttfb=${ttfbMs}ms dl=${downloadMs}ms decode=${decodeMs}ms total=${totalMs}ms"
                 )
-                return bytes
+                return images
             }
         } catch (e: Exception) {
             val elapsed = System.currentTimeMillis() - startedAt
@@ -271,20 +293,26 @@ class CopilotImageClient(
         internal fun parseImageResponseBytes(
             rawJson: String,
             json: Json = Json { ignoreUnknownKeys = true }
-        ): ByteArray {
+        ): ByteArray = parseImageResponseBytesList(rawJson, json).first()
+
+        internal fun parseImageResponseBytesList(
+            rawJson: String,
+            json: Json = Json { ignoreUnknownKeys = true }
+        ): List<ByteArray> {
             val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
                 ?: throw IllegalStateException("模型返回了无效的 JSON 响应")
-            val b64 = root["data"]
-                ?.jsonArray
-                ?.firstOrNull()
-                ?.jsonObject
-                ?.get("b64_json")
-                ?.jsonPrimitive
-                ?.contentOrNull
-                ?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("响应中未包含生成的图片数据 (b64_json)")
-            return runCatching { Base64.getDecoder().decode(b64) }
-                .getOrElse { throw IllegalStateException("图片 Base64 解码失败") }
+            val dataArr = root["data"]?.jsonArray
+                ?: throw IllegalStateException("响应中未包含生成的图片数据 (data)")
+            val decoded = dataArr.mapNotNull { el ->
+                val b64 = el.jsonObject["b64_json"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                runCatching { Base64.getDecoder().decode(b64) }.getOrNull()
+            }
+            if (decoded.isEmpty()) {
+                throw IllegalStateException("响应中未包含有效的图片数据 (b64_json)")
+            }
+            return decoded
         }
 
         internal fun extractErrorMessage(

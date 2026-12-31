@@ -103,11 +103,15 @@ data class ImageStudioTurn(
     val styleLabel: String? = null,
     val isEdit: Boolean = false,
     val sizeLabel: String = ImageAspectOption.SQUARE.label,
+    val requestedCount: Int = 1,
     val sourceImages: List<StudioReferenceImage> = emptyList(),
-    val resultBytes: ByteArray? = null,
+    val resultImages: List<ByteArray> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    val resultBytes: ByteArray?
+        get() = resultImages.firstOrNull()
+}
 
 data class ImageStudioSession(
     val id: String,
@@ -147,7 +151,7 @@ fun ImageStudioScreen(
     onNewSession: () -> Unit,
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
-    onGenerateOrEdit: (prompt: String, preset: ImageStylePreset?, aspect: ImageAspectOption, quality: ImageQualityOption) -> Unit,
+    onGenerateOrEdit: (prompt: String, preset: ImageStylePreset?, aspect: ImageAspectOption, quality: ImageQualityOption, count: Int) -> Unit,
     onRetryTurn: (ImageStudioTurn) -> Unit,
     onPickReferenceUri: (Uri) -> Unit,
     onAddReferenceImage: (bytes: ByteArray, label: String) -> Unit,
@@ -159,6 +163,7 @@ fun ImageStudioScreen(
     var prompt by remember { mutableStateOf("") }
     var selectedAspect by remember { mutableStateOf(ImageAspectOption.SQUARE) }
     var selectedQuality by remember { mutableStateOf(ImageQualityOption.HIGH) }
+    var selectedCount by remember { mutableStateOf(1) }
     var selectedPreset by remember { mutableStateOf<ImageStylePreset?>(null) }
     var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
     var showSessionsSheet by remember { mutableStateOf(false) }
@@ -483,6 +488,16 @@ fun ImageStudioScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        listOf(1, 2, 4).forEach { cnt ->
+                            val selected = selectedCount == cnt
+                            StudioChip(
+                                label = "${cnt}张",
+                                selected = selected,
+                                accent = GhColors.Primary,
+                                onClick = { selectedCount = cnt }
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
                         ImageQualityOption.entries.forEach { q ->
                             val selected = selectedQuality == q
                             StudioChip(
@@ -573,7 +588,7 @@ fun ImageStudioScreen(
                         IconButton(
                             onClick = {
                                 if (canSubmit) {
-                                    onGenerateOrEdit(prompt, selectedPreset, selectedAspect, selectedQuality)
+                                    onGenerateOrEdit(prompt, selectedPreset, selectedAspect, selectedQuality, selectedCount)
                                     prompt = ""
                                 }
                             },
@@ -643,11 +658,9 @@ fun ImageStudioScreen(
                         activeChatTitle = activeChatTitle,
                         onPreview = { bytes -> previewBytes = bytes },
                         onSave = onSaveToGallery,
-                        onContinueEdit = {
-                            turn.resultBytes?.let { bytes ->
-                                onAddReferenceImage(bytes, turn.prompt.take(12))
-                                runCatching { promptFocusRequester.requestFocus() }
-                            }
+                        onContinueEdit = { bytes ->
+                            onAddReferenceImage(bytes, turn.prompt.take(12))
+                            runCatching { promptFocusRequester.requestFocus() }
                         },
                         onReuseSourceImage = { src ->
                             onAddReferenceImage(src.bytes, src.label)
@@ -694,7 +707,7 @@ private fun ImageStudioTurnCard(
     activeChatTitle: String?,
     onPreview: (ByteArray) -> Unit,
     onSave: (ByteArray) -> Unit,
-    onContinueEdit: () -> Unit,
+    onContinueEdit: (ByteArray) -> Unit,
     onReuseSourceImage: (StudioReferenceImage) -> Unit,
     onRetry: () -> Unit,
     onAttachToChat: (ByteArray) -> Unit
@@ -831,22 +844,86 @@ private fun ImageStudioTurnCard(
                         }
                     }
                 }
-                turn.resultBytes != null -> {
-                    val bmp = remember(turn.resultBytes) {
-                        BitmapFactory.decodeByteArray(turn.resultBytes, 0, turn.resultBytes.size)
-                    }
-                    if (bmp != null) {
-                        val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.0f)
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = turn.prompt,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(ratio)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onPreview(turn.resultBytes) }
-                        )
+                turn.resultImages.isNotEmpty() -> {
+                    var selectedIdx by remember(turn.id, turn.resultImages.size) { mutableStateOf(0) }
+                    val safeIdx = selectedIdx.coerceIn(0, turn.resultImages.lastIndex)
+                    val activeBytes = turn.resultImages[safeIdx]
+
+                    if (turn.resultImages.size == 1) {
+                        val bmp = remember(activeBytes) {
+                            BitmapFactory.decodeByteArray(activeBytes, 0, activeBytes.size)
+                        }
+                        if (bmp != null) {
+                            val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.0f)
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = turn.prompt,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(ratio)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onPreview(activeBytes) }
+                            )
+                        }
+                    } else {
+                        // 2-column selectable candidate grid; tap selects candidate, tap again previews full-screen
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            turn.resultImages.chunked(2).forEachIndexed { rowIdx, rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEachIndexed { colIdx, bytes ->
+                                        val idx = rowIdx * 2 + colIdx
+                                        val isSelected = idx == safeIdx
+                                        val bmp = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(GhColors.Bg)
+                                                .clickable {
+                                                    if (isSelected) onPreview(bytes) else selectedIdx = idx
+                                                }
+                                        ) {
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "方案 ${idx + 1}",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Surface(
+                                                color = if (isSelected) GhColors.Primary else Color.Black.copy(alpha = 0.55f),
+                                                shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isSelected) "✓ 方案 ${idx + 1}" else "方案 ${idx + 1}",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (rowItems.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "已选「方案 ${safeIdx + 1}」（再点一次全屏预览，下方操作作用于已选方案）",
+                                fontSize = 11.sp,
+                                color = GhColors.TextSecondary
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -855,7 +932,7 @@ private fun ImageStudioTurnCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { onSave(turn.resultBytes) },
+                            onClick = { onSave(activeBytes) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -863,7 +940,7 @@ private fun ImageStudioTurnCard(
                             Text("存相册", fontSize = 12.sp)
                         }
                         OutlinedButton(
-                            onClick = onContinueEdit,
+                            onClick = { onContinueEdit(activeBytes) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -872,7 +949,7 @@ private fun ImageStudioTurnCard(
                         }
                         if (canSendToActiveChat) {
                             OutlinedButton(
-                                onClick = { onAttachToChat(turn.resultBytes) },
+                                onClick = { onAttachToChat(activeBytes) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(14.dp))

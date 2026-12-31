@@ -4458,7 +4458,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             userPrompt = if (preset != null && turn.prompt == preset.label) "" else turn.prompt,
             preset = preset,
             aspect = aspect,
-            quality = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH
+            quality = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH,
+            count = turn.requestedCount.coerceIn(1, 4)
         )
     }
 
@@ -4466,13 +4467,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         userPrompt: String,
         preset: io.github.rinceyuan.pilot.network.ImageStylePreset?,
         aspect: io.github.rinceyuan.pilot.network.ImageAspectOption,
-        quality: io.github.rinceyuan.pilot.network.ImageQualityOption = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH
+        quality: io.github.rinceyuan.pilot.network.ImageQualityOption = io.github.rinceyuan.pilot.network.ImageQualityOption.HIGH,
+        count: Int = 1
     ) {
         val token = tokenStore.token?.takeIf { it.isNotBlank() }
         if (token == null) {
             _uiState.update { it.copy(toastMessage = "请先登录 GitHub 账号") }
             return
         }
+        val safeCount = count.coerceIn(1, 4)
         val (ensuredState, activeSession) = ensureStudioSession(_uiState.value.imageStudio)
         val targetSessionId = activeSession.id
         val refs = activeSession.references
@@ -4493,6 +4496,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             styleLabel = preset?.label,
             isEdit = isEdit,
             sizeLabel = aspect.label,
+            requestedCount = safeCount,
             sourceImages = refs,
             isLoading = true
         )
@@ -4527,19 +4531,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = try {
                 runCatching {
                     if (refs.isNotEmpty()) {
-                        imageClient.editImages(
+                        imageClient.editImagesBatch(
                             token = token,
                             prompt = effectivePrompt,
                             sourceImages = refs.map { it.bytes to it.mimeType },
                             size = aspect.apiSize,
-                            quality = quality
+                            quality = quality,
+                            count = safeCount
                         )
                     } else {
-                        imageClient.generateImage(
+                        imageClient.generateImages(
                             token = token,
                             prompt = effectivePrompt,
                             size = aspect.apiSize,
-                            quality = quality
+                            quality = quality,
+                            count = safeCount
                         )
                     }
                 }
@@ -4554,17 +4560,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val updatedTurns = sess.turns.map { t ->
                             if (t.id != turnId) t
                             else result.fold(
-                                onSuccess = { bytes -> t.copy(resultBytes = bytes, isLoading = false, errorMessage = null) },
+                                onSuccess = { list -> t.copy(resultImages = list, isLoading = false, errorMessage = null) },
                                 onFailure = { err -> t.copy(isLoading = false, errorMessage = err.message ?: "生成失败，请重试") }
                             )
                         }
-                        val outBytes = result.getOrNull()
+                        val firstBytes = result.getOrNull()?.firstOrNull()
                         // If single-image edit succeeded, keep original photo as 图1 and append result as 图2
                         // (or replace the latest result if already >= 2) so comparing/refining against original is effortless!
-                        val nextRefs = if (outBytes != null && isEdit) {
+                        val nextRefs = if (firstBytes != null && isEdit) {
                             val newResultRef = io.github.rinceyuan.pilot.ui.image.StudioReferenceImage(
-                                bytes = outBytes,
-                                mimeType = detectImageMime(outBytes),
+                                bytes = firstBytes,
+                                mimeType = detectImageMime(firstBytes),
                                 label = "当前版本"
                             )
                             val base = if (sess.references.size >= 2) sess.references.dropLast(1) else sess.references
@@ -4580,7 +4586,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 snapshotToSave = nextSessions
-                val outBytes = result.getOrNull()
+                val outBytes = result.getOrNull()?.firstOrNull()
                 val awayFromStudio = st.screen != AppScreen.IMAGE_STUDIO
                 st.copy(
                     imageStudio = st.imageStudio.copy(
@@ -4596,7 +4602,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             snapshotToSave?.let { list ->
                 withContext(Dispatchers.IO) { imageStudioStore.saveAll(list) }
             }
-            val outBytes = result.getOrNull()
+            val outBytes = result.getOrNull()?.firstOrNull()
             if (outBytes != null && (_uiState.value.screen != AppScreen.IMAGE_STUDIO || !PinnedSessionRefreshWorker.isForegroundAppActive)) {
                 postImageStudioCompletedNotification(
                     sessionId = targetSessionId,
