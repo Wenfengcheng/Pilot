@@ -889,6 +889,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                 turns = mergedTurns,
                 turnsNextCursor = null,
                 isLoadingOlderTurns = (quickHistory == null),
+                isSyncingLatestTurns = quickHistory == null && mergedTurns.isNotEmpty(),
                 isOversizedWithoutHistory = (quickHistory != null && mergedTurns.isEmpty()),
                 historyBackfillMissing = historyFailed,
                 cloudHistoryOnDemand = cachedComplete,
@@ -997,6 +998,7 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                             selectedContextTier = resolved.contextTier,
                             selectedProviderId = resolved.providerId,
                             isLoadingOlderTurns = false,
+                            isSyncingLatestTurns = false,
                             isOversizedWithoutHistory = merged.isEmpty(),
                             historyBackfillMissing = historicalTurns.isEmpty() && historyFetchFailed()
                         )
@@ -1010,8 +1012,8 @@ internal suspend fun AhpSessionClient.tryDeltaBypassForLargeChat(
                         activeHistoryBackfillJob = null
                         activeHistoryBackfillChatUri = null
                         _state.update { s ->
-                            if (s.sessionUri == sessionUri && s.chatUri == chatUri && s.isLoadingOlderTurns) {
-                                s.copy(isLoadingOlderTurns = false)
+                            if (s.sessionUri == sessionUri && s.chatUri == chatUri && (s.isLoadingOlderTurns || s.isSyncingLatestTurns)) {
+                                s.copy(isLoadingOlderTurns = false, isSyncingLatestTurns = false)
                             } else s
                         }
                     }
@@ -1214,6 +1216,7 @@ internal fun AhpSessionClient.applyChatSnapshot(chatUri: String, chatState: Json
             isLoadingOlderTurns = false,
             historyBackfillMissing = false,
             cloudHistoryOnDemand = false,
+            isSyncingLatestTurns = false,
             pendingMessages = pendingMessages,
             selectedModelId = resolved.modelId,
             selectedReasoningEffort = resolved.reasoningEffort,
@@ -2062,6 +2065,7 @@ suspend fun AhpSessionClient.attachToSession(
                 isLoadingOlderTurns = false,
                 historyBackfillMissing = false,
                 cloudHistoryOnDemand = false,
+                isSyncingLatestTurns = false,
                 pendingMessages = pendingMessages,
                 stuckTurnId = knownUnrecoverable ?: s.stuckTurnId?.takeIf { it == activeSnapshotTurnId },
                 unrecoverableStuckTurnId = knownUnrecoverable,

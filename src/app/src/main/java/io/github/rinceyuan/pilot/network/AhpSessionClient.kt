@@ -988,7 +988,9 @@ class AhpSessionClient(
         val cancelledChat = activeHistoryBackfillChatUri?.takeIf { activeHistoryBackfillJob?.isActive == true }
         if (cancelledChat != null) {
             _state.update { s ->
-                if (s.chatUri == cancelledChat && s.isLoadingOlderTurns) s.copy(isLoadingOlderTurns = false, historyBackfillMissing = true) else s
+                if (s.chatUri == cancelledChat && s.isLoadingOlderTurns) {
+                    s.copy(isLoadingOlderTurns = false, isSyncingLatestTurns = false, historyBackfillMissing = true)
+                } else s
             }
         }
         activeHistoryBackfillJob?.cancel()

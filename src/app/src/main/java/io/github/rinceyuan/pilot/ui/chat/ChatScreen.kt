@@ -2277,6 +2277,28 @@ fun ChatScreen(
                                 onRejectPlanWithFeedback = onRejectPlanWithFeedback
                             )
                         }
+                        if (liveState.isSyncingLatestTurns) {
+                            item(key = "syncing_latest") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LowPowerSpinner(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = GhColors.Primary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "正在同步最新对话" + if (liveState.historyBackfillBytes > 0L) {
+                                            "（已接收 %.1f MB）".format(liveState.historyBackfillBytes / (1024.0 * 1024.0))
+                                        } else "…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = GhColors.Primary
+                                    )
+                                }
+                            }
+                        }
                         item(key = "bottom_anchor") {
                             Spacer(Modifier.height(1.dp))
                         }

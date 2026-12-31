@@ -192,6 +192,11 @@ data class LiveSessionState(
     val historyBackfillMissing: Boolean = false,
     /** A lightweight chat showing only its cached / live turns; the older ones are in the cloud, loaded on request. */
     val cloudHistoryOnDemand: Boolean = false,
+    /**
+     * The chat shows its cached turns while the turns since then still come with the cloud history (a lightweight
+     * attach after the host unloaded the chat). Shown at the bottom: the user waited seconds for new turns, unaware.
+     */
+    val isSyncingLatestTurns: Boolean = false,
     val isOversizedWithoutHistory: Boolean = false,
     val projectionStoppedReason: String? = null,
     val modelCallFailure: String? = null,
