@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -479,45 +481,118 @@ fun ImageStudioScreen(
                         }
                     }
 
-                    // Aspect ratio & Style / Beautify chips
+                    // Tier 1: Compact parameter bar (Aspect / Quality / Count) — always visible in one row without scrolling
+                    var showAspectMenu by remember { mutableStateOf(false) }
+                    var showQualityMenu by remember { mutableStateOf(false) }
+                    var showCountMenu by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            StudioChip(
+                                label = "比例 ${selectedAspect.shortLabel} ▾",
+                                selected = true,
+                                accent = GhColors.TextPrimary,
+                                onClick = { showAspectMenu = true }
+                            )
+                            DropdownMenu(
+                                expanded = showAspectMenu,
+                                onDismissRequest = { showAspectMenu = false },
+                                containerColor = GhColors.Surface
+                            ) {
+                                ImageAspectOption.entries.forEach { opt ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "${opt.label} (${opt.apiSize})",
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selectedAspect == opt) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selectedAspect == opt) GhColors.Primary else GhColors.TextPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedAspect = opt
+                                            showAspectMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Box {
+                            StudioChip(
+                                label = "画质 ${selectedQuality.shortLabel} ▾",
+                                selected = selectedQuality == ImageQualityOption.HIGH,
+                                accent = GhColors.Green,
+                                onClick = { showQualityMenu = true }
+                            )
+                            DropdownMenu(
+                                expanded = showQualityMenu,
+                                onDismissRequest = { showQualityMenu = false },
+                                containerColor = GhColors.Surface
+                            ) {
+                                ImageQualityOption.entries.forEach { q ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = q.label,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selectedQuality == q) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selectedQuality == q) GhColors.Primary else GhColors.TextPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedQuality = q
+                                            showQualityMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Box {
+                            StudioChip(
+                                label = "${selectedCount}张 ▾",
+                                selected = selectedCount > 1,
+                                accent = GhColors.Primary,
+                                onClick = { showCountMenu = true }
+                            )
+                            DropdownMenu(
+                                expanded = showCountMenu,
+                                onDismissRequest = { showCountMenu = false },
+                                containerColor = GhColors.Surface
+                            ) {
+                                listOf(1, 2, 4).forEach { cnt ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "一次出 ${cnt} 张",
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selectedCount == cnt) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selectedCount == cnt) GhColors.Primary else GhColors.TextPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedCount = cnt
+                                            showCountMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Tier 2: Dedicated Style / Beautify preset chips row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(1, 2, 4).forEach { cnt ->
-                            val selected = selectedCount == cnt
-                            StudioChip(
-                                label = "${cnt}张",
-                                selected = selected,
-                                accent = GhColors.Primary,
-                                onClick = { selectedCount = cnt }
-                            )
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        ImageQualityOption.entries.forEach { q ->
-                            val selected = selectedQuality == q
-                            StudioChip(
-                                label = q.label,
-                                selected = selected,
-                                accent = GhColors.Green,
-                                onClick = { selectedQuality = q }
-                            )
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        ImageAspectOption.entries.forEach { opt ->
-                            val selected = selectedAspect == opt
-                            StudioChip(
-                                label = opt.label,
-                                selected = selected,
-                                accent = GhColors.TextPrimary,
-                                onClick = { selectedAspect = opt }
-                            )
-                        }
-                        Spacer(Modifier.width(4.dp))
                         CopilotImageClient.STYLE_PRESETS.forEach { preset ->
                             val selected = selectedPreset?.id == preset.id
                             StudioChip(

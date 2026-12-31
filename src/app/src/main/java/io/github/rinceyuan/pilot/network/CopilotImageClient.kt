@@ -23,15 +23,18 @@ data class ImageStylePreset(
     val generatePromptSuffix: String
 )
 
-enum class ImageAspectOption(val label: String, val apiSize: String) {
-    SQUARE("1:1 方形", "1024x1024"),
-    LANDSCAPE("横版 3:2", "1536x1024"),
-    PORTRAIT("竖版 2:3", "1024x1536")
+enum class ImageAspectOption(val label: String, val shortLabel: String, val apiSize: String) {
+    SQUARE("1:1 方形", "1:1", "1024x1024"),
+    LANDSCAPE("3:2 横版", "3:2", "1536x1024"),
+    PORTRAIT("2:3 竖版", "2:3", "1024x1536"),
+    WIDE_16_9("16:9 横屏", "16:9", "1824x1024"),
+    WALLPAPER_9_16("9:16 壁纸", "9:16", "1024x1824")
 }
 
-enum class ImageQualityOption(val label: String, val apiValue: String) {
-    HIGH("高清精修", "high"),
-    STANDARD("标准速度", "medium")
+enum class ImageQualityOption(val label: String, val shortLabel: String, val apiValue: String) {
+    HIGH("高清精修", "高清", "high"),
+    STANDARD("标准速度", "标准", "medium"),
+    FAST("极速草图", "极速", "low")
 }
 
 /**
